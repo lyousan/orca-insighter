@@ -1,4 +1,4 @@
-# Orca Insighter
+# Insighter for Orca
 
 Multi-agent orchestration tree, timeline, and per-request usage insights for **Orca** across **Codex**, **Antigravity (`agy`)**, and **Pi**.
 
@@ -31,7 +31,7 @@ Because this plugin uses `execution: "trusted-worker"` to read local agent logs 
 
 ### From Orca Community Marketplace
 
-Once indexed, search for **Orca Insighter** (`lyousan/orca-insighter`) in Orca's plugin marketplace.
+Once indexed, search for **Insighter for Orca** (`lyousan/orca-insighter`) in Orca's plugin marketplace.
 
 Status page: <https://onorca.dev/plugins/lyousan/orca-insighter>
 
@@ -42,7 +42,7 @@ Status page: <https://onorca.dev/plugins/lyousan/orca-insighter>
 - **Read-only hooks** (both configured with `onError: "pass"`): `agent.launch.before`, `agent.prompt.before`
 - **Events**: `workspace.created`, `workspace.removed`, `workspace.changed`, `agent.status.changed`
 - **Panel**: `Insight` (`whenHidden: "keep"`)
-- **Command**: `Open Orca Insighter`
+- **Command**: `Open Insighter for Orca`
 - **Status bar item**: `Insight`
 - **MCP server**: `orca-insighter` (`node bin/orca-insighter-mcp.mjs`)
 

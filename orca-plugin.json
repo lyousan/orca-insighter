@@ -1,8 +1,8 @@
 {
   "manifestVersion": 2,
   "id": "insighter",
-  "name": "Orca Insighter",
-  "version": "0.1.0",
+  "name": "Insighter for Orca",
+  "version": "0.1.1",
   "description": "Multi-agent orchestration tree, timeline, and per-request usage insights for Codex, Antigravity, and Pi.",
   "license": "MIT",
   "repository": "https://github.com/lyousan/orca-insighter",
@@ -50,7 +50,7 @@
     "commands": [
       {
         "id": "open-panel",
-        "title": "Open Orca Insighter"
+        "title": "Open Insighter for Orca"
       }
     ],
     "settings": [

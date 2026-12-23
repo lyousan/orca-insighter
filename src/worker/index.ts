@@ -24,7 +24,7 @@ import { defaultPreset } from './presets/default'
 import { IndexStore, type IndexRoots } from './store/index-store'
 import { RuntimeTracker } from './store/runtime-tracker'
 
-const VERSION = '0.1.0'
+const VERSION = '0.1.1'
 const REFRESH_INTERVAL_MS = 30_000
 const BINDINGS_STORAGE_KEY = 'bindings:v1'
 const SPACE_HISTORY_STORAGE_KEY = 'spaceHistory:v1'
