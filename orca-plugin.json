@@ -1,0 +1,72 @@
+{
+  "manifestVersion": 2,
+  "id": "insighter",
+  "name": "Orca Insighter",
+  "version": "0.1.0",
+  "description": "Multi-agent orchestration tree, timeline, and per-request usage insights for Codex, Antigravity, and Pi.",
+  "execution": "trusted-worker",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "main": "src/worker/index.ts",
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "agent:read" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "insight",
+        "title": "Insight",
+        "icon": "activity",
+        "ui": "html",
+        "entry": "src/panel/index.html",
+        "whenHidden": "keep"
+      }
+    ],
+    "events": [
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" },
+      { "on": "workspace.changed" },
+      { "on": "agent.status.changed" }
+    ],
+    "hooks": [
+      { "event": "agent.launch.before", "onError": "pass" },
+      { "event": "agent.prompt.before", "onError": "pass" }
+    ],
+    "statusBarItems": [
+      {
+        "id": "summary",
+        "text": "Insight",
+        "icon": "gauge",
+        "alignment": "right",
+        "command": "open-panel"
+      }
+    ],
+    "commands": [
+      {
+        "id": "open-panel",
+        "title": "Open Orca Insighter"
+      }
+    ],
+    "settings": [
+      {
+        "key": "historyDays",
+        "title": "Default history window (days)",
+        "type": "integer",
+        "default": 14,
+        "minimum": 1,
+        "maximum": 365
+      },
+      {
+        "key": "pricingOverridesJson",
+        "title": "Model pricing overrides (JSON)",
+        "type": "string",
+        "default": "{}",
+        "multiline": true
+      }
+    ]
+  }
+}

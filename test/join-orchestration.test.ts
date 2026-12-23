@@ -1,0 +1,234 @@
+import crypto from 'node:crypto'
+import { assert, test } from 'orca/testing'
+import { buildRunGraph, parseDepsField, parseSpecMeta } from '../src/domain/join'
+import type { ParsedSessionFile } from '../src/domain/model'
+import { buildPricingTable } from '../src/domain/pricing'
+import { OrcaCliCollector } from '../src/worker/collectors/orca-cli'
+import { RuntimeTracker } from '../src/worker/store/runtime-tracker'
+
+function assertNoUndefinedValues(value: unknown, path = 'root'): void {
+  if (value === undefined) {
+    assert.fail(`Found undefined value at ${path}`)
+  }
+  if (!value || typeof value !== 'object') return
+  if (Array.isArray(value)) {
+    value.forEach((v, i) => assertNoUndefinedValues(v, `${path}[${i}]`))
+    return
+  }
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    assertNoUndefinedValues(v, `${path}.${k}`)
+  }
+}
+
+function makeSessionFile(overrides: Partial<ParsedSessionFile> & { sessionId: string; provider: 'codex' | 'pi' | 'agy' }): ParsedSessionFile {
+  const baseTs = Date.parse('2026-12-23T05:00:00Z')
+  return {
+    filePath: `/tmp/${overrides.provider}-${overrides.sessionId}.jsonl`,
+    provider: overrides.provider,
+    mtimeMs: baseTs + 600_000,
+    size: 4096,
+    byteOffset: 4096,
+    parseErrors: 0,
+    session: {
+      provider: overrides.provider,
+      sessionId: overrides.sessionId,
+      parentSessionId: null,
+      cwd: '/workspace/demo-repo',
+      branch: 'feat/demo',
+      models: ['gpt-5'],
+      contextWindow: 200_000,
+      peakContextUsed: 50_000,
+      transcriptBytes: 4096,
+      artifactsBytes: 0,
+      startedAt: baseTs + 60_000,
+      endedAt: baseTs + 300_000,
+      ...overrides.session,
+    },
+    requests: overrides.requests ?? [
+      {
+        requestId: `${overrides.provider}:${overrides.sessionId}:1`,
+        provider: overrides.provider,
+        sessionId: overrides.sessionId,
+        timestamp: baseTs + 120_000,
+        model: 'gpt-5',
+        inputTokens: 1000,
+        outputTokens: 200,
+        cacheReadTokens: 4000,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        costUsd: null,
+        costKind: 'unknown',
+        durationMs: 15_000,
+        durationKind: 'reported',
+        contextUsed: 5000,
+        summary: 'step',
+      },
+    ],
+  }
+}
+
+test('RuntimeTracker preserves env keys, promotes exact hook bindings, tracks intervals, and roundtrips storage', () => {
+  const tracker = new RuntimeTracker()
+  const nextEnv = tracker.recordLaunch({
+    agent: 'codex',
+    workspaceId: 'ws_1',
+    terminalId: 'term_1',
+    env: { EXISTING_FLAG: 'keep-me' },
+  })
+  assert.equal(nextEnv.EXISTING_FLAG, 'keep-me')
+  assert.ok(typeof nextEnv.INSIGHTER_TRACE_ID === 'string' && nextEnv.INSIGHTER_TRACE_ID.startsWith('ins_'))
+
+  tracker.recordPrompt({
+    agent: 'codex',
+    terminalId: 'term_1',
+    inputKind: 'orchestration',
+    prompt: '<!-- meta: {"wave":4,"issue":1160,"role":"implementer","round":1} -->\nRun run_abc123 Task task_def456 Dispatch ctx_ghi789',
+  })
+  const promoted = tracker.recordStatusChanged({
+    terminalId: 'term_1',
+    paneKey: 'pane_1',
+    state: 'working',
+    receivedAt: 1000,
+    sessionId: 'sess_hook_1',
+  })
+  assert.equal(promoted, true)
+  tracker.recordStatusChanged({
+    terminalId: 'term_1',
+    paneKey: 'pane_1',
+    state: 'waiting',
+    receivedAt: 5000,
+    sessionId: 'sess_hook_1',
+  })
+  tracker.recordStatusChanged({
+    terminalId: 'term_1',
+    paneKey: 'pane_1',
+    state: 'done',
+    receivedAt: 9000,
+    sessionId: 'sess_hook_1',
+  })
+
+  const snap = tracker.snapshot()
+  assert.equal(snap.dispatchToSession.get('ctx_ghi789')?.sessionId, 'sess_hook_1')
+  assert.equal(snap.intervalsByTerminal.get('term_1')?.length, 2)
+  assert.deepEqual(snap.intervalsByTerminal.get('term_1')?.[0], { kind: 'active', startMs: 1000, endMs: 5000 })
+  assert.deepEqual(snap.intervalsByTerminal.get('term_1')?.[1], { kind: 'wait', startMs: 5000, endMs: 9000 })
+
+  const restored = new RuntimeTracker()
+  restored.importPersistedBindings(tracker.exportPersistedBindings())
+  assert.equal(restored.snapshot().dispatchToSession.get('ctx_ghi789')?.sessionId, 'sess_hook_1')
+})
+
+test('OrcaCliCollector paginates worker-list via result.page.nextCursor, caches TTL, and survives failures', async () => {
+  const calls: string[][] = []
+  const collector = new OrcaCliCollector(async (args) => {
+    calls.push(args)
+    if (args[1] === 'worker-list') {
+      if (!args.includes('--cursor')) {
+        return {
+          ok: true,
+          result: {
+            workers: [{ dispatchId: 'ctx_1', taskId: 'task_1', runId: 'run_1' }],
+            page: { hasMore: true, nextCursor: 'cur_2' },
+          },
+        }
+      }
+      return {
+        ok: true,
+        result: {
+          workers: [{ dispatchId: 'ctx_2', taskId: 'task_2', runId: 'run_1' }],
+          page: { hasMore: false, nextCursor: null },
+        },
+      }
+    }
+    if (args[1] === 'run-show') return { ok: true, result: { run: { id: 'run_1', objective: 'Demo' } } }
+    if (args[1] === 'task-list') return { ok: true, result: { tasks: [{ id: 'task_1', run_id: 'run_1', status: 'completed' }] } }
+    if (args[1] === 'gate-list') return { ok: false, error: 'temporary' }
+    if (args[1] === 'dispatch-show') return { ok: true, result: { dispatch: { id: 'ctx_1', task_id: 'task_1', run_id: 'run_1' } } }
+    return { ok: false, error: 'unexpected' }
+  })
+
+  const w1 = await collector.listAllWorkers()
+  assert.equal(w1.workers.length, 2)
+  const w2 = await collector.listAllWorkers()
+  assert.equal(w2.workers.length, 2)
+  assert.equal(calls.filter((c) => c[1] === 'worker-list').length, 2) // cache hit on 2nd call
+
+  const snap = await collector.getRunSnapshot('run_1')
+  assert.equal(snap.dispatchesByTask.get('task_1')?.id, 'ctx_1')
+  assert.ok(snap.warnings.some((w) => w.includes('gate-list')))
+})
+
+test('join builds 3-layer DAG, agy_sha256 exact match, subagent tree, anti-double-count, and strict JSON DTO', () => {
+  assert.deepEqual(parseDepsField('["task_a","task_b"]'), ['task_a', 'task_b'])
+  const meta = parseSpecMeta('<!-- meta: {"wave":4,"issue":1160,"round":2} -->', '[W4][#1160][Reviewer-R2] Audit')
+  assert.equal(meta?.role, 'reviewer')
+  assert.equal(meta?.wave, 4)
+  assert.equal(meta?.round, 2)
+
+  const agyOrcaId = 'orca-sess-agy-001'
+  const agyHash = crypto.createHash('sha256').update(agyOrcaId).digest('hex').slice(0, 32)
+
+  const tracker = new RuntimeTracker()
+  tracker.recordPrompt({ agent: 'codex', terminalId: 't_hook', inputKind: 'orchestration', prompt: 'ctx_impl' })
+  tracker.recordStatusChanged({ terminalId: 't_hook', paneKey: 'p_h', state: 'working', receivedAt: 1000, sessionId: 'sess_codex_hook' })
+
+  const files: ParsedSessionFile[] = [
+    makeSessionFile({ provider: 'codex', sessionId: 'sess_codex_hook' }),
+    makeSessionFile({
+      provider: 'agy',
+      sessionId: 'conv_agy_root',
+      session: { orcaSessionId: `sha256_32:${agyHash}`, cwd: '/workspace/demo-repo' } as ParsedSessionFile['session'],
+    }),
+    makeSessionFile({
+      provider: 'agy',
+      sessionId: 'conv_agy_child',
+      session: { parentSessionId: 'conv_agy_root', orcaSessionId: `sha256_32:${agyHash}`, cwd: '/workspace/demo-repo' } as ParsedSessionFile['session'],
+    }),
+    makeSessionFile({ provider: 'pi', sessionId: 'sess_pi_heur' }),
+  ]
+
+  const base = '2026-12-23 05:00:00'
+  const graph = buildRunGraph(
+    {
+      run: { id: 'run_1', objective: '[W1][#100] Demo Run', created_at: base },
+      tasks: [
+        { id: 'task_root', run_id: 'run_1', parent_id: null, deps: '[]', task_title: '[W1][#100][Coordinator] Root', status: 'completed', created_at: base },
+        { id: 'task_impl', run_id: 'run_1', parent_id: 'task_root', deps: '[]', task_title: '[W1][#100][Implementer] Impl', status: 'completed', created_at: base },
+        { id: 'task_rev', run_id: 'run_1', parent_id: 'task_root', deps: '["task_impl"]', task_title: '[W1][#100][Reviewer-R1] Rev', status: 'completed', created_at: base },
+        { id: 'task_heur', run_id: 'run_1', parent_id: 'task_root', deps: '[]', task_title: 'Heuristic task', status: 'completed', created_at: base },
+        { id: 'task_unlk', run_id: 'run_1', parent_id: 'task_root', deps: '[]', task_title: 'Unlinked task', status: 'completed', created_at: base },
+      ],
+      workers: [
+        { dispatchId: 'ctx_impl', taskId: 'task_impl', runId: 'run_1', agentTerminalHandle: 't_hook', workerState: 'settled', projection: { workspace: { id: 'p::/workspace/demo-repo' }, provider: { id: 'codex' } } },
+        { dispatchId: 'ctx_rev', taskId: 'task_rev', runId: 'run_1', agentTerminalHandle: 'structworker_rev', workerState: 'settled', projection: { workspace: { id: 'p::/workspace/demo-repo' }, provider: { id: 'antigravity' } } },
+        { dispatchId: 'ctx_heur', taskId: 'task_heur', runId: 'run_1', agentTerminalHandle: 't_pi', workerState: 'settled', projection: { workspace: { id: 'p::/workspace/demo-repo' }, provider: { id: 'pi' } } },
+        { dispatchId: 'ctx_unlk', taskId: 'task_unlk', runId: 'run_1', agentTerminalHandle: 't_none', workerState: 'settled', projection: { workspace: { id: 'p::/workspace/other-repo' } } },
+      ],
+      dispatchesByTask: new Map([
+        ['task_impl', { id: 'ctx_impl', task_id: 'task_impl', run_id: 'run_1', dispatched_at: base }],
+        ['task_rev', { id: 'ctx_rev', task_id: 'task_rev', run_id: 'run_1', assignee_orca_session_id: agyOrcaId, follow_up_of_dispatch_id: 'ctx_impl', dispatched_at: base }],
+        ['task_heur', { id: 'ctx_heur', task_id: 'task_heur', run_id: 'run_1', dispatched_at: base }],
+        ['task_unlk', { id: 'ctx_unlk', task_id: 'task_unlk', run_id: 'run_1', dispatched_at: base }],
+      ]),
+      workerDetailsByDispatch: new Map(),
+      gates: [],
+      warnings: [],
+    },
+    files,
+    tracker.snapshot(),
+    buildPricingTable({})
+  )
+
+  assert.equal(graph.summary.exactCount, 2) // ctx_impl (hook_prompt) + ctx_rev (agy_sha256)
+  assert.equal(graph.summary.inferredCount, 1) // ctx_heur (pi workspace+window)
+  assert.equal(graph.summary.unlinkedCount, 1) // ctx_unlk (different workspace)
+  assert.equal(graph.summary.subagentCount, 1) // conv_agy_child nested under conv_agy_root
+  assert.equal(graph.summary.followUpCount, 1)
+  assert.ok(graph.edges.some((e) => e.type === 'dep' && e.from === 'task:task_impl' && e.to === 'task:task_rev'))
+  assert.ok(graph.edges.some((e) => e.type === 'subagent'))
+
+  // Cross-task follow-up reusing the same Agy session must NOT double-count tokens
+  assert.equal(graph.summary.tokens, 5200 * 4) // 4 unique session files (hook, agy root, agy child, pi heur)
+  assertNoUndefinedValues(graph)
+  assert.ok(Buffer.byteLength(JSON.stringify(graph), 'utf8') < 1_048_576)
+})

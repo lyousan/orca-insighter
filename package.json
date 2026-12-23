@@ -1,0 +1,14 @@
+{
+  "name": "orca-insighter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Multi-agent orchestration tree, timeline, and per-request usage insights for Orca (Codex, Antigravity, Pi).",
+  "scripts": {
+    "types": "orca plugin types .",
+    "validate": "orca plugin validate .",
+    "test": "orca plugin test .",
+    "check": "orca plugin check .",
+    "spike": "node scripts/verify-spike.mjs --summary"
+  }
+}

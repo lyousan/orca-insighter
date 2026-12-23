@@ -1,0 +1,133 @@
+{
+  "run": {
+    "id": "run_demo_001",
+    "objective": "[W1][#100] Demo orchestration run"
+  },
+  "tasks": [
+    {
+      "id": "task_demo_root",
+      "run_id": "run_demo_001",
+      "parent_id": null,
+      "deps": [],
+      "task_title": "[W1][#100][Coordinator] Root task",
+      "display_name": "Root",
+      "spec": "<!-- meta: {\"wave\":1,\"issue\":100,\"ticket\":100,\"role\":\"coordinator\",\"round\":1} -->\n[redacted]",
+      "status": "completed",
+      "created_at": "2026-12-23 05:00:00",
+      "completed_at": "2026-12-23 05:20:00"
+    },
+    {
+      "id": "task_demo_impl",
+      "run_id": "run_demo_001",
+      "parent_id": "task_demo_root",
+      "deps": [],
+      "task_title": "[W1][#100][Implementer] Demo implementation",
+      "display_name": "Implementer",
+      "spec": "<!-- meta: {\"wave\":1,\"issue\":100,\"ticket\":100,\"role\":\"implementer\",\"round\":1} -->\n[redacted]",
+      "status": "completed",
+      "created_at": "2026-12-23 05:01:00",
+      "completed_at": "2026-12-23 05:12:00"
+    },
+    {
+      "id": "task_demo_rev",
+      "run_id": "run_demo_001",
+      "parent_id": "task_demo_root",
+      "deps": ["task_demo_impl"],
+      "task_title": "[W1][#100][Reviewer-R1] Independent review",
+      "display_name": "Reviewer-R1",
+      "spec": "<!-- meta: {\"wave\":1,\"issue\":100,\"ticket\":100,\"role\":\"reviewer\",\"round\":1} -->\n[redacted]",
+      "status": "completed",
+      "created_at": "2026-12-23 05:12:30",
+      "completed_at": "2026-12-23 05:19:00"
+    }
+  ],
+  "workerListPage": {
+    "page": {
+      "limit": 100,
+      "total": 2,
+      "hasMore": false,
+      "nextCursor": null
+    },
+    "workers": [
+      {
+        "dispatchId": "ctx_demo_impl",
+        "taskId": "task_demo_impl",
+        "runId": "run_demo_001",
+        "workerState": "settled",
+        "dispatchStatus": "completed",
+        "agentTerminalHandle": "structworker_demo_impl",
+        "terminalState": "released",
+        "coordinatedFrom": "structworker_demo_coord",
+        "projection": {
+          "id": "ctx_demo_impl",
+          "dispatchId": "ctx_demo_impl",
+          "taskId": "task_demo_impl",
+          "runId": "run_demo_001",
+          "role": "worker",
+          "parent": "task_demo_root",
+          "provider": { "id": "codex", "model": "demo-gpt-high" },
+          "host": { "kind": "local", "id": "local" },
+          "workspace": { "id": "proj_demo::/workspace/demo-repo", "kind": "folder_or_worktree" },
+          "stage": { "worker": "settled", "dispatch": "completed", "detail": "done", "activity": "idle" },
+          "outcome": "success",
+          "liveness": { "verdict": "exited", "observedAt": 1798000000000 }
+        }
+      },
+      {
+        "dispatchId": "ctx_demo_rev",
+        "taskId": "task_demo_rev",
+        "runId": "run_demo_001",
+        "workerState": "settled",
+        "dispatchStatus": "completed",
+        "agentTerminalHandle": "structworker_demo_rev",
+        "terminalState": "released",
+        "coordinatedFrom": "structworker_demo_coord",
+        "projection": {
+          "id": "ctx_demo_rev",
+          "dispatchId": "ctx_demo_rev",
+          "taskId": "task_demo_rev",
+          "runId": "run_demo_001",
+          "role": "worker",
+          "parent": "task_demo_root",
+          "provider": { "id": "antigravity", "model": "demo-neon-high" },
+          "host": { "kind": "local", "id": "local" },
+          "workspace": { "id": "proj_demo::/workspace/demo-repo", "kind": "folder_or_worktree" },
+          "stage": { "worker": "settled", "dispatch": "completed", "detail": "done", "activity": "idle" },
+          "outcome": "success",
+          "liveness": { "verdict": "exited", "observedAt": 1798000500000 }
+        }
+      }
+    ]
+  },
+  "dispatchShowSamples": [
+    {
+      "task_id": "task_demo_impl",
+      "dispatch_id": "ctx_demo_impl",
+      "assignee_orca_session_id": "orca-sess-demo-impl",
+      "creator_orca_session_id": "orca-sess-demo-coord",
+      "assignee_pane_key": "structured-agent-session-orca-sess-demo-impl:pane-1",
+      "process_incarnation": "structured:orca-sess-demo-impl",
+      "retry_of_dispatch_id": null,
+      "follow_up_of_dispatch_id": null,
+      "depth": 1,
+      "status": "completed",
+      "dispatched_at": "2026-12-23 05:01:00",
+      "completed_at": "2026-12-23 05:12:00"
+    },
+    {
+      "task_id": "task_demo_rev",
+      "dispatch_id": "ctx_demo_rev",
+      "assignee_orca_session_id": "orca-sess-demo-rev",
+      "creator_orca_session_id": "orca-sess-demo-coord",
+      "assignee_pane_key": "structured-agent-session-orca-sess-demo-rev:pane-2",
+      "process_incarnation": "structured:orca-sess-demo-rev",
+      "retry_of_dispatch_id": null,
+      "follow_up_of_dispatch_id": "ctx_demo_impl",
+      "depth": 1,
+      "status": "completed",
+      "dispatched_at": "2026-12-23 05:12:30",
+      "completed_at": "2026-12-23 05:19:00"
+    }
+  ],
+  "gates": []
+}

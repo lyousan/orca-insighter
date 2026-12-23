@@ -1,0 +1,2233 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Orca Insighter</title>
+    <style>
+      :root {
+        --bg: var(--orca-background, #111318);
+        --fg: var(--orca-foreground, #e6e9ef);
+        --surface: color-mix(in srgb, var(--fg) 4.5%, var(--bg));
+        --surface-elev: color-mix(in srgb, var(--fg) 7%, var(--bg));
+        --surface-hover: color-mix(in srgb, var(--fg) 8.5%, var(--bg));
+        --border: color-mix(in srgb, var(--fg) 12%, transparent);
+        --border-strong: color-mix(in srgb, var(--fg) 22%, transparent);
+        --muted: color-mix(in srgb, var(--fg) 62%, transparent);
+        --subtle: color-mix(in srgb, var(--fg) 42%, transparent);
+        --accent: #3b82f6;
+        --accent-soft: color-mix(in srgb, #3b82f6 16%, transparent);
+        --c-input: #3b82f6;
+        --c-cache: #10b981;
+        --c-output: #f59e0b;
+        --c-active: #10b981;
+        --c-wait: #8b5cf6;
+        --c-codex: #3b82f6;
+        --c-agy: #14b8a6;
+        --c-pi: #f59e0b;
+        --c-exact: #10b981;
+        --c-inferred: #f59e0b;
+        --c-unlinked: color-mix(in srgb, var(--fg) 38%, transparent);
+        --c-err: #ef4444;
+        --warn-bg: color-mix(in srgb, #f59e0b 14%, transparent);
+        --warn-fg: #f59e0b;
+        --warn-border: color-mix(in srgb, #f59e0b 32%, transparent);
+        --radius: 8px;
+        --radius-sm: 6px;
+      }
+
+      html.light {
+        --bg: var(--orca-background, #f7f8fa);
+        --fg: var(--orca-foreground, #161922);
+        --surface: color-mix(in srgb, #ffffff 82%, var(--bg));
+        --surface-elev: #ffffff;
+        --surface-hover: color-mix(in srgb, var(--fg) 5%, var(--surface));
+        --border: color-mix(in srgb, var(--fg) 11%, transparent);
+        --border-strong: color-mix(in srgb, var(--fg) 20%, transparent);
+        --muted: color-mix(in srgb, var(--fg) 64%, transparent);
+        --subtle: color-mix(in srgb, var(--fg) 44%, transparent);
+        --c-exact: #059669;
+        --c-inferred: #d97706;
+        --warn-bg: color-mix(in srgb, #d97706 10%, transparent);
+        --warn-fg: #b45309;
+        --warn-border: color-mix(in srgb, #d97706 28%, transparent);
+      }
+
+      * { box-sizing: border-box; }
+
+      html, body {
+        margin: 0;
+        padding: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font: 12px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        overflow-x: hidden;
+      }
+
+      .num { font-variant-numeric: tabular-nums; }
+      .hidden { display: none !important; }
+
+      .app {
+        display: flex;
+        flex-direction: column;
+        min-height: 100vh;
+        width: 100%;
+        max-width: 100%;
+      }
+
+      /* Sticky Top Chrome */
+      .sticky-top {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        background: color-mix(in srgb, var(--bg) 94%, transparent);
+        backdrop-filter: blur(8px);
+        border-bottom: 1px solid var(--border);
+        padding: 8px 10px 7px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .top-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
+
+      .scope-switch {
+        display: inline-flex;
+        flex: 1;
+        min-width: 0;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        padding: 2px;
+        gap: 2px;
+      }
+
+      .scope-btn {
+        flex: 1;
+        min-width: 0;
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        font: inherit;
+        font-size: 11px;
+        font-weight: 500;
+        padding: 3px 6px;
+        border-radius: 4px;
+        cursor: pointer;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .scope-btn.active {
+        background: var(--bg);
+        color: var(--fg);
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+      }
+
+      .run-select {
+        flex: 1;
+        min-width: 0;
+        height: 26px;
+        padding: 0 6px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+        color: var(--fg);
+        font: inherit;
+        font-size: 11px;
+        font-weight: 500;
+        outline: none;
+      }
+
+      .icon-btn {
+        flex: 0 0 auto;
+        width: 26px;
+        height: 26px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+        color: var(--muted);
+        cursor: pointer;
+        padding: 0;
+      }
+
+      .icon-btn:hover { background: var(--surface-hover); color: var(--fg); }
+      .icon-btn.spinning svg { animation: spin 0.9s linear infinite; }
+      @keyframes spin { to { transform: rotate(360deg); } }
+
+      .warn-pill {
+        flex: 0 0 auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        height: 26px;
+        padding: 0 7px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--warn-border);
+        background: var(--warn-bg);
+        color: var(--warn-fg);
+        font-size: 11px;
+        font-weight: 500;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+
+      .tabs {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 3px;
+      }
+
+      .tab-btn {
+        border: 0;
+        border-bottom: 2px solid transparent;
+        background: transparent;
+        color: var(--muted);
+        font: inherit;
+        font-size: 11.5px;
+        font-weight: 500;
+        padding: 4px 2px 5px;
+        cursor: pointer;
+        text-align: center;
+        white-space: nowrap;
+      }
+
+      .tab-btn:hover { color: var(--fg); }
+      .tab-btn.active { color: var(--fg); border-bottom-color: var(--accent); }
+
+      .filter-bar { display: flex; flex-direction: column; gap: 5px; }
+      .chip-row { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+
+      .chip {
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--muted);
+        font: inherit;
+        font-size: 10.5px;
+        font-weight: 500;
+        padding: 2px 7px;
+        border-radius: 999px;
+        cursor: pointer;
+        white-space: nowrap;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .chip:hover { color: var(--fg); background: var(--surface-hover); }
+      .chip.active { border-color: var(--accent); background: var(--accent-soft); color: var(--fg); }
+      .chip-clear { margin-left: auto; border-color: transparent; background: transparent; color: var(--accent); padding: 2px 4px; }
+
+      .select-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 5px;
+      }
+
+      select.filter-select {
+        width: 100%;
+        min-width: 0;
+        height: 24px;
+        padding: 0 6px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+        color: var(--fg);
+        font: inherit;
+        font-size: 11px;
+        outline: none;
+      }
+
+      /* Main Content */
+      .content {
+        padding: 9px 10px 28px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .banner {
+        border: 1px solid var(--warn-border);
+        background: var(--warn-bg);
+        color: var(--warn-fg);
+        border-radius: var(--radius-sm);
+        padding: 6px 8px;
+        font-size: 11px;
+        line-height: 1.4;
+        word-break: break-word;
+      }
+
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 9px 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        min-width: 0;
+      }
+
+      .card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        min-width: 0;
+      }
+
+      .card-title { font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: 0.02em; white-space: nowrap; }
+
+      .badge {
+        font-size: 10px;
+        font-weight: 600;
+        padding: 1px 6px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        color: var(--muted);
+        background: var(--bg);
+        white-space: nowrap;
+      }
+
+      .badge.good {
+        color: var(--c-cache);
+        border-color: color-mix(in srgb, var(--c-cache) 35%, transparent);
+        background: color-mix(in srgb, var(--c-cache) 10%, transparent);
+      }
+
+      .badge.warn {
+        color: var(--c-inferred);
+        border-color: color-mix(in srgb, var(--c-inferred) 35%, transparent);
+        background: color-mix(in srgb, var(--c-inferred) 10%, transparent);
+      }
+
+      .hero-pair { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+      .hero-value { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.15; }
+      .hero-cost { font-size: 16px; font-weight: 700; line-height: 1.2; }
+
+      .stacked-bar {
+        display: flex;
+        width: 100%;
+        height: 6px;
+        border-radius: 999px;
+        overflow: hidden;
+        background: color-mix(in srgb, var(--fg) 10%, transparent);
+      }
+
+      .seg { height: 100%; transition: width 180ms ease; }
+      .legend-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+      .stat-cell { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+      .stat-label { font-size: 10px; color: var(--subtle); display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+      .dot { display: inline-block; width: 6px; height: 6px; border-radius: 999px; flex: 0 0 auto; }
+      .stat-val { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .note { font-size: 10px; color: var(--subtle); line-height: 1.35; }
+
+      .dim-tabs {
+        display: inline-flex;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        padding: 1px;
+        gap: 1px;
+      }
+
+      .dim-btn {
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        font: inherit;
+        font-size: 10.5px;
+        font-weight: 500;
+        padding: 2px 6px;
+        border-radius: 4px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+
+      .dim-btn.active { background: var(--surface-hover); color: var(--fg); }
+
+      .rank-list { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+
+      .rank-row {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        padding: 4px 5px;
+        border-radius: var(--radius-sm);
+        border: 1px solid transparent;
+        min-width: 0;
+      }
+
+      .rank-row.clickable { cursor: pointer; }
+      .rank-row.clickable:hover { background: var(--surface-hover); border-color: var(--border); }
+      .rank-row.selected { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+
+      .rank-top { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; min-width: 0; }
+      .rank-name { font-size: 11.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+      .rank-meta { font-size: 11px; font-weight: 600; white-space: nowrap; flex: 0 0 auto; display: inline-flex; align-items: baseline; gap: 5px; }
+      .rank-cost { font-size: 10.5px; font-weight: 500; color: var(--muted); }
+      .rank-sub { font-size: 10px; color: var(--subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .rank-bar-bg { width: 100%; height: 4px; border-radius: 999px; background: color-mix(in srgb, var(--fg) 8%, transparent); overflow: hidden; }
+      .rank-bar-fill { height: 100%; border-radius: 999px; background: var(--accent); }
+
+      /* Run summary strip */
+      .run-strip {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 5px 8px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--border);
+        background: var(--surface);
+        font-size: 10.5px;
+        color: var(--muted);
+        flex-wrap: wrap;
+      }
+
+      .conf-dot {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        flex: 0 0 auto;
+      }
+      .conf-dot.exact { background: var(--c-exact); }
+      .conf-dot.inferred { background: transparent; border: 1.5px solid var(--c-inferred); }
+      .conf-dot.unlinked { background: var(--c-unlinked); }
+
+      /* Tree View */
+      .tree-card { padding: 6px; gap: 0; }
+      .tree-children { margin-left: 11px; padding-left: 7px; border-left: 1px solid var(--border); }
+
+      .tree-row {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        padding: 4px 5px;
+        border-radius: 5px;
+        cursor: pointer;
+        min-width: 0;
+        border: 1px solid transparent;
+      }
+
+      .tree-row:hover { background: var(--surface-hover); }
+      .tree-row.selected { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+
+      .tree-left {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex: 1;
+        min-width: 0;
+      }
+
+      .tree-chev {
+        width: 12px;
+        height: 12px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 9px;
+        color: var(--subtle);
+        flex: 0 0 auto;
+        user-select: none;
+      }
+
+      .status-dot { width: 6px; height: 6px; border-radius: 999px; flex: 0 0 auto; background: var(--subtle); }
+      .status-dot.completed, .status-dot.done, .status-dot.success { background: var(--c-exact); }
+      .status-dot.active, .status-dot.working, .status-dot.ready, .status-dot.dispatched { background: var(--accent); }
+      .status-dot.blocked, .status-dot.waiting { background: var(--c-wait); }
+      .status-dot.failed, .status-dot.error { background: var(--c-err); }
+
+      .tree-title {
+        font-size: 11px;
+        font-weight: 500;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
+        flex: 1;
+      }
+
+      .tree-row.kind-run .tree-title { font-weight: 600; font-size: 11.5px; }
+      .tree-row.kind-subagent .tree-title { color: var(--muted); font-size: 10.5px; }
+
+      .rework-pill {
+        flex: 0 0 auto;
+        font-size: 9.5px;
+        font-weight: 600;
+        padding: 0 4px;
+        border-radius: 4px;
+        background: color-mix(in srgb, var(--c-output) 18%, transparent);
+        color: var(--c-output);
+      }
+
+      .tree-right {
+        flex: 0 0 auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 10px;
+        color: var(--muted);
+        white-space: nowrap;
+      }
+
+      /* Timeline View */
+      .tl-toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 5px;
+        flex-wrap: wrap;
+      }
+
+      .tl-wrap {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        min-width: 0;
+      }
+
+      .tl-ruler {
+        display: flex;
+        justify-content: space-between;
+        font-size: 9.5px;
+        color: var(--subtle);
+        padding: 0 2px 3px;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .tl-group-hdr {
+        font-size: 10px;
+        font-weight: 600;
+        color: var(--subtle);
+        padding: 5px 2px 1px;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+      }
+
+      .tl-lanes-box {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .tl-svg {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+        overflow: visible;
+      }
+
+      .tl-lane {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 3px 4px;
+        border-radius: 5px;
+        border: 1px solid transparent;
+        cursor: pointer;
+        z-index: 1;
+      }
+
+      .tl-lane:hover { background: var(--surface-hover); }
+      .tl-lane.selected { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+
+      .tl-lane-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 5px;
+        min-width: 0;
+      }
+
+      .tl-lane-title {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 10.5px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
+        flex: 1;
+      }
+
+      .tl-lane-stat {
+        font-size: 9.5px;
+        color: var(--subtle);
+        white-space: nowrap;
+        flex: 0 0 auto;
+      }
+
+      .tl-track {
+        position: relative;
+        width: 100%;
+        height: 9px;
+        border-radius: 3px;
+        background: color-mix(in srgb, var(--fg) 7%, transparent);
+        overflow: hidden;
+      }
+
+      .tl-seg {
+        position: absolute;
+        top: 0;
+        height: 100%;
+        border-radius: 2px;
+        min-width: 2px;
+      }
+
+      .tl-seg.active { background: var(--c-active); }
+      .tl-seg.wait { background: color-mix(in srgb, var(--c-wait) 72%, transparent); }
+
+      .tl-legend {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 9.5px;
+        color: var(--subtle);
+        padding-top: 2px;
+      }
+
+      /* Bottom Detail Drawer */
+      .drawer-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 40;
+        background: rgba(0, 0, 0, 0.35);
+      }
+
+      .drawer {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 50;
+        max-height: 56vh;
+        overflow-y: auto;
+        background: var(--surface-elev);
+        border-top: 1px solid var(--border-strong);
+        border-radius: 12px 12px 0 0;
+        padding: 10px 12px 14px;
+        box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.28);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+      .drawer-title { font-size: 12.5px; font-weight: 600; line-height: 1.35; word-break: break-word; flex: 1; }
+      .drawer-badges { display: flex; flex-wrap: wrap; gap: 4px; }
+
+      .drawer-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        padding: 7px 8px;
+      }
+
+      .drawer-kv { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+      .drawer-k { font-size: 9.5px; color: var(--subtle); }
+      .drawer-v { font-size: 11px; font-weight: 500; word-break: break-all; }
+
+      .drawer-actions {
+        display: flex;
+        gap: 5px;
+        flex-wrap: wrap;
+      }
+
+      .btn {
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--fg);
+        font: inherit;
+        font-size: 11px;
+        font-weight: 500;
+        padding: 4px 8px;
+        border-radius: var(--radius-sm);
+        cursor: pointer;
+      }
+
+      .btn:hover:not(:disabled) { background: var(--surface-hover); }
+      .btn.primary { border-color: var(--accent); background: var(--accent-soft); }
+      .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+      .empty-state { padding: 18px 10px; text-align: center; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+      .empty-title { font-size: 12.5px; font-weight: 600; color: var(--fg); margin-bottom: 4px; }
+      .footer { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 2px 0; font-size: 10px; color: var(--subtle); }
+
+      /* Phase 3: Sparkline, Worktree Space, Requests Cards & Toast */
+      .spark-wrap { display: flex; flex-direction: column; gap: 2px; padding-top: 2px; }
+      .spark-svg { width: 100%; height: 36px; display: block; border-radius: 4px; background: color-mix(in srgb, var(--fg) 4%, transparent); }
+      .space-wt { border-top: 1px solid var(--border); padding-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+      .space-wt-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; font-size: 10.5px; color: var(--muted); }
+      .diff-add { color: var(--c-exact); font-weight: 600; }
+      .diff-del { color: var(--c-err); font-weight: 600; }
+      .btn-xs { border: 1px solid var(--border); background: var(--bg); color: var(--fg); font: inherit; font-size: 10px; font-weight: 500; padding: 2px 6px; border-radius: 5px; cursor: pointer; white-space: nowrap; }
+      .btn-xs:hover:not(:disabled) { background: var(--surface-hover); }
+      .btn-xs:disabled { opacity: 0.55; cursor: not-allowed; }
+
+      .req-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+      .req-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 7px 8px; display: flex; flex-direction: column; gap: 4px; cursor: pointer; min-width: 0; }
+      .req-card:hover { background: var(--surface-hover); }
+      .req-card.expanded { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+      .req-l1 { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+      .req-l1-left { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .req-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .req-l1-right { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+      .req-l2 { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .req-detail { border-top: 1px solid var(--border); padding-top: 6px; margin-top: 2px; display: flex; flex-direction: column; gap: 5px; font-size: 10px; color: var(--muted); }
+      .req-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 6px; }
+      .req-drill-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); background: var(--accent-soft); color: var(--fg); font-size: 10px; font-weight: 500; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .req-pager { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 2px; font-size: 10.5px; color: var(--muted); }
+      .toast { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 60; padding: 5px 11px; border-radius: 999px; background: var(--fg); color: var(--bg); font-size: 11px; font-weight: 600; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3); pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <header class="sticky-top">
+        <div class="top-row">
+          <div id="ov-scope-wrap" class="scope-switch" role="group" aria-label="统计范围">
+            <button id="scope-ws" class="scope-btn" type="button">当前工作区</button>
+            <button id="scope-all" class="scope-btn active" type="button">全部 · 14d</button>
+          </div>
+          <select id="run-select" class="run-select hidden" aria-label="选择编排 Run">
+            <option value="">加载 Run 列表…</option>
+          </select>
+          <button id="warn-toggle" class="warn-pill hidden" type="button" title="查看估算与异常提醒"></button>
+          <button id="btn-export" class="icon-btn" type="button" title="导出脱敏快照 (JSON)" aria-label="导出脱敏快照">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+          </button>
+          <button id="btn-refresh" class="icon-btn" type="button" title="刷新数据" aria-label="刷新数据">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <polyline points="21 3 21 9 15 9" />
+            </svg>
+          </button>
+        </div>
+
+        <nav class="tabs" role="tablist">
+          <button class="tab-btn active" data-tab="overview" type="button" role="tab">Overview</button>
+          <button class="tab-btn" data-tab="tree" type="button" role="tab">Tree</button>
+          <button class="tab-btn" data-tab="timeline" type="button" role="tab">Timeline</button>
+          <button class="tab-btn" data-tab="requests" type="button" role="tab">Requests</button>
+        </nav>
+
+        <div id="filter-bar" class="filter-bar">
+          <div class="chip-row">
+            <button class="chip active" data-agent="all" type="button">全部</button>
+            <button class="chip" data-agent="codex" type="button">Codex</button>
+            <button class="chip" data-agent="agy" type="button">Agy</button>
+            <button class="chip" data-agent="pi" type="button">Pi</button>
+            <button id="btn-clear-filters" class="chip chip-clear hidden" type="button">清除筛选</button>
+          </div>
+          <div class="select-row">
+            <select id="sel-model" class="filter-select" aria-label="按模型筛选">
+              <option value="">全部模型</option>
+            </select>
+            <select id="sel-worktree" class="filter-select" aria-label="按工作区筛选">
+              <option value="">全部工作区</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="orch-filter-bar" class="filter-bar hidden">
+          <div class="chip-row">
+            <button class="chip active" data-conf="all" type="button">全部</button>
+            <button class="chip" data-conf="exact" type="button"><span class="conf-dot exact"></span>Exact</button>
+            <button class="chip" data-conf="inferred" type="button"><span class="conf-dot inferred"></span>Inferred</button>
+            <button class="chip" data-conf="unlinked" type="button"><span class="conf-dot unlinked"></span>Unlinked</button>
+          </div>
+        </div>
+
+        <div id="req-filter-bar" class="filter-bar hidden">
+          <div class="chip-row">
+            <div class="dim-tabs" style="width:100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));" role="group" aria-label="排序方式">
+              <button class="dim-btn active" data-reqsort="time_desc" type="button">最新</button>
+              <button class="dim-btn" data-reqsort="tokens_desc" type="button">高消耗</button>
+              <button class="dim-btn" data-reqsort="cost_desc" type="button">高费用</button>
+              <button class="dim-btn" data-reqsort="context_spike" type="button">Ctx 突增</button>
+            </div>
+          </div>
+          <div id="req-drill-wrap" class="chip-row hidden">
+            <button id="req-drill-clear" class="req-drill-pill" type="button"></button>
+          </div>
+        </div>
+      </header>
+
+      <main class="content">
+        <div id="warn-banner" class="banner hidden"></div>
+
+        <!-- Tab 1: Overview -->
+        <section id="view-overview" style="display:flex;flex-direction:column;gap:8px;min-width:0;">
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Tokens &amp; 费用</span>
+              <span id="kpi-cache-badge" class="badge num">Cache —</span>
+            </div>
+            <div class="hero-pair">
+              <span id="kpi-total-tokens" class="hero-value num">—</span>
+              <span id="kpi-total-cost" class="hero-cost num">—</span>
+            </div>
+            <div class="stacked-bar" aria-hidden="true">
+              <div id="bar-input" class="seg" style="background:var(--c-input);width:0%"></div>
+              <div id="bar-cache" class="seg" style="background:var(--c-cache);width:0%"></div>
+              <div id="bar-output" class="seg" style="background:var(--c-output);width:0%"></div>
+            </div>
+            <div class="legend-grid">
+              <div class="stat-cell">
+                <span class="stat-label"><span class="dot" style="background:var(--c-input)"></span>Uncached</span>
+                <span id="kpi-input" class="stat-val num">—</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label"><span class="dot" style="background:var(--c-cache)"></span>Cache 读</span>
+                <span id="kpi-cache" class="stat-val num">—</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label"><span class="dot" style="background:var(--c-output)"></span>Output</span>
+                <span id="kpi-output" class="stat-val num">—</span>
+              </div>
+            </div>
+            <div id="kpi-cost-note" class="note num">API 等价估算与订阅额度不同 · 载入中…</div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">时间拆分</span>
+              <span id="kpi-req-badge" class="badge num">0 请求</span>
+            </div>
+            <div class="legend-grid">
+              <div class="stat-cell">
+                <span class="stat-label">Wall-clock</span>
+                <span id="kpi-wall" class="stat-val num">—</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label"><span class="dot" style="background:var(--c-active)"></span>Active</span>
+                <span id="kpi-active" class="stat-val num">—</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label"><span class="dot" style="background:var(--c-wait)"></span>Wait</span>
+                <span id="kpi-wait" class="stat-val num">—</span>
+              </div>
+            </div>
+            <div class="stacked-bar" aria-hidden="true">
+              <div id="bar-active" class="seg" style="background:var(--c-active);width:0%"></div>
+              <div id="bar-wait" class="seg" style="background:var(--c-wait);width:0%"></div>
+            </div>
+            <div class="note">Active 取报告耗时或 ≤120s 步间增量；Wait 为 Wall − Active 近似值。</div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">空间指标</span>
+              <span id="kpi-session-badge" class="badge num">0 会话</span>
+            </div>
+            <div class="legend-grid">
+              <div class="stat-cell">
+                <span class="stat-label">Context 峰值</span>
+                <span id="kpi-ctx-peak" class="stat-val num">—</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label">日志体积</span>
+                <span id="kpi-log-bytes" class="stat-val num">—</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label">产物字节</span>
+                <span id="kpi-art-bytes" class="stat-val num">—</span>
+              </div>
+            </div>
+            <div id="ctx-bar-wrap" class="stacked-bar hidden" aria-hidden="true">
+              <div id="bar-ctx" class="seg" style="background:var(--accent);width:0%"></div>
+            </div>
+            <div id="ctx-curve-wrap" class="spark-wrap hidden">
+              <svg id="ctx-curve-svg" class="spark-svg" viewBox="0 0 300 36" preserveAspectRatio="none"></svg>
+              <div id="ctx-curve-note" class="note num"></div>
+            </div>
+            <div id="space-wt" class="space-wt hidden">
+              <div class="space-wt-row num">
+                <span id="wt-diff-text">Worktree 改动面：读取中…</span>
+                <button id="btn-wt-disk" class="btn-xs" type="button">计算目录体积</button>
+              </div>
+              <div id="wt-disk-note" class="note num hidden"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">维度排行</span>
+              <div class="dim-tabs" role="group" aria-label="排行维度">
+                <button class="dim-btn active" data-dim="agent" type="button">Agent</button>
+                <button class="dim-btn" data-dim="model" type="button">Model</button>
+                <button class="dim-btn" data-dim="worktree" type="button">Worktree</button>
+                <button class="dim-btn" data-dim="session" type="button">Session</button>
+              </div>
+            </div>
+            <div id="rank-list" class="rank-list">
+              <div class="empty-state">正在建立本地日志增量索引…</div>
+            </div>
+          </div>
+
+          <div class="footer num">
+            <span id="footer-scan">—</span>
+            <span id="footer-cache">—</span>
+          </div>
+        </section>
+
+        <!-- Tab 2: Tree -->
+        <section id="view-tree" class="hidden" style="display:flex;flex-direction:column;gap:7px;min-width:0;">
+          <div id="run-summary-strip-tree" class="run-strip num">请选择 Run</div>
+          <div id="tree-root" class="card tree-card">
+            <div class="empty-state">切换到 Tree 时自动采集 Orca 编排树…</div>
+          </div>
+        </section>
+
+        <!-- Tab 3: Timeline -->
+        <section id="view-timeline" class="hidden" style="display:flex;flex-direction:column;gap:7px;min-width:0;">
+          <div id="run-summary-strip-tl" class="run-strip num">请选择 Run</div>
+          <div class="card" style="gap:6px;">
+            <div class="tl-toolbar">
+              <div class="dim-tabs" role="group" aria-label="分组方式">
+                <button class="dim-btn active" data-tlgroup="tree" type="button">Tree</button>
+                <button class="dim-btn" data-tlgroup="agent" type="button">Agent</button>
+                <button class="dim-btn" data-tlgroup="worktree" type="button">Worktree</button>
+              </div>
+              <div class="dim-tabs" role="group" aria-label="时间缩放">
+                <button class="dim-btn active" data-tlzoom="run" type="button">全 Run</button>
+                <button class="dim-btn" data-tlzoom="node" type="button">当前节点</button>
+                <button class="dim-btn" data-tlzoom="1h" type="button">1h</button>
+              </div>
+            </div>
+            <div id="tl-container" class="tl-wrap">
+              <div class="empty-state">正在载入编排时间轴…</div>
+            </div>
+            <div class="tl-legend">
+              <span><span class="dot" style="background:var(--c-active)"></span> Active</span>
+              <span><span class="dot" style="background:var(--c-wait)"></span> Wait/Blocked</span>
+              <span>- - 依赖/返修</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 4: Requests (Phase 3) -->
+        <section id="view-requests" class="hidden" style="display:flex;flex-direction:column;gap:7px;min-width:0;">
+          <div id="req-list" class="req-list">
+            <div class="empty-state">切换到 Requests 时自动加载逐请求明细…</div>
+          </div>
+          <div id="req-pager" class="req-pager num hidden">
+            <span id="req-count-text">0 / 0 条</span>
+            <button id="btn-req-more" class="btn-xs" type="button">加载更多 (50 条)</button>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Bottom Detail Drawer -->
+    <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+    <aside id="drawer" class="drawer hidden" role="dialog" aria-label="节点详情">
+      <div class="drawer-head">
+        <div id="drawer-title" class="drawer-title">—</div>
+        <button id="drawer-close" class="icon-btn" type="button" aria-label="关闭详情">×</button>
+      </div>
+      <div id="drawer-badges" class="drawer-badges"></div>
+      <div id="drawer-grid" class="drawer-grid num"></div>
+      <div id="drawer-extra" class="note"></div>
+      <div class="drawer-actions">
+        <button id="drawer-jump-peer" class="btn primary" type="button">定位到 Timeline</button>
+        <button id="drawer-jump-overview" class="btn" type="button">去 Overview 筛选</button>
+        <button id="drawer-jump-requests" class="btn" type="button">查看 Requests</button>
+      </div>
+    </aside>
+    <div id="toast" class="toast hidden"></div>
+
+    <script>
+      const state = {
+        tab: 'overview',
+        scope: 'all',
+        scopeInitialized: false,
+        agent: 'all',
+        model: '',
+        worktree: '',
+        dim: 'agent',
+        showWarn: false,
+        loadingOverview: false,
+        lastOverview: null,
+        // Phase 2 state
+        runs: [],
+        runsLoaded: false,
+        selectedRunId: '',
+        confFilter: 'all',
+        loadingGraph: false,
+        lastGraph: null,
+        nodeById: new Map(),
+        expanded: new Set(),
+        selectedNodeId: null,
+        tlGroup: 'tree',
+        tlZoom: 'run',
+        // Phase 3 state
+        reqSort: 'time_desc',
+        reqItems: [],
+        reqTotal: 0,
+        reqCursor: null,
+        reqHasMore: false,
+        reqExpandedId: null,
+        reqSessionIds: [],
+        reqSourceLabel: '',
+        reqLoaded: false,
+        loadingReq: false,
+        lastWorktreeSpace: null,
+        wtLoadedPath: '',
+        wtDiskLoading: false,
+        toastTimer: null,
+      }
+
+      const $ = (id) => document.getElementById(id)
+
+      function fmtTokens(n) {
+        if (!Number.isFinite(n)) return '—'
+        if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B'
+        if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M'
+        if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K'
+        return String(Math.round(n))
+      }
+
+      function fmtUsd(v) {
+        if (!Number.isFinite(v)) return '—'
+        if (v >= 100) return '$' + v.toFixed(0)
+        if (v >= 10) return '$' + v.toFixed(1)
+        if (v >= 0.01) return '$' + v.toFixed(2)
+        if (v > 0) return '<$0.01'
+        return '$0.00'
+      }
+
+      function fmtDuration(ms) {
+        if (!Number.isFinite(ms) || ms <= 0) return '0s'
+        const sec = Math.round(ms / 1000)
+        if (sec < 60) return sec + 's'
+        const min = Math.floor(sec / 60)
+        const remSec = sec % 60
+        if (min < 60) return remSec > 0 ? min + 'm ' + remSec + 's' : min + 'm'
+        const hr = Math.floor(min / 60)
+        const remMin = min % 60
+        return remMin > 0 ? hr + 'h ' + remMin + 'm' : hr + 'h'
+      }
+
+      function fmtTimeShort(ms) {
+        if (!Number.isFinite(ms)) return '—'
+        const d = new Date(ms)
+        return d.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
+      }
+
+      function fmtDateTime(ms) {
+        if (!Number.isFinite(ms)) return '—'
+        const d = new Date(ms)
+        return d.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      }
+
+      function fmtBytes(b) {
+        if (!Number.isFinite(b) || b <= 0) return '0 B'
+        if (b >= 1073741824) return (b / 1073741824).toFixed(2) + ' GB'
+        if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB'
+        if (b >= 1024) return (b / 1024).toFixed(1) + ' KB'
+        return b + ' B'
+      }
+
+      function shortPath(p) {
+        const parts = String(p).split('/').filter(Boolean)
+        return parts.length <= 2 ? p : parts[parts.length - 2] + '/' + parts[parts.length - 1]
+      }
+
+      function providerColor(p) {
+        if (p === 'codex') return 'var(--c-codex)'
+        if (p === 'agy') return 'var(--c-agy)'
+        if (p === 'pi') return 'var(--c-pi)'
+        return 'var(--accent)'
+      }
+
+      function statusClass(status) {
+        const s = String(status || '').toLowerCase()
+        if (s.includes('complete') || s.includes('done') || s.includes('success')) return 'completed'
+        if (s.includes('fail') || s.includes('error') || s.includes('abandon')) return 'failed'
+        if (s.includes('block') || s.includes('wait')) return 'blocked'
+        if (s.includes('active') || s.includes('work') || s.includes('ready') || s.includes('dispatch')) return 'active'
+        return ''
+      }
+
+      function linkSourceLabel(src) {
+        if (src === 'hook_prompt') return 'Layer 1 Hook 绑定'
+        if (src === 'agy_sha256') return 'Agy sha256_32 精确哈希'
+        if (src === 'env_or_meta') return '环境变量 / 元数据精确匹配'
+        if (src === 'heuristic') return '工作区 + 时间窗弱匹配'
+        if (src === 'derived') return '子节点聚合'
+        return '未关联'
+      }
+
+      function syncTheme(colorScheme) {
+        const isLight = colorScheme === 'light'
+        document.documentElement.classList.toggle('light', isLight)
+        document.documentElement.classList.toggle('dark', !isLight)
+      }
+
+      function setOptions(selectEl, items, currentValue, defaultLabel, formatter) {
+        const prev = currentValue || ''
+        selectEl.innerHTML = ''
+        const def = document.createElement('option')
+        def.value = ''
+        def.textContent = defaultLabel
+        selectEl.appendChild(def)
+        for (const val of items) {
+          const opt = document.createElement('option')
+          opt.value = val
+          opt.textContent = formatter ? formatter(val) : val
+          if (val === prev) opt.selected = true
+          selectEl.appendChild(opt)
+        }
+        if (prev && !items.includes(prev)) {
+          const extra = document.createElement('option')
+          extra.value = prev
+          extra.textContent = formatter ? formatter(prev) : prev
+          extra.selected = true
+          selectEl.appendChild(extra)
+        }
+      }
+
+      function renderWarnings() {
+        const msgs = []
+        if (state.tab === 'overview' && state.lastOverview) {
+          const d = state.lastOverview
+          if (d.warnings.pricingOverrideError) msgs.push(d.warnings.pricingOverrideError)
+          if (d.kpis.unknownCostRequests > 0) {
+            const mList = d.kpis.unknownModels.slice(0, 4).join(', ')
+            msgs.push(`${d.kpis.unknownCostRequests} 条请求未匹配单价` + (mList ? `（${mList}）` : '') + '，可在 pricingOverridesJson 补充。')
+          }
+          if (d.warnings.parseErrors > 0) msgs.push(`跳过 ${d.warnings.parseErrors} 行格式异常的日志记录。`)
+        } else if ((state.tab === 'tree' || state.tab === 'timeline') && state.lastGraph) {
+          msgs.push(...(state.lastGraph.warnings || []))
+        }
+
+        const pill = $('warn-toggle')
+        const banner = $('warn-banner')
+        if (msgs.length === 0) {
+          pill.classList.add('hidden')
+          banner.classList.add('hidden')
+          return
+        }
+        pill.classList.remove('hidden')
+        pill.textContent = `! ${msgs.length}`
+        banner.textContent = msgs.join(' ')
+        banner.classList.toggle('hidden', !state.showWarn)
+      }
+
+      // ---------- Overview ----------
+      function renderRankings(data) {
+        const list = $('rank-list')
+        const rows = data.rankings[state.dim] || []
+        list.innerHTML = ''
+        if (rows.length === 0) {
+          const empty = document.createElement('div')
+          empty.className = 'empty-state'
+          empty.textContent =
+            data.scope === 'workspace'
+              ? '当前工作区在筛选条件下暂无记录，可切换到「全部」查看。'
+              : '当前筛选条件下暂无匹配记录。'
+          list.appendChild(empty)
+          return
+        }
+        const maxTokens = Math.max(1, rows[0].tokens)
+        for (const row of rows) {
+          const isClickable = state.dim !== 'session'
+          const isSelected =
+            (state.dim === 'agent' && state.agent === row.key) ||
+            (state.dim === 'model' && state.model === row.key && row.key !== '(unknown)') ||
+            (state.dim === 'worktree' && state.worktree === row.key && row.key !== '(unknown)')
+
+          const el = document.createElement('div')
+          el.className = 'rank-row' + (isClickable ? ' clickable' : '') + (isSelected ? ' selected' : '')
+          if (row.sublabel) el.title = row.sublabel
+
+          const top = document.createElement('div')
+          top.className = 'rank-top'
+          const name = document.createElement('span')
+          name.className = 'rank-name'
+          name.textContent = row.label
+          const meta = document.createElement('span')
+          meta.className = 'rank-meta num'
+          const costPrefix = row.costKind === 'estimated' || row.costKind === 'mixed' ? '~' : ''
+          const costText = row.costKind === 'unknown' ? '未知' : costPrefix + fmtUsd(row.costUsd)
+          meta.innerHTML = `<span>${fmtTokens(row.tokens)}</span><span class="rank-cost">${costText}</span>`
+          top.append(name, meta)
+
+          const barBg = document.createElement('div')
+          barBg.className = 'rank-bar-bg'
+          const barFill = document.createElement('div')
+          barFill.className = 'rank-bar-fill'
+          barFill.style.width = Math.max(2, Math.round((row.tokens / maxTokens) * 100)) + '%'
+          barFill.style.background = providerColor(row.provider)
+          barBg.appendChild(barFill)
+
+          const detailParts = [`${row.sharePct}%`, `${row.requests} req`, `${row.sessions} sess`]
+          if (row.sublabel && state.dim === 'session') detailParts.unshift(row.sublabel)
+          const sub = document.createElement('div')
+          sub.className = 'rank-sub num'
+          sub.textContent = detailParts.join(' · ')
+          el.append(top, barBg, sub)
+
+          if (isClickable) {
+            el.addEventListener('click', () => {
+              if (state.dim === 'agent') state.agent = state.agent === row.key ? 'all' : row.key
+              else if (state.dim === 'model' && row.key !== '(unknown)') state.model = state.model === row.key ? '' : row.key
+              else if (state.dim === 'worktree' && row.key !== '(unknown)') state.worktree = state.worktree === row.key ? '' : row.key
+              void loadOverview()
+            })
+          }
+          list.appendChild(el)
+        }
+      }
+
+      function showToast(msg) {
+        const el = $('toast')
+        el.textContent = msg
+        el.classList.remove('hidden')
+        if (state.toastTimer) clearTimeout(state.toastTimer)
+        state.toastTimer = setTimeout(() => el.classList.add('hidden'), 2200)
+      }
+
+      function renderContextCurve(points) {
+        const wrap = $('ctx-curve-wrap')
+        const svg = $('ctx-curve-svg')
+        const note = $('ctx-curve-note')
+        if (!Array.isArray(points) || points.length < 2) {
+          wrap.classList.add('hidden')
+          return
+        }
+        wrap.classList.remove('hidden')
+        const maxY = Math.max(1, ...points.map((p) => p.contextUsed))
+        const w = 300
+        const h = 36
+        const coords = points.map((p, i) => {
+          const x = (i / (points.length - 1)) * w
+          const y = h - 4 - (p.contextUsed / maxY) * (h - 8)
+          return [x, y]
+        })
+        const lineD = coords.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ')
+        const areaD = `${lineD} L${w} ${h} L0 ${h} Z`
+        let peakIdx = 0
+        for (let i = 1; i < points.length; i++) {
+          if (points[i].contextUsed > points[peakIdx].contextUsed) peakIdx = i
+        }
+        const [px, py] = coords[peakIdx]
+        svg.innerHTML =
+          `<path d="${areaD}" fill="var(--accent)" opacity="0.16" />` +
+          `<path d="${lineD}" fill="none" stroke="var(--accent)" stroke-width="1.5" />` +
+          `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="2.6" fill="var(--c-output)" />`
+        const p0 = points[0]
+        note.textContent = `峰值会话 (${p0.provider} · ${p0.sessionId.slice(0, 8)}) 膨胀曲线 · ${points.length} 采样点`
+      }
+
+      function renderWorktreeSpace(ws) {
+        const wrap = $('space-wt')
+        const diffEl = $('wt-diff-text')
+        const diskBtn = $('btn-wt-disk')
+        const diskNote = $('wt-disk-note')
+        if (!ws || !ws.workspacePath) {
+          wrap.classList.add('hidden')
+          return
+        }
+        wrap.classList.remove('hidden')
+        if (ws.isGitRepo) {
+          diffEl.innerHTML =
+            `改动面 <span class="diff-add">+${ws.insertions}</span> / <span class="diff-del">-${ws.deletions}</span>` +
+            ` · ${ws.filesChanged} 文件` +
+            (ws.untrackedFiles ? ` · ${ws.untrackedFiles} 未跟踪` : '')
+        } else {
+          diffEl.textContent = ws.warning || '非 Git 工作区'
+        }
+        diskBtn.disabled = state.wtDiskLoading
+        diskBtn.textContent = state.wtDiskLoading ? '计算中…' : ws.diskBytes !== null ? '重算体积' : '计算目录体积'
+        if (ws.diskBytes !== null) {
+          diskNote.classList.remove('hidden')
+          diskNote.textContent = `目录体积：${fmtBytes(ws.diskBytes)}` + (ws.diskMeasuredAt ? ` · ${fmtTimeShort(ws.diskMeasuredAt)} 测量` : '')
+        } else if (ws.warning && ws.isGitRepo) {
+          diskNote.classList.remove('hidden')
+          diskNote.textContent = ws.warning
+        } else {
+          diskNote.classList.add('hidden')
+        }
+      }
+
+      async function loadWorktreeSpace(targetPath, includeDisk = false, force = false) {
+        if (!targetPath) {
+          $('space-wt').classList.add('hidden')
+          return
+        }
+        if (includeDisk) {
+          state.wtDiskLoading = true
+          if (state.lastWorktreeSpace) renderWorktreeSpace(state.lastWorktreeSpace)
+        }
+        try {
+          const req = { workspacePath: targetPath }
+          if (includeDisk) req.includeDisk = true
+          if (force) req.force = true
+          const res = await orca.plugin.request('insight.worktreeSpace', req)
+          state.lastWorktreeSpace = res
+          state.wtLoadedPath = targetPath
+          renderWorktreeSpace(res)
+        } catch (err) {
+          $('space-wt').classList.remove('hidden')
+          $('wt-diff-text').textContent = '改动面读取失败'
+        } finally {
+          state.wtDiskLoading = false
+          if (state.lastWorktreeSpace) renderWorktreeSpace(state.lastWorktreeSpace)
+        }
+      }
+
+      function renderOverview(data) {
+        state.lastOverview = data
+        const { kpis } = data
+        const wsBtn = $('scope-ws')
+        const allBtn = $('scope-all')
+        wsBtn.disabled = !data.activeWorkspacePath
+        wsBtn.textContent = data.activeWorkspaceName ? `工作区 · ${data.activeWorkspaceName}` : '当前工作区'
+        wsBtn.title = data.activeWorkspacePath || '未检测到焦点工作区'
+        allBtn.textContent = `全部 · ${data.historyDays}d`
+        wsBtn.classList.toggle('active', data.scope === 'workspace')
+        allBtn.classList.toggle('active', data.scope === 'all')
+
+        document.querySelectorAll('.chip[data-agent]').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.agent === state.agent)
+        })
+        setOptions($('sel-model'), data.filterOptions.models, state.model, '全部模型')
+        setOptions($('sel-worktree'), data.filterOptions.worktrees, state.worktree, '全部工作区', shortPath)
+        $('btn-clear-filters').classList.toggle('hidden', state.agent === 'all' && !state.model && !state.worktree)
+
+        $('kpi-total-tokens').textContent = fmtTokens(kpis.totalTokens)
+        const estPrefix = kpis.estimatedCostUsd > 0 ? '~' : ''
+        $('kpi-total-cost').textContent =
+          kpis.totalCostUsd > 0 || kpis.unknownCostRequests === 0 ? estPrefix + fmtUsd(kpis.totalCostUsd) : '未知'
+        $('kpi-cache-badge').textContent =
+          kpis.cacheHitRate === null ? 'Cache —' : `Cache ${(kpis.cacheHitRate * 100).toFixed(1)}%`
+        $('kpi-cache-badge').classList.toggle('good', kpis.cacheHitRate !== null && kpis.cacheHitRate >= 0.6)
+        $('kpi-input').textContent = fmtTokens(kpis.inputTokens)
+        $('kpi-cache').textContent = fmtTokens(kpis.cacheReadTokens)
+        $('kpi-output').textContent = fmtTokens(kpis.outputTokens)
+        const denom = Math.max(1, kpis.inputTokens + kpis.cacheReadTokens + kpis.outputTokens)
+        $('bar-input').style.width = ((kpis.inputTokens / denom) * 100).toFixed(1) + '%'
+        $('bar-cache').style.width = ((kpis.cacheReadTokens / denom) * 100).toFixed(1) + '%'
+        $('bar-output').style.width = ((kpis.outputTokens / denom) * 100).toFixed(1) + '%'
+        const costParts = []
+        if (kpis.reportedCostUsd > 0) costParts.push(`Pi 自带 ${fmtUsd(kpis.reportedCostUsd)}`)
+        if (kpis.estimatedCostUsd > 0) costParts.push(`API 估算 ~${fmtUsd(kpis.estimatedCostUsd)}`)
+        if (kpis.unknownCostRequests > 0) costParts.push(`未知 ${kpis.unknownCostRequests} 条`)
+        $('kpi-cost-note').textContent = (costParts.length ? costParts.join(' · ') + ' · ' : '') + 'API 等价估算，不等同于订阅额度'
+
+        $('kpi-req-badge').textContent = `${kpis.requestCount.toLocaleString('en-US')} 请求`
+        $('kpi-wall').textContent = fmtDuration(kpis.wallMs)
+        $('kpi-active').textContent = fmtDuration(kpis.activeMs)
+        $('kpi-wait').textContent = fmtDuration(kpis.waitMs)
+        const tDenom = Math.max(1, kpis.activeMs + kpis.waitMs)
+        $('bar-active').style.width = ((kpis.activeMs / tDenom) * 100).toFixed(1) + '%'
+        $('bar-wait').style.width = ((kpis.waitMs / tDenom) * 100).toFixed(1) + '%'
+
+        $('kpi-session-badge').textContent = `${kpis.sessionCount.toLocaleString('en-US')} 会话`
+        $('kpi-ctx-peak').textContent =
+          kpis.peakContextUsed === null
+            ? '—'
+            : fmtTokens(kpis.peakContextUsed) + (kpis.peakContextPct !== null ? ` (${kpis.peakContextPct}%)` : '')
+        $('kpi-log-bytes').textContent = fmtBytes(kpis.transcriptBytes)
+        $('kpi-art-bytes').textContent = fmtBytes(kpis.artifactsBytes)
+        const ctxWrap = $('ctx-bar-wrap')
+        if (kpis.peakContextPct !== null) {
+          ctxWrap.classList.remove('hidden')
+          $('bar-ctx').style.width = Math.min(100, kpis.peakContextPct) + '%'
+          $('bar-ctx').style.background = kpis.peakContextPct >= 80 ? 'var(--c-output)' : 'var(--accent)'
+        } else {
+          ctxWrap.classList.add('hidden')
+        }
+
+        renderWarnings()
+        renderContextCurve(data.contextCurve || [])
+        renderRankings(data)
+        const targetWt = state.worktree || data.activeWorkspacePath || ''
+        if (targetWt && targetWt !== state.wtLoadedPath) {
+          void loadWorktreeSpace(targetWt, false, false)
+        } else if (!targetWt) {
+          $('space-wt').classList.add('hidden')
+        }
+        const idx = data.indexing
+        $('footer-scan').textContent = `${idx.fileCount} 文件 · ${idx.lastScanMs}ms`
+        $('footer-cache').textContent = `缓存命中 ${idx.cacheHits}/${idx.fileCount}`
+      }
+
+      async function loadOverview() {
+        if (state.loadingOverview) return
+        state.loadingOverview = true
+        try {
+          const query = { agent: state.agent }
+          if (state.scopeInitialized) query.scope = state.scope
+          if (state.model) query.model = state.model
+          if (state.worktree) query.worktree = state.worktree
+          const data = await orca.plugin.request('insight.overview', query)
+          if (!state.scopeInitialized) {
+            state.scope = data.scope
+            state.scopeInitialized = true
+          }
+          renderOverview(data)
+        } catch (err) {
+          const list = $('rank-list')
+          list.innerHTML = ''
+          const box = document.createElement('div')
+          box.className = 'empty-state'
+          box.textContent = '加载失败：' + (err && err.message ? err.message : String(err))
+          list.appendChild(box)
+        } finally {
+          state.loadingOverview = false
+        }
+      }
+
+      // ---------- Phase 2: Runs, Tree, Timeline & Drawer ----------
+      function indexNodes(node) {
+        state.nodeById.set(node.id, node)
+        for (const ch of node.children || []) indexNodes(ch)
+      }
+
+      function renderRunStrip(graph) {
+        const s = graph.summary
+        const costPrefix = s.costKind === 'estimated' || s.costKind === 'mixed' ? '~' : ''
+        const text =
+          `${s.taskCount} 任务 · ${s.dispatchCount} Dispatch` +
+          (s.followUpCount ? ` · ↻${s.followUpCount}` : '') +
+          ` · ${fmtTokens(s.tokens)} · ${s.costKind === 'unknown' ? '未知' : costPrefix + fmtUsd(s.costUsd)}`
+        const confHtml =
+          `<span style="display:inline-flex;align-items:center;gap:6px;">` +
+          `<span><span class="conf-dot exact"></span> ${s.exactCount}</span>` +
+          `<span><span class="conf-dot inferred"></span> ${s.inferredCount}</span>` +
+          `<span><span class="conf-dot unlinked"></span> ${s.unlinkedCount}</span>` +
+          `</span>`
+        for (const id of ['run-summary-strip-tree', 'run-summary-strip-tl']) {
+          const el = $(id)
+          el.innerHTML = `<span>${text}</span>${confHtml}`
+        }
+      }
+
+      function renderTreeNode(node, container) {
+        const hasChildren = Array.isArray(node.children) && node.children.length > 0
+        const isExpanded = state.expanded.has(node.id)
+        const row = document.createElement('div')
+        row.className = `tree-row kind-${node.kind}` + (state.selectedNodeId === node.id ? ' selected' : '')
+        row.title = node.title
+
+        const left = document.createElement('div')
+        left.className = 'tree-left'
+
+        const chev = document.createElement('span')
+        chev.className = 'tree-chev'
+        chev.textContent = hasChildren ? (isExpanded ? '▾' : '▸') : ''
+        if (hasChildren) {
+          chev.addEventListener('click', (e) => {
+            e.stopPropagation()
+            if (state.expanded.has(node.id)) state.expanded.delete(node.id)
+            else state.expanded.add(node.id)
+            if (state.lastGraph) renderTree(state.lastGraph)
+          })
+        }
+
+        const stDot = document.createElement('span')
+        stDot.className = 'status-dot ' + statusClass(node.status)
+
+        const title = document.createElement('span')
+        title.className = 'tree-title'
+        title.textContent = node.title
+        left.append(chev, stDot, title)
+
+        if (node.reworkCount > 0 || node.isRetry) {
+          const rp = document.createElement('span')
+          rp.className = 'rework-pill num'
+          rp.textContent = node.isRetry ? `retry` : `↻${node.reworkCount}`
+          left.appendChild(rp)
+        }
+
+        const right = document.createElement('div')
+        right.className = 'tree-right num'
+        const metricText = []
+        if (node.wallMs > 0) metricText.push(fmtDuration(node.wallMs))
+        if (node.tokens > 0) metricText.push(fmtTokens(node.tokens))
+        const mSpan = document.createElement('span')
+        mSpan.textContent = metricText.length ? metricText.join(' · ') : '—'
+
+        const cDot = document.createElement('span')
+        cDot.className = 'conf-dot ' + node.confidence
+        cDot.title = linkSourceLabel(node.linkSource)
+        right.append(mSpan, cDot)
+
+        row.append(left, right)
+        row.addEventListener('click', () => {
+          state.selectedNodeId = node.id
+          if (hasChildren && !isExpanded && node.kind === 'task') {
+            state.expanded.add(node.id)
+          }
+          if (state.lastGraph) renderTree(state.lastGraph)
+          openDrawer(node)
+        })
+        container.appendChild(row)
+
+        if (hasChildren && isExpanded) {
+          const wrap = document.createElement('div')
+          wrap.className = 'tree-children'
+          for (const ch of node.children) renderTreeNode(ch, wrap)
+          container.appendChild(wrap)
+        }
+      }
+
+      function renderTree(graph) {
+        const root = $('tree-root')
+        root.innerHTML = ''
+        if (!graph.tree.children || graph.tree.children.length === 0) {
+          const empty = document.createElement('div')
+          empty.className = 'empty-state'
+          empty.textContent = state.confFilter === 'all' ? '该 Run 暂无任务或 Dispatch 记录。' : '当前置信度筛选下无匹配节点。'
+          root.appendChild(empty)
+          return
+        }
+        renderTreeNode(graph.tree, root)
+      }
+
+      function renderTimeline(graph) {
+        const container = $('tl-container')
+        container.innerHTML = ''
+        const lanes = graph.timeline.lanes || []
+        if (lanes.length === 0) {
+          const empty = document.createElement('div')
+          empty.className = 'empty-state'
+          empty.textContent = '当前筛选条件下暂无可绘制泳道。'
+          container.appendChild(empty)
+          return
+        }
+
+        let minMs = graph.timeline.minMs
+        let maxMs = graph.timeline.maxMs
+        if (state.tlZoom === '1h') {
+          minMs = Math.max(minMs, maxMs - 3600000)
+        } else if (state.tlZoom === 'node' && state.selectedNodeId) {
+          const sel = state.nodeById.get(state.selectedNodeId)
+          if (sel && sel.startedAt !== null && sel.endedAt !== null && sel.endedAt > sel.startedAt) {
+            const pad = Math.max(60000, Math.round((sel.endedAt - sel.startedAt) * 0.15))
+            minMs = sel.startedAt - pad
+            maxMs = sel.endedAt + pad
+          }
+        }
+        const span = Math.max(1000, maxMs - minMs)
+
+        const ruler = document.createElement('div')
+        ruler.className = 'tl-ruler num'
+        ruler.innerHTML = `<span>${fmtTimeShort(minMs)}</span><span>${fmtTimeShort(minMs + span / 2)}</span><span>${fmtTimeShort(maxMs)}</span>`
+        container.appendChild(ruler)
+
+        // Group lanes
+        const groups = []
+        if (state.tlGroup === 'tree') {
+          groups.push({ label: '', items: lanes })
+        } else {
+          const map = new Map()
+          for (const lane of lanes) {
+            const key = state.tlGroup === 'agent' ? lane.groupAgent : lane.groupWorktree
+            if (!map.has(key)) map.set(key, [])
+            map.get(key).push(lane)
+          }
+          for (const [label, items] of map.entries()) groups.push({ label, items })
+        }
+
+        const box = document.createElement('div')
+        box.className = 'tl-lanes-box'
+        const laneElMap = new Map()
+
+        for (const g of groups) {
+          if (g.label) {
+            const hdr = document.createElement('div')
+            hdr.className = 'tl-group-hdr'
+            hdr.textContent = `${g.label} (${g.items.length})`
+            box.appendChild(hdr)
+          }
+          for (const lane of g.items) {
+            const el = document.createElement('div')
+            el.className = 'tl-lane' + (state.selectedNodeId === lane.nodeId ? ' selected' : '')
+            el.dataset.nodeId = lane.nodeId
+
+            const top = document.createElement('div')
+            top.className = 'tl-lane-top'
+            const title = document.createElement('div')
+            title.className = 'tl-lane-title'
+            const cDot = document.createElement('span')
+            cDot.className = 'conf-dot ' + lane.confidence
+            const tText = document.createElement('span')
+            tText.style.overflow = 'hidden'
+            tText.style.textOverflow = 'ellipsis'
+            tText.textContent = lane.title
+            title.append(cDot, tText)
+            if (lane.followUpOf || lane.retryOf) {
+              const tag = document.createElement('span')
+              tag.className = 'rework-pill'
+              tag.textContent = lane.retryOf ? 'retry' : '↻'
+              title.appendChild(tag)
+            }
+
+            const stat = document.createElement('span')
+            stat.className = 'tl-lane-stat num'
+            stat.textContent = (lane.wallMs > 0 ? fmtDuration(lane.wallMs) : '—') + (lane.tokens > 0 ? ` · ${fmtTokens(lane.tokens)}` : '')
+            top.append(title, stat)
+
+            const track = document.createElement('div')
+            track.className = 'tl-track'
+            for (const seg of lane.segments) {
+              if (seg.endMs < minMs || seg.startMs > maxMs) continue
+              const sLeft = Math.max(0, ((seg.startMs - minMs) / span) * 100)
+              const sRight = Math.min(100, ((seg.endMs - minMs) / span) * 100)
+              const bar = document.createElement('div')
+              bar.className = 'tl-seg ' + seg.kind
+              bar.style.left = sLeft.toFixed(2) + '%'
+              bar.style.width = Math.max(0.8, sRight - sLeft).toFixed(2) + '%'
+              bar.title = `${seg.kind === 'active' ? 'Active' : 'Wait'}: ${fmtDateTime(seg.startMs)} → ${fmtDateTime(seg.endMs)}`
+              track.appendChild(bar)
+            }
+
+            el.append(top, track)
+            el.addEventListener('click', () => {
+              state.selectedNodeId = lane.nodeId
+              const node = state.nodeById.get(lane.nodeId)
+              if (state.lastGraph) renderTimeline(state.lastGraph)
+              if (node) openDrawer(node)
+            })
+            box.appendChild(el)
+            laneElMap.set(lane.nodeId, el)
+          }
+        }
+
+        container.appendChild(box)
+
+        // Draw subtle dashed connectors for followUpOf/retryOf visible in current window
+        requestAnimationFrame(() => {
+          const boxRect = box.getBoundingClientRect()
+          if (boxRect.width <= 0 || boxRect.height <= 0) return
+          const links = []
+          for (const lane of lanes) {
+            const target = lane.followUpOf || lane.retryOf
+            if (!target || !laneElMap.has(target) || !laneElMap.has(lane.nodeId)) continue
+            links.push({ from: target, to: lane.nodeId })
+          }
+          if (links.length === 0) return
+          const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+          svg.setAttribute('class', 'tl-svg')
+          svg.setAttribute('viewBox', `0 0 ${boxRect.width} ${boxRect.height}`)
+          for (const lk of links.slice(0, 30)) {
+            const a = laneElMap.get(lk.from).getBoundingClientRect()
+            const b = laneElMap.get(lk.to).getBoundingClientRect()
+            const y1 = a.top - boxRect.top + a.height - 5
+            const y2 = b.top - boxRect.top + b.height - 5
+            const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+            path.setAttribute('d', `M 2 ${y1} C 10 ${y1}, 10 ${y2}, 2 ${y2}`)
+            path.setAttribute('fill', 'none')
+            path.setAttribute('stroke', 'var(--c-output)')
+            path.setAttribute('stroke-width', '1')
+            path.setAttribute('stroke-dasharray', '3 2')
+            path.setAttribute('opacity', '0.55')
+            svg.appendChild(path)
+          }
+          box.prepend(svg)
+        })
+      }
+
+      async function loadRuns(force = false) {
+        try {
+          const query = { limit: 30 }
+          if (force) query.force = true
+          const res = await orca.plugin.request('insight.runs', query)
+          state.runs = res.runs || []
+          state.runsLoaded = true
+          const sel = $('run-select')
+          sel.innerHTML = ''
+          if (state.runs.length === 0) {
+            const opt = document.createElement('option')
+            opt.value = ''
+            opt.textContent = '暂无编排 Run'
+            sel.appendChild(opt)
+            return
+          }
+          if (!state.selectedRunId || !state.runs.some((r) => r.runId === state.selectedRunId)) {
+            const preferred = state.runs.find((r) => r.workerCount > 0) || state.runs[0]
+            state.selectedRunId = preferred.runId
+          }
+          for (const r of state.runs) {
+            const opt = document.createElement('option')
+            opt.value = r.runId
+            const label = r.objective.length > 34 ? r.objective.slice(0, 33) + '…' : r.objective
+            opt.textContent = `${label} (${r.workerCount})`
+            if (r.runId === state.selectedRunId) opt.selected = true
+            sel.appendChild(opt)
+          }
+          if (state.selectedRunId) await loadRunGraph(force)
+        } catch (err) {
+          $('tree-root').innerHTML = `<div class="empty-state">加载 Run 列表失败：${err && err.message ? err.message : String(err)}</div>`
+        }
+      }
+
+      async function loadRunGraph(force = false) {
+        if (!state.selectedRunId || state.loadingGraph) return
+        state.loadingGraph = true
+        try {
+          const req = { runId: state.selectedRunId }
+          if (state.confFilter !== 'all') req.confidence = state.confFilter
+          if (force) req.force = true
+          const graph = await orca.plugin.request('insight.runGraph', req)
+          const isNewRun = !state.lastGraph || state.lastGraph.run.runId !== graph.run.runId
+          state.lastGraph = graph
+          state.nodeById.clear()
+          indexNodes(graph.tree)
+          if (isNewRun) {
+            state.expanded.clear()
+            state.expanded.add(graph.tree.id)
+            for (const ch of graph.tree.children.slice(0, 12)) state.expanded.add(ch.id)
+          }
+          renderRunStrip(graph)
+          renderTree(graph)
+          renderTimeline(graph)
+          renderWarnings()
+        } catch (err) {
+          const msg = '加载编排图失败：' + (err && err.message ? err.message : String(err))
+          $('tree-root').innerHTML = `<div class="empty-state">${msg}</div>`
+          $('tl-container').innerHTML = `<div class="empty-state">${msg}</div>`
+        } finally {
+          state.loadingGraph = false
+        }
+      }
+
+      // ---------- Drawer ----------
+      function openDrawer(node) {
+        $('drawer-title').textContent = node.title
+        const badges = $('drawer-badges')
+        badges.innerHTML = ''
+        const mkBadge = (txt, cls) => {
+          const s = document.createElement('span')
+          s.className = 'badge' + (cls ? ' ' + cls : '')
+          s.textContent = txt
+          return s
+        }
+        badges.appendChild(mkBadge(node.kind.toUpperCase()))
+        badges.appendChild(mkBadge(node.status, statusClass(node.status) === 'completed' ? 'good' : ''))
+        badges.appendChild(mkBadge(node.confidence.toUpperCase(), node.confidence === 'exact' ? 'good' : node.confidence === 'inferred' ? 'warn' : ''))
+        if (node.provider) badges.appendChild(mkBadge(node.provider + (node.model ? ` · ${node.model}` : '')))
+        if (node.reworkCount > 0) badges.appendChild(mkBadge(`返修链 ↻${node.reworkCount}`, 'warn'))
+        if (node.isRetry) badges.appendChild(mkBadge('Retry', 'warn'))
+
+        const costPrefix = node.costKind === 'estimated' || node.costKind === 'mixed' ? '~' : ''
+        const kv = [
+          ['关联来源', linkSourceLabel(node.linkSource)],
+          ['Tokens / 费用', `${fmtTokens(node.tokens)} · ${node.costKind === 'unknown' ? '未知' : costPrefix + fmtUsd(node.costUsd)}`],
+          ['开始时间', fmtDateTime(node.startedAt)],
+          ['结束时间', fmtDateTime(node.endedAt)],
+          ['Wall / Active', `${fmtDuration(node.wallMs)} / ${fmtDuration(node.activeMs)}`],
+          ['Wait / 请求数', `${fmtDuration(node.waitMs)} / ${node.requestCount} req`],
+        ]
+        if (node.sessionId) kv.push(['Session ID', node.sessionId.slice(0, 20)])
+        if (node.workspacePath) kv.push(['Worktree', shortPath(node.workspacePath)])
+        if (node.subtitle) kv.push(['说明', node.subtitle])
+
+        const grid = $('drawer-grid')
+        grid.innerHTML = ''
+        for (const [k, v] of kv) {
+          const cell = document.createElement('div')
+          cell.className = 'drawer-kv'
+          cell.innerHTML = `<span class="drawer-k">${k}</span><span class="drawer-v">${v}</span>`
+          grid.appendChild(cell)
+        }
+
+        const extra = []
+        if (node.deps && node.deps.length) extra.push(`前置依赖: ${node.deps.join(', ')}`)
+        if (node.followUpOf) extra.push(`续派自: ${node.followUpOf}`)
+        if (node.retryOf) extra.push(`重试自: ${node.retryOf}`)
+        if (node.waitingOnHuman) extra.push(`等待人工: ${node.waitingOnHuman}`)
+        if (node.presetMeta) extra.push(`Meta: ${JSON.stringify(node.presetMeta)}`)
+        $('drawer-extra').textContent = extra.join(' · ')
+
+        $('drawer-jump-peer').textContent = state.tab === 'timeline' ? '定位到 Tree' : '定位到 Timeline'
+        $('drawer-jump-overview').disabled = !node.workspacePath && !node.provider
+        const subSessions = collectSubtreeSessionIds(node)
+        $('drawer-jump-requests').disabled = subSessions.length === 0
+        $('drawer-jump-requests').textContent = subSessions.length > 0 ? `查看 Requests (${subSessions.length})` : '无关联会话'
+        $('drawer-backdrop').classList.remove('hidden')
+        $('drawer').classList.remove('hidden')
+      }
+
+      function collectSubtreeSessionIds(node) {
+        const out = []
+        const seen = new Set()
+        const walk = (n) => {
+          if (n.sessionId && !seen.has(n.sessionId)) {
+            seen.add(n.sessionId)
+            out.push(n.sessionId)
+          }
+          for (const ch of n.children || []) walk(ch)
+        }
+        walk(node)
+        return out
+      }
+
+      function findNodePath(root, predicate, trail = []) {
+        if (predicate(root)) return [...trail, root]
+        for (const ch of root.children || []) {
+          const found = findNodePath(ch, predicate, [...trail, root])
+          if (found) return found
+        }
+        return null
+      }
+
+      async function locateInTreeFromRequest(item) {
+        if (item.runId && (!state.lastGraph || state.lastGraph.run.runId !== item.runId)) {
+          state.selectedRunId = item.runId
+          state.runsLoaded = false
+          switchTab('tree')
+          await loadRuns(false)
+        } else {
+          switchTab('tree')
+          if (!state.runsLoaded) await loadRuns(false)
+        }
+        if (!state.lastGraph) {
+          showToast('未找到关联的 Run')
+          return
+        }
+        const path = findNodePath(
+          state.lastGraph.tree,
+          (n) => (item.dispatchId && n.id === 'disp:' + item.dispatchId) || (n.sessionId && n.sessionId === item.sessionId)
+        )
+        if (!path) {
+          showToast('当前 Run 树中未找到对应节点')
+          return
+        }
+        for (const anc of path) state.expanded.add(anc.id)
+        const target = path[path.length - 1]
+        state.selectedNodeId = target.id
+        renderTree(state.lastGraph)
+        openDrawer(target)
+      }
+
+      function renderRequests() {
+        const list = $('req-list')
+        const pager = $('req-pager')
+        const drillWrap = $('req-drill-wrap')
+        const drillBtn = $('req-drill-clear')
+        if (state.reqSessionIds.length > 0) {
+          drillWrap.classList.remove('hidden')
+          drillBtn.textContent = `来自节点：${state.reqSourceLabel} (${state.reqSessionIds.length} 会话) ×`
+        } else {
+          drillWrap.classList.add('hidden')
+        }
+
+        list.innerHTML = ''
+        if (state.reqItems.length === 0) {
+          const empty = document.createElement('div')
+          empty.className = 'card empty-state'
+          empty.textContent = state.loadingReq ? '正在加载逐请求明细…' : '当前筛选条件下暂无请求记录。'
+          list.appendChild(empty)
+          pager.classList.add('hidden')
+          return
+        }
+
+        for (const item of state.reqItems) {
+          const card = document.createElement('div')
+          const isExp = state.reqExpandedId === item.requestId
+          card.className = 'req-card' + (isExp ? ' expanded' : '')
+
+          const l1 = document.createElement('div')
+          l1.className = 'req-l1'
+          const l1L = document.createElement('div')
+          l1L.className = 'req-l1-left'
+          const pDot = document.createElement('span')
+          pDot.className = 'dot'
+          pDot.style.background = providerColor(item.provider)
+          const tSpan = document.createElement('span')
+          tSpan.className = 'num'
+          tSpan.style.color = 'var(--subtle)'
+          tSpan.textContent = fmtTimeShort(item.timestamp)
+          const mSpan = document.createElement('span')
+          mSpan.className = 'req-model'
+          mSpan.textContent = `${item.provider} / ${item.model || '未知模型'}`
+          l1L.append(pDot, tSpan, mSpan)
+
+          const l1R = document.createElement('div')
+          l1R.className = 'req-l1-right num'
+          if (item.contextDelta !== null && item.contextDelta >= 20000) {
+            const sp = document.createElement('span')
+            sp.className = 'rework-pill'
+            sp.textContent = `+${fmtTokens(item.contextDelta)}`
+            l1R.appendChild(sp)
+          }
+          const cDot = document.createElement('span')
+          cDot.className = 'conf-dot ' + item.confidence
+          cDot.title = linkSourceLabel(item.linkSource)
+          l1R.appendChild(cDot)
+          l1.append(l1L, l1R)
+
+          const l2 = document.createElement('div')
+          l2.className = 'req-l2 num'
+          const costStr = item.costKind === 'unknown' || item.costUsd === null ? '未知' : (item.costKind === 'estimated' ? '~' : '') + fmtUsd(item.costUsd)
+          const durStr = item.durationMs !== null ? fmtDuration(item.durationMs) : '—'
+          const ctxStr = item.contextPct !== null ? `${item.contextPct}%` : item.contextUsed !== null ? fmtTokens(item.contextUsed) : '—'
+          l2.innerHTML =
+            `<span>${fmtTokens(item.inputTokens)} / ${fmtTokens(item.cacheReadTokens)} / ${fmtTokens(item.outputTokens)}</span>` +
+            `<span>${costStr} · ${durStr} · ctx ${ctxStr}</span>`
+
+          card.append(l1, l2)
+
+          if (isExp) {
+            const det = document.createElement('div')
+            det.className = 'req-detail num'
+            const grid = document.createElement('div')
+            grid.className = 'req-detail-grid'
+            const kvs = [
+              ['摘要', item.summary],
+              ['总 Tokens', fmtTokens(item.totalTokens)],
+              ['Session', item.sessionId.slice(0, 18)],
+              ['关联来源', linkSourceLabel(item.linkSource)],
+            ]
+            if (item.cacheWriteTokens > 0) kvs.push(['Cache 写', fmtTokens(item.cacheWriteTokens)])
+            if (item.reasoningTokens > 0) kvs.push(['Reasoning', fmtTokens(item.reasoningTokens)])
+            if (item.contextUsed !== null) {
+              kvs.push(['Context', fmtTokens(item.contextUsed) + (item.contextWindow ? ` / ${fmtTokens(item.contextWindow)}` : '')])
+            }
+            if (item.contextDelta !== null) {
+              kvs.push(['Ctx 增量', (item.contextDelta >= 0 ? '+' : '') + fmtTokens(item.contextDelta)])
+            }
+            if (item.cwd) kvs.push(['Worktree', shortPath(item.cwd)])
+            if (item.childSessionIds.length > 0) kvs.push(['子会话', `${item.childSessionIds.length} 个`])
+            for (const [k, v] of kvs) {
+              const cell = document.createElement('div')
+              cell.className = 'drawer-kv'
+              cell.innerHTML = `<span class="drawer-k">${k}</span><span class="drawer-v">${v}</span>`
+              grid.appendChild(cell)
+            }
+            det.appendChild(grid)
+            const act = document.createElement('div')
+            act.className = 'drawer-actions'
+            const btnTree = document.createElement('button')
+            btnTree.className = 'btn-xs'
+            btnTree.type = 'button'
+            btnTree.textContent = item.runId ? '在 Tree 中定位' : '尝试定位 Tree'
+            btnTree.addEventListener('click', (e) => {
+              e.stopPropagation()
+              void locateInTreeFromRequest(item)
+            })
+            act.appendChild(btnTree)
+            det.appendChild(act)
+            card.appendChild(det)
+          }
+
+          card.addEventListener('click', () => {
+            state.reqExpandedId = isExp ? null : item.requestId
+            renderRequests()
+          })
+          list.appendChild(card)
+        }
+
+        pager.classList.remove('hidden')
+        $('req-count-text').textContent = `已显示 ${state.reqItems.length} / ${state.reqTotal.toLocaleString('en-US')} 条`
+        const moreBtn = $('btn-req-more')
+        moreBtn.classList.toggle('hidden', !state.reqHasMore)
+        moreBtn.disabled = state.loadingReq
+        moreBtn.textContent = state.loadingReq ? '加载中…' : '加载更多 (50 条)'
+      }
+
+      async function loadRequests(append = false) {
+        if (state.loadingReq) return
+        state.loadingReq = true
+        if (!append) renderRequests()
+        try {
+          const req = { sort: state.reqSort, limit: 50, agent: state.agent }
+          if (state.reqSessionIds.length > 0) {
+            req.sessionIds = state.reqSessionIds
+          } else if (state.scopeInitialized) {
+            req.scope = state.scope
+          }
+          if (state.model) req.model = state.model
+          if (state.worktree) req.worktree = state.worktree
+          if (append && state.reqCursor) req.cursor = state.reqCursor
+          const res = await orca.plugin.request('insight.requests', req)
+          state.reqItems = append ? state.reqItems.concat(res.items) : res.items
+          state.reqTotal = res.totalMatched
+          state.reqCursor = res.nextCursor
+          state.reqHasMore = res.hasMore
+          state.reqLoaded = true
+          renderRequests()
+        } catch (err) {
+          const list = $('req-list')
+          list.innerHTML = `<div class="card empty-state">加载失败：${err && err.message ? err.message : String(err)}</div>`
+        } finally {
+          state.loadingReq = false
+          const moreBtn = $('btn-req-more')
+          moreBtn.disabled = false
+          moreBtn.textContent = '加载更多 (50 条)'
+        }
+      }
+
+      async function exportSnapshot() {
+        if (!window.orca || !orca.files || typeof orca.files.saveAs !== 'function') {
+          showToast('当前环境不支持 files.saveAs')
+          return
+        }
+        const now = new Date()
+        const stamp =
+          now.getFullYear().toString() +
+          String(now.getMonth() + 1).padStart(2, '0') +
+          String(now.getDate()).padStart(2, '0') +
+          '-' +
+          String(now.getHours()).padStart(2, '0') +
+          String(now.getMinutes()).padStart(2, '0')
+        const snapshot = {
+          schema: 'orca-insighter.snapshot.v1',
+          exportedAt: now.toISOString(),
+          activeTab: state.tab,
+          filters: {
+            scope: state.scope,
+            agent: state.agent,
+            model: state.model || null,
+            worktree: state.worktree || null,
+            selectedRunId: state.selectedRunId || null,
+            reqSort: state.reqSort,
+          },
+          overview: state.lastOverview,
+          worktreeSpace: state.lastWorktreeSpace,
+          runGraphSummary: state.lastGraph ? { run: state.lastGraph.run, summary: state.lastGraph.summary, gates: state.lastGraph.gates } : null,
+          requestsLoaded: state.reqItems,
+        }
+        try {
+          const res = await orca.files.saveAs({
+            suggestedName: `orca-insighter-snapshot-${stamp}.json`,
+            mimeType: 'application/json',
+            data: JSON.stringify(snapshot, null, 2),
+          })
+          showToast(res && res.status === 'saved' ? '快照已导出' : '已取消导出')
+        } catch (err) {
+          showToast('导出失败：' + (err && err.message ? err.message : String(err)))
+        }
+      }
+
+      function closeDrawer() {
+        $('drawer-backdrop').classList.add('hidden')
+        $('drawer').classList.add('hidden')
+      }
+
+      function switchTab(nextTab) {
+        state.tab = nextTab
+        document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === nextTab))
+        const isOv = nextTab === 'overview'
+        const isOrch = nextTab === 'tree' || nextTab === 'timeline'
+        const isReq = nextTab === 'requests'
+        $('ov-scope-wrap').classList.toggle('hidden', !isOv && !isReq)
+        $('run-select').classList.toggle('hidden', !isOrch)
+        $('filter-bar').classList.toggle('hidden', !isOv && !isReq)
+        $('orch-filter-bar').classList.toggle('hidden', !isOrch)
+        $('req-filter-bar').classList.toggle('hidden', !isReq)
+        for (const t of ['overview', 'tree', 'timeline', 'requests']) {
+          $('view-' + t).classList.toggle('hidden', t !== nextTab)
+        }
+        renderWarnings()
+        if (isOrch && !state.runsLoaded) {
+          void loadRuns(false)
+        } else if (nextTab === 'timeline' && state.lastGraph) {
+          renderTimeline(state.lastGraph)
+        } else if (isReq && !state.reqLoaded) {
+          void loadRequests(false)
+        }
+      }
+
+      async function manualRefresh() {
+        const btn = $('btn-refresh')
+        btn.classList.add('spinning')
+        try {
+          await orca.plugin.request('insight.refresh', { force: false })
+          if (state.tab === 'tree' || state.tab === 'timeline') {
+            await loadRuns(true)
+          } else if (state.tab === 'requests') {
+            await loadRequests(false)
+          } else {
+            await loadOverview()
+            const targetWt = state.worktree || (state.lastOverview && state.lastOverview.activeWorkspacePath) || ''
+            if (targetWt) await loadWorktreeSpace(targetWt, false, true)
+          }
+        } finally {
+          btn.classList.remove('spinning')
+        }
+      }
+
+      // Wire events
+      $('scope-ws').addEventListener('click', () => {
+        if ($('scope-ws').disabled) return
+        state.scope = 'workspace'
+        state.scopeInitialized = true
+        if (state.tab === 'requests') void loadRequests(false)
+        else void loadOverview()
+      })
+      $('scope-all').addEventListener('click', () => {
+        state.scope = 'all'
+        state.scopeInitialized = true
+        if (state.tab === 'requests') void loadRequests(false)
+        else void loadOverview()
+      })
+      $('run-select').addEventListener('change', (e) => {
+        state.selectedRunId = e.target.value
+        closeDrawer()
+        void loadRunGraph(false)
+      })
+      $('btn-export').addEventListener('click', () => void exportSnapshot())
+      $('btn-refresh').addEventListener('click', () => void manualRefresh())
+      $('btn-wt-disk').addEventListener('click', () => {
+        const targetWt = state.worktree || (state.lastOverview && state.lastOverview.activeWorkspacePath) || ''
+        if (targetWt) void loadWorktreeSpace(targetWt, true, false)
+      })
+      $('warn-toggle').addEventListener('click', () => {
+        state.showWarn = !state.showWarn
+        renderWarnings()
+      })
+      document.querySelectorAll('.tab-btn').forEach((btn) => {
+        btn.addEventListener('click', () => switchTab(btn.dataset.tab))
+      })
+      document.querySelectorAll('.chip[data-agent]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.agent = btn.dataset.agent
+          if (state.tab === 'requests') void loadRequests(false)
+          else void loadOverview()
+        })
+      })
+      document.querySelectorAll('.chip[data-conf]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.confFilter = btn.dataset.conf
+          document.querySelectorAll('.chip[data-conf]').forEach((c) => c.classList.toggle('active', c === btn))
+          void loadRunGraph(false)
+        })
+      })
+      document.querySelectorAll('.dim-btn[data-reqsort]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.reqSort = btn.dataset.reqsort
+          document.querySelectorAll('.dim-btn[data-reqsort]').forEach((b) => b.classList.toggle('active', b === btn))
+          void loadRequests(false)
+        })
+      })
+      $('req-drill-clear').addEventListener('click', () => {
+        state.reqSessionIds = []
+        state.reqSourceLabel = ''
+        void loadRequests(false)
+      })
+      $('btn-req-more').addEventListener('click', () => void loadRequests(true))
+      $('sel-model').addEventListener('change', (e) => {
+        state.model = e.target.value
+        if (state.tab === 'requests') void loadRequests(false)
+        else void loadOverview()
+      })
+      $('sel-worktree').addEventListener('change', (e) => {
+        state.worktree = e.target.value
+        if (state.tab === 'requests') void loadRequests(false)
+        else void loadOverview()
+      })
+      $('btn-clear-filters').addEventListener('click', () => {
+        state.agent = 'all'
+        state.model = ''
+        state.worktree = ''
+        if (state.tab === 'requests') void loadRequests(false)
+        else void loadOverview()
+      })
+      document.querySelectorAll('.dim-btn[data-dim]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.dim = btn.dataset.dim
+          document.querySelectorAll('.dim-btn[data-dim]').forEach((b) => b.classList.toggle('active', b === btn))
+          if (state.lastOverview) renderRankings(state.lastOverview)
+        })
+      })
+      document.querySelectorAll('.dim-btn[data-tlgroup]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.tlGroup = btn.dataset.tlgroup
+          document.querySelectorAll('.dim-btn[data-tlgroup]').forEach((b) => b.classList.toggle('active', b === btn))
+          if (state.lastGraph) renderTimeline(state.lastGraph)
+        })
+      })
+      document.querySelectorAll('.dim-btn[data-tlzoom]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.tlZoom = btn.dataset.tlzoom
+          document.querySelectorAll('.dim-btn[data-tlzoom]').forEach((b) => b.classList.toggle('active', b === btn))
+          if (state.lastGraph) renderTimeline(state.lastGraph)
+        })
+      })
+      $('drawer-close').addEventListener('click', closeDrawer)
+      $('drawer-backdrop').addEventListener('click', closeDrawer)
+      $('drawer-jump-peer').addEventListener('click', () => {
+        const next = state.tab === 'timeline' ? 'tree' : 'timeline'
+        if (state.selectedNodeId) {
+          const cur = state.nodeById.get(state.selectedNodeId)
+          if (cur && cur.parentId) state.expanded.add(cur.parentId)
+        }
+        closeDrawer()
+        switchTab(next)
+        if (next === 'tree' && state.lastGraph) renderTree(state.lastGraph)
+      })
+      $('drawer-jump-overview').addEventListener('click', () => {
+        const cur = state.selectedNodeId ? state.nodeById.get(state.selectedNodeId) : null
+        if (cur) {
+          state.agent = cur.provider || 'all'
+          state.worktree = cur.workspacePath || ''
+          state.scope = 'all'
+          state.scopeInitialized = true
+        }
+        closeDrawer()
+        switchTab('overview')
+        void loadOverview()
+      })
+      $('drawer-jump-requests').addEventListener('click', () => {
+        const cur = state.selectedNodeId ? state.nodeById.get(state.selectedNodeId) : null
+        if (!cur) return
+        const sids = collectSubtreeSessionIds(cur)
+        if (sids.length === 0) return
+        state.reqSessionIds = sids
+        state.reqSourceLabel = cur.title.length > 22 ? cur.title.slice(0, 21) + '…' : cur.title
+        state.reqLoaded = false
+        closeDrawer()
+        switchTab('requests')
+        void loadRequests(false)
+      })
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeDrawer()
+      })
+
+      if (document.documentElement.classList.contains('light')) syncTheme('light')
+      else syncTheme('dark')
+      if (window.orca && orca.on) {
+        orca.on('theme', (payload) => syncTheme(payload && payload.colorScheme))
+      }
+      if (window.orca && orca.plugin && orca.plugin.on) {
+        orca.plugin.on('insight.updated', () => {
+          if (state.tab === 'overview') void loadOverview()
+        })
+      }
+
+      void loadOverview()
+    </script>
+  </body>
+</html>

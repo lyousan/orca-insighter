@@ -1,0 +1,332 @@
+/**
+ * Async `orca orchestration ... --json` collector with bounded concurrency and 15s TTL cache.
+ * Uses `execFile` (never `execFileSync`) so worker hooks never stall behind CLI calls.
+ * Never invokes `orca orchestration brief` (caller-scoped / forbidden externally).
+ */
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
+
+const CACHE_TTL_MS = 15_000
+const CLI_TIMEOUT_MS = 12_000
+const MAX_BUFFER_BYTES = 15 * 1024 * 1024
+const MAX_CONCURRENCY = 6
+const MAX_WORKER_PAGES = 10
+const MAX_DISPATCH_SHOW_TASKS = 120
+const MAX_WORKER_SHOW_ACTIVE = 20
+
+export type OrcaCliRunner = (args: string[]) => Promise<{ ok: boolean; result?: unknown; error?: string }>
+
+export interface RawRun {
+  id: string
+  objective?: string
+  coordinator_handle?: string | null
+  created_at?: string | number | null
+  updated_at?: string | number | null
+}
+
+export interface RawTask {
+  id: string
+  run_id: string
+  parent_id?: string | null
+  deps?: unknown
+  task_title?: string | null
+  display_name?: string | null
+  spec?: string | null
+  status?: string | null
+  created_at?: string | number | null
+  completed_at?: string | number | null
+}
+
+export interface RawWorker {
+  dispatchId: string
+  taskId: string
+  runId: string
+  workerState?: string | null
+  dispatchStatus?: string | null
+  agentTerminalHandle?: string | null
+  terminalState?: string | null
+  coordinatedFrom?: string | null
+  projection?: {
+    role?: string | null
+    parent?: string | null
+    provider?: { id?: string | null; model?: string | null } | null
+    workspace?: { id?: string | null; kind?: string | null } | null
+    stage?: { worker?: string | null; dispatch?: string | null; detail?: string | null; activity?: string | null } | null
+    outcome?: string | null
+    liveness?: { verdict?: string | null; observedAt?: number | null } | null
+  } | null
+}
+
+export interface RawDispatchDetail {
+  id: string
+  task_id: string
+  run_id: string
+  assignee_orca_session_id?: string | null
+  creator_orca_session_id?: string | null
+  assignee_pane_key?: string | null
+  follow_up_of_dispatch_id?: string | null
+  retry_of_dispatch_id?: string | null
+  depth?: number | null
+  status?: string | null
+  dispatched_at?: string | number | null
+  completed_at?: string | number | null
+  created_at?: string | number | null
+}
+
+export interface RawWorkerDetail {
+  dispatchId: string
+  followUpOf?: string | null
+  waitingOnHuman?: string | null
+  state?: string | null
+  stage?: string | null
+  liveness?: string | null
+  terminalState?: string | null
+  workspace?: string | null
+}
+
+export interface RawGate {
+  id?: string
+  gate_id?: string
+  task_id?: string | null
+  taskId?: string | null
+  status?: string | null
+  title?: string | null
+  question?: string | null
+  created_at?: string | number | null
+  resolved_at?: string | number | null
+}
+
+export interface RunSnapshot {
+  run: RawRun
+  tasks: RawTask[]
+  workers: RawWorker[]
+  dispatchesByTask: Map<string, RawDispatchDetail>
+  workerDetailsByDispatch: Map<string, RawWorkerDetail>
+  gates: RawGate[]
+  warnings: string[]
+}
+
+export function defaultOrcaCliRunner(): OrcaCliRunner {
+  return async (args: string[]) => {
+    const bin = process.env.ORCA_CLI_COMMAND || 'orca'
+    try {
+      const { stdout } = await execFileAsync(bin, [...args, '--json'], {
+        encoding: 'utf8',
+        timeout: CLI_TIMEOUT_MS,
+        maxBuffer: MAX_BUFFER_BYTES,
+      })
+      const parsed = JSON.parse(stdout) as { ok?: boolean; result?: unknown; error?: { message?: string } }
+      if (parsed && parsed.ok === false) {
+        return { ok: false, error: parsed.error?.message || 'cli_returned_error' }
+      }
+      return { ok: true, result: parsed?.result }
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message.slice(0, 180) : String(err).slice(0, 180),
+      }
+    }
+  }
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let nextIdx = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const idx = nextIdx++
+      if (idx >= items.length) return
+      results[idx] = await fn(items[idx])
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
+export class OrcaCliCollector {
+  private readonly runner: OrcaCliRunner
+  private runsCache: { at: number; data: { runs: RawRun[]; warnings: string[] } } | null = null
+  private workersCache: { at: number; data: { workers: RawWorker[]; warnings: string[] } } | null = null
+  private readonly snapshotCache = new Map<string, { at: number; data: RunSnapshot }>()
+  private readonly inFlightSnapshots = new Map<string, Promise<RunSnapshot>>()
+
+  constructor(runner: OrcaCliRunner = defaultOrcaCliRunner()) {
+    this.runner = runner
+  }
+
+  async listRuns(limit = 30, force = false): Promise<{ runs: RawRun[]; warnings: string[] }> {
+    const now = Date.now()
+    if (!force && this.runsCache && now - this.runsCache.at < CACHE_TTL_MS) {
+      return { runs: this.runsCache.data.runs.slice(0, limit), warnings: this.runsCache.data.warnings }
+    }
+    const runs: RawRun[] = []
+    const warnings: string[] = []
+    let cursor: string | null = null
+    const maxPages = Math.max(1, Math.ceil(limit / 10))
+    for (let i = 0; i < Math.min(5, maxPages); i++) {
+      const args = ['orchestration', 'run-list', '--full']
+      if (cursor) args.push('--cursor', cursor)
+      const res = await this.runner(args)
+      if (!res.ok) {
+        warnings.push(`run-list 失败: ${res.error ?? 'unknown'}`)
+        break
+      }
+      const rec = (res.result ?? {}) as { runs?: RawRun[]; nextCursor?: string | null }
+      if (Array.isArray(rec.runs)) runs.push(...rec.runs)
+      cursor = typeof rec.nextCursor === 'string' && rec.nextCursor ? rec.nextCursor : null
+      if (!cursor || runs.length >= limit || !rec.runs?.length) break
+    }
+    const data = { runs, warnings }
+    this.runsCache = { at: now, data }
+    return { runs: runs.slice(0, limit), warnings }
+  }
+
+  async listAllWorkers(force = false): Promise<{ workers: RawWorker[]; warnings: string[] }> {
+    const now = Date.now()
+    if (!force && this.workersCache && now - this.workersCache.at < CACHE_TTL_MS) {
+      return this.workersCache.data
+    }
+    const workers: RawWorker[] = []
+    const warnings: string[] = []
+    let cursor: string | null = null
+    for (let i = 0; i < MAX_WORKER_PAGES; i++) {
+      const args = ['orchestration', 'worker-list', '--full']
+      if (cursor) args.push('--cursor', cursor)
+      const res = await this.runner(args)
+      if (!res.ok) {
+        warnings.push(`worker-list 第 ${i + 1} 页失败: ${res.error ?? 'unknown'}`)
+        break
+      }
+      const rec = (res.result ?? {}) as {
+        workers?: RawWorker[]
+        page?: { hasMore?: boolean; nextCursor?: string | null }
+      }
+      if (Array.isArray(rec.workers)) workers.push(...rec.workers)
+      const hasMore = Boolean(rec.page?.hasMore && rec.page?.nextCursor)
+      cursor = hasMore ? (rec.page?.nextCursor ?? null) : null
+      if (!cursor) break
+    }
+    const data = { workers, warnings }
+    this.workersCache = { at: now, data }
+    return data
+  }
+
+  async getRunSnapshot(runId: string, force = false): Promise<RunSnapshot> {
+    const now = Date.now()
+    if (!force) {
+      const cached = this.snapshotCache.get(runId)
+      if (cached && now - cached.at < CACHE_TTL_MS) return cached.data
+      const pending = this.inFlightSnapshots.get(runId)
+      if (pending) return pending
+    }
+
+    const promise = this.fetchRunSnapshot(runId, force)
+    this.inFlightSnapshots.set(runId, promise)
+    try {
+      const snap = await promise
+      this.snapshotCache.set(runId, { at: Date.now(), data: snap })
+      return snap
+    } finally {
+      if (this.inFlightSnapshots.get(runId) === promise) {
+        this.inFlightSnapshots.delete(runId)
+      }
+    }
+  }
+
+  private async fetchRunSnapshot(runId: string, force: boolean): Promise<RunSnapshot> {
+    const warnings: string[] = []
+    const [runRes, taskRes, gateRes, allWorkersRes] = await Promise.all([
+      this.runner(['orchestration', 'run-show', '--id', runId, '--full']),
+      this.runner(['orchestration', 'task-list', '--run', runId, '--full']),
+      this.runner(['orchestration', 'gate-list', '--run', runId, '--full']),
+      this.listAllWorkers(force),
+    ])
+
+    let run: RawRun = { id: runId, objective: runId }
+    if (runRes.ok && runRes.result && typeof runRes.result === 'object') {
+      const r = (runRes.result as { run?: RawRun }).run
+      if (r && typeof r.id === 'string') run = r
+    } else if (!runRes.ok) {
+      warnings.push(`run-show 失败: ${runRes.error ?? 'unknown'}`)
+    }
+
+    let tasks: RawTask[] = []
+    if (taskRes.ok && taskRes.result && typeof taskRes.result === 'object') {
+      const t = (taskRes.result as { tasks?: RawTask[] }).tasks
+      if (Array.isArray(t)) tasks = t
+    } else if (!taskRes.ok) {
+      warnings.push(`task-list 失败: ${taskRes.error ?? 'unknown'}`)
+    }
+
+    let gates: RawGate[] = []
+    if (gateRes.ok && gateRes.result && typeof gateRes.result === 'object') {
+      const g = (gateRes.result as { gates?: RawGate[] }).gates
+      if (Array.isArray(g)) gates = g
+    } else if (!gateRes.ok) {
+      warnings.push(`gate-list 失败: ${gateRes.error ?? 'unknown'}`)
+    }
+
+    warnings.push(...allWorkersRes.warnings)
+    const workers = allWorkersRes.workers.filter((w) => w.runId === runId)
+
+    const tasksForDispatch = tasks.slice(0, MAX_DISPATCH_SHOW_TASKS)
+    if (tasks.length > MAX_DISPATCH_SHOW_TASKS) {
+      warnings.push(`任务数 ${tasks.length} 超过上限，仅采集前 ${MAX_DISPATCH_SHOW_TASKS} 条 dispatch-show`)
+    }
+    const dispatchResults = await mapWithConcurrency(tasksForDispatch, MAX_CONCURRENCY, async (t) => {
+      const res = await this.runner(['orchestration', 'dispatch-show', '--task', t.id])
+      if (!res.ok || !res.result || typeof res.result !== 'object') return null
+      const d = (res.result as { dispatch?: RawDispatchDetail }).dispatch
+      return d && typeof d.id === 'string' ? d : null
+    })
+    const dispatchesByTask = new Map<string, RawDispatchDetail>()
+    for (const d of dispatchResults) {
+      if (d) dispatchesByTask.set(d.task_id, d)
+    }
+
+    // Only call worker-show for active/waiting dispatches (bounded to 20) to keep latency low.
+    const activeWorkers = workers
+      .filter((w) => {
+        const st = `${w.workerState ?? ''} ${w.dispatchStatus ?? ''} ${w.projection?.stage?.activity ?? ''}`.toLowerCase()
+        return st.includes('ready') || st.includes('active') || st.includes('working') || st.includes('wait') || st.includes('block') || st.includes('dispatched')
+      })
+      .slice(0, MAX_WORKER_SHOW_ACTIVE)
+
+    const workerShowResults = await mapWithConcurrency(activeWorkers, MAX_CONCURRENCY, async (w) => {
+      const res = await this.runner(['orchestration', 'worker-show', '--dispatch', w.dispatchId])
+      if (!res.ok || !res.result || typeof res.result !== 'object') return null
+      const rec = res.result as Record<string, unknown>
+      return {
+        dispatchId: w.dispatchId,
+        followUpOf: typeof rec.followUpOf === 'string' ? rec.followUpOf : null,
+        waitingOnHuman: typeof rec.waitingOnHuman === 'string' ? rec.waitingOnHuman : null,
+        state: typeof rec.state === 'string' ? rec.state : null,
+        stage: typeof rec.stage === 'string' ? rec.stage : null,
+        liveness: typeof rec.liveness === 'string' ? rec.liveness : null,
+        terminalState: typeof rec.terminalState === 'string' ? rec.terminalState : null,
+        workspace: typeof rec.workspace === 'string' ? rec.workspace : null,
+      } satisfies RawWorkerDetail
+    })
+    const workerDetailsByDispatch = new Map<string, RawWorkerDetail>()
+    for (const wd of workerShowResults) {
+      if (wd) workerDetailsByDispatch.set(wd.dispatchId, wd)
+    }
+
+    return {
+      run,
+      tasks,
+      workers,
+      dispatchesByTask,
+      workerDetailsByDispatch,
+      gates,
+      warnings,
+    }
+  }
+}
