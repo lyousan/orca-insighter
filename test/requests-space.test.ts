@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import type { ParsedSessionFile } from '../src/domain/model'
 import { decodeCursor, encodeCursor, queryRequests, querySessions } from '../src/domain/requests'
-import { parseDuSkBytes, parseGitShortstat, WorktreeSpaceCollector } from '../src/worker/collectors/worktree-space'
+import { parseDuDepthOutput, parseDuSkBytes, parseGitShortstat, WorktreeSpaceCollector } from '../src/worker/collectors/worktree-space'
 
 function assertNoUndefined(value: unknown, p = 'root'): void {
   if (value === undefined) assert.fail(`Unexpected undefined at ${p}`)
@@ -137,7 +137,69 @@ test('queryRequests and querySessions paginate, sort, filter by sessionId, and e
   assert.equal(sTime.items[1].contextCurve.length, 24)
   assert.deepEqual(sTime.items[1].childSessionIds, ['sess_child'])
   assert.ok(sTime.items[1].cacheHitRate !== null && sTime.items[1].cacheHitRate > 0)
+  assert.equal(sTime.items[0].status, 'active')
+  assert.equal(sTime.statusCounts.active, 2)
+  assert.equal(sTime.confidenceCounts.unlinked, 2)
   assertNoUndefined(sTime)
+
+  // Test status & confidence filters plus counts preservation
+  files[1].session.lastStatus = 'error'
+  files[0].mtimeMs = now - 600_000
+  const sWithStatuses = querySessions(
+    files,
+    { scope: 'all', status: 'error' },
+    {
+      ...meta,
+      sessionLinks: new Map([
+        ['sess_parent', { dispatchId: 'd1', taskId: 't1', runId: 'r1', confidence: 'exact', linkSource: 'hook_prompt' }],
+      ]),
+    },
+    now
+  )
+  assert.equal(sWithStatuses.totalMatched, 1)
+  assert.equal(sWithStatuses.items[0].sessionId, 'sess_child')
+  assert.equal(sWithStatuses.items[0].status, 'error')
+  assert.equal(sWithStatuses.statusCounts.completed, 1)
+  assert.equal(sWithStatuses.statusCounts.error, 1)
+  assert.equal(sWithStatuses.confidenceCounts.exact, 1)
+  assert.equal(sWithStatuses.confidenceCounts.unlinked, 1)
+
+  const sExact = querySessions(
+    files,
+    { scope: 'all', confidence: 'exact' },
+    {
+      ...meta,
+      sessionLinks: new Map([
+        ['sess_parent', { dispatchId: 'd1', taskId: 't1', runId: 'r1', confidence: 'exact', linkSource: 'hook_prompt' }],
+      ]),
+    },
+    now
+  )
+  assert.equal(sExact.totalMatched, 1)
+  assert.equal(sExact.items[0].sessionId, 'sess_parent')
+
+  // Multi-select array filters for agents, statuses, and confidences
+  const sMulti = querySessions(
+    files,
+    {
+      scope: 'all',
+      agents: ['codex', 'pi'],
+      statuses: ['completed', 'error'],
+      confidences: ['exact', 'unlinked'],
+    },
+    {
+      ...meta,
+      sessionLinks: new Map([
+        ['sess_parent', { dispatchId: 'd1', taskId: 't1', runId: 'r1', confidence: 'exact', linkSource: 'hook_prompt' }],
+      ]),
+    },
+    now
+  )
+  assert.equal(sMulti.totalMatched, 2)
+
+  const rMultiAgent = queryRequests(files, { scope: 'all', agents: ['pi'], limit: 100 }, meta, now)
+  assert.equal(rMultiAgent.totalMatched, 40)
+  assert.equal(rMultiAgent.items[0].provider, 'pi')
 
   const sTok = querySessions(files, { scope: 'all', sort: 'tokens_desc' }, meta, now)
   assert.equal(sTok.items[0].sessionId, 'sess_parent')
@@ -233,4 +295,40 @@ test('WorktreeSpaceCollector skips df completely, tracks disk/diff history delta
   assert.equal(ng.history.length, 2)
   assert.ok(ng.warning)
   assertNoUndefined(ng)
+
+  // Multi-line du -d 2 -k produces 2-level diskBreakdown
+  const sampleDu = [
+    '400\t/workspace/demo/src/panel',
+    '100\t/workspace/demo/src/worker',
+    '600\t/workspace/demo/src',
+    '300\t/workspace/demo/.git/objects',
+    '320\t/workspace/demo/.git',
+    '1000\t/workspace/demo',
+  ].join('\n')
+  const parsedDu = parseDuDepthOutput(sampleDu, '/workspace/demo')
+  assert.equal(parsedDu.totalBytes, 1000 * 1024)
+  assert.equal(parsedDu.dirBytesByRel.get('src/panel'), 400 * 1024)
+
+  const multiDuCollector = new WorktreeSpaceCollector(async (cmd, args) => {
+    if (cmd === 'du' && args.includes('-d')) return { ok: true, stdout: sampleDu }
+    return { ok: false, stdout: '' }
+  })
+  const multiRes = await multiDuCollector.measure('/workspace/demo', { includeDisk: true })
+  assert.equal(multiRes.diskBytes, 1000 * 1024)
+  assert.equal(multiRes.diskBreakdown.length, 2)
+  assert.equal(multiRes.diskBreakdown[0].name, 'src')
+  assert.ok(multiRes.diskBreakdown[0].children.some((c) => c.name === 'panel'))
+  assert.ok(multiRes.diskBreakdown[0].children.some((c) => c.name === '直接文件'))
+  assertNoUndefined(multiRes)
+
+  // Fallback to du -sk when du -d 2 -k fails
+  const fbCollector = new WorktreeSpaceCollector(async (cmd, args) => {
+    if (cmd === 'du' && args.includes('-d')) return { ok: false, stdout: '', error: 'unsupported flag' }
+    if (cmd === 'du' && args.includes('-sk')) return { ok: true, stdout: '512\t/workspace/demo\n' }
+    return { ok: false, stdout: '' }
+  })
+  const fbRes = await fbCollector.measure('/workspace/demo', { includeDisk: true })
+  assert.equal(fbRes.diskBytes, 512 * 1024)
+  assert.deepEqual(fbRes.diskBreakdown, [])
+  assertNoUndefined(fbRes)
 })

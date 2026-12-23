@@ -6,10 +6,12 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { buildRunGraph, buildRunSummaries } from '../domain/join'
 import { computeOverview, formatStatusBarSummary, matchesWorkspaceScope, normalizeWorktreePath } from '../domain/metrics'
 import { queryRequests, querySessions, type SessionLinkMeta } from '../domain/requests'
+import { analyzeSessionContext } from '../domain/session-context'
 import type {
   OverviewQuery,
   OverviewResponse,
   RunsListResponse,
+  SessionContextBreakdownResponse,
   StatusResponse,
   SyncWorkspaceResponse,
   TreeNodeDto,
@@ -93,6 +95,8 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
   const workspaceLabels = new Map<string, string>()
   const worktreeChildrenByPath = new Map<string, Array<{ path: string; label: string }>>()
   const lineageRunWorkspaces = new Map<string, string[]>()
+  const overviewCache = new Map<string, OverviewResponse>()
+  const sessionCtxCache = new Map<string, SessionContextBreakdownResponse>()
   let allWorkspaces: Array<{ id: string; path: string; name: string; branch: string | null }> = []
   let allWorktrees: RawWorktreeInfo[] = []
 
@@ -421,7 +425,14 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
   }
 
   function buildOverview(query?: OverviewQuery): OverviewResponse {
-    return computeOverview(store.getFiles(), query, {
+    const cacheKey = `${store.revision}|${historyDays}|${activeWorkspacePath ?? ''}|${activeWorkspaceName ?? ''}|${JSON.stringify(query ?? {})}`
+    const cached = overviewCache.get(cacheKey)
+    if (cached) {
+      overviewCache.delete(cacheKey)
+      overviewCache.set(cacheKey, cached)
+      return cached
+    }
+    const res = computeOverview(store.getFiles(), query, {
       historyDays,
       activeWorkspacePath,
       activeWorkspaceName,
@@ -436,6 +447,13 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         cacheHits: store.lastCacheHits,
       },
     })
+    overviewCache.set(cacheKey, res)
+    while (overviewCache.size > 8) {
+      const oldest = overviewCache.keys().next().value
+      if (oldest === undefined) break
+      overviewCache.delete(oldest)
+    }
+    return res
   }
 
   async function updateStatusBar(): Promise<string> {
@@ -467,9 +485,16 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
   }
 
   async function runRefresh(force = false, reason: 'scan' | 'settings' = 'scan') {
+    const isFirstScan = store.lastScanAt === null
+    const prevFiles = store.getFiles().length
+    const prevRev = store.revision
     const res = await store.refresh(historyDays, { force })
-    await updateStatusBar()
-    notifyPanels(reason)
+    const changed = isFirstScan || force || reason === 'settings' || store.revision !== prevRev || res.fileCount !== prevFiles
+    if (changed) {
+      overviewCache.clear()
+      await updateStatusBar()
+      notifyPanels(reason)
+    }
     return res
   }
 
@@ -679,10 +704,17 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         await startupReady
       }
       const snap = await cli.getRunSnapshot(input.runId, Boolean(input.force))
+      const validConfs = Array.isArray(input.confidences)
+        ? input.confidences.filter(
+            (c): c is 'exact' | 'inferred' | 'unlinked' => c === 'exact' || c === 'inferred' || c === 'unlinked'
+          )
+        : []
       const conf =
-        input.confidence === 'exact' || input.confidence === 'inferred' || input.confidence === 'unlinked'
-          ? input.confidence
-          : 'all'
+        validConfs.length > 0
+          ? validConfs
+          : input.confidence === 'exact' || input.confidence === 'inferred' || input.confidence === 'unlinked'
+            ? input.confidence
+            : 'all'
       const graph = buildRunGraph(snap, store.getFiles(), tracker.snapshot(), conf)
       const mode = input.presetMode === 'bodapi' || input.presetMode === 'off' ? input.presetMode : 'auto'
       const preset =
@@ -719,7 +751,39 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         activeWorkspacePath,
         childWorktreePaths: getActiveChildWorktrees().map((c) => c.path),
         sessionLinks: mergedSessionLinks(),
+        sessionLiveStatuses: tracker.snapshot().latestStatusBySession,
       })
+    }),
+    orca.panels.handle('insight.sessionContext', async (input) => {
+      if (!input || typeof input.sessionId !== 'string' || !input.sessionId) {
+        const err = new Error('sessionId is required') as Error & { code: string }
+        err.code = 'invalid_params'
+        throw err
+      }
+      if (store.lastScanAt === null) {
+        await startupReady
+      }
+      const file = store.findFileBySession(input.sessionId, input.provider)
+      if (!file) {
+        const err = new Error('Session not found') as Error & { code: string }
+        err.code = 'not_found'
+        throw err
+      }
+      const cacheKey = `${file.filePath}|${file.mtimeMs}|${file.size}`
+      const cached = sessionCtxCache.get(cacheKey)
+      if (cached) {
+        sessionCtxCache.delete(cacheKey)
+        sessionCtxCache.set(cacheKey, cached)
+        return cached
+      }
+      const res = await analyzeSessionContext(file)
+      sessionCtxCache.set(cacheKey, res)
+      while (sessionCtxCache.size > 20) {
+        const oldest = sessionCtxCache.keys().next().value
+        if (oldest === undefined) break
+        sessionCtxCache.delete(oldest)
+      }
+      return res
     }),
     orca.panels.handle('insight.worktreeSpace', async (input) => {
       if (store.lastScanAt === null) {

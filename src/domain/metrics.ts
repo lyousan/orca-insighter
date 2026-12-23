@@ -155,7 +155,17 @@ export function computeOverview(
   const requestedScope = query?.scope ?? (meta.activeWorkspacePath ? 'workspace' : 'all')
   const scope = requestedScope === 'workspace' && meta.activeWorkspacePath ? 'workspace' : 'all'
   const wsFilter = scope === 'workspace' ? normalizeWorktreePath(meta.activeWorkspacePath) : null
-  const agentFilter = query?.agent && query.agent !== 'all' ? query.agent : 'all'
+  const validProviders = new Set<AgentProvider>(['codex', 'pi', 'agy'])
+  const multiAgents = Array.isArray(query?.agents)
+    ? query!.agents!.filter((a): a is AgentProvider => validProviders.has(a))
+    : []
+  const agentSet: Set<AgentProvider> | null =
+    multiAgents.length > 0
+      ? new Set(multiAgents)
+      : query?.agent && query.agent !== 'all' && validProviders.has(query.agent)
+        ? new Set([query.agent])
+        : null
+  const agentFilter = agentSet && agentSet.size === 1 ? [...agentSet][0] : 'all'
   const modelFilter = query?.model?.trim() || null
   const worktreeFilter = normalizeWorktreePath(query?.worktree)
   const sessionFilter = query?.sessionId?.trim() || null
@@ -238,7 +248,7 @@ export function computeOverview(
     }
 
     if (!matchesWorkspaceScope(sessionCwd, scope, wsFilter, childWorktreePaths, worktreeFilter)) continue
-    if (agentFilter !== 'all' && file.provider !== agentFilter) continue
+    if (agentSet && !agentSet.has(file.provider)) continue
     if (sessionFilter && file.session.sessionId !== sessionFilter) continue
 
     let sessionMatched = false

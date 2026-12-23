@@ -28,13 +28,15 @@ export function parseTimestampMs(value: unknown): number | null {
 export async function streamCompleteJsonlLines(
   filePath: string,
   startOffset: number,
-  onRecord: (record: Record<string, unknown>) => void
+  onRecord: (record: Record<string, unknown>) => void,
+  options?: { skipLine?: (lineBuf: Buffer) => boolean }
 ): Promise<JsonlReadResult> {
   const safeStart = Math.max(0, startOffset)
   let nextOffset = safeStart
   let linesRead = 0
   let parseErrors = 0
   let carry: Buffer = Buffer.alloc(0)
+  const skipLine = options?.skipLine
 
   const stream = fs.createReadStream(filePath, {
     start: safeStart,
@@ -53,6 +55,11 @@ export async function streamCompleteJsonlLines(
         nextOffset += lineBuf.length + 1
         carry = Buffer.alloc(0)
         searchFrom = nlIdx + 1
+
+        if (skipLine && skipLine(lineBuf)) {
+          linesRead++
+          continue
+        }
 
         let lineStr = lineBuf.toString('utf8')
         if (lineStr.endsWith('\r')) lineStr = lineStr.slice(0, -1)

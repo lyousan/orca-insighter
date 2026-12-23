@@ -205,6 +205,11 @@ test('bodapiPreset detects bodapi runs, computes Wave retrospective, and respect
   assert.ok(r.roleBreakdown.length >= 3)
   assert.ok(r.roleAgentModelMatrix.length >= 3)
   assert.ok(r.ticketBreakdown.length >= 1)
+  assert.ok(Array.isArray(r.bottlenecks) && r.bottlenecks.length >= 1)
+  for (let i = 1; i < r.bottlenecks.length; i++) {
+    assert.ok(r.bottlenecks[i - 1].wallMs >= r.bottlenecks[i].wallMs)
+  }
+  assert.ok(enriched.timeline.lanes.some((l) => Boolean(l.presetMeta?.role)))
 
   assertNoUndefined(enriched)
   assert.ok(Buffer.byteLength(JSON.stringify(enriched), 'utf8') < 1_048_576)

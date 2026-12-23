@@ -31,6 +31,13 @@
         --c-inferred: #f59e0b;
         --c-unlinked: color-mix(in srgb, var(--fg) 38%, transparent);
         --c-err: #ef4444;
+        --ctx-sys: #6366f1;
+        --ctx-tooldef: #8b5cf6;
+        --ctx-rules: #0ea5e9;
+        --ctx-skill: #ec4899;
+        --ctx-toolio: #f59e0b;
+        --ctx-conv: #10b981;
+        --ctx-reason: #94a3b8;
         --warn-bg: color-mix(in srgb, #f59e0b 14%, transparent);
         --warn-fg: #f59e0b;
         --warn-border: color-mix(in srgb, #f59e0b 32%, transparent);
@@ -284,6 +291,206 @@
         color: var(--muted);
         white-space: nowrap;
       }
+      .ws-context-right {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex: 0 0 auto;
+      }
+      .ws-clear-btn {
+        border: 0;
+        background: transparent;
+        color: var(--accent);
+        font: inherit;
+        font-size: 10px;
+        font-weight: 600;
+        padding: 0 2px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .ws-clear-btn:hover { text-decoration: underline; }
+      .filter-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+      .filter-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+      .orch-row-2 { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px; align-items: center; }
+
+      /* Multi-Select Dropdown */
+      .ms-wrap { position: relative; flex: 1; min-width: 0; }
+      .ms-trigger {
+        width: 100%;
+        height: 24px;
+        padding: 0 5px 0 6px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+        color: var(--fg);
+        font: inherit;
+        font-size: 10.5px;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        cursor: pointer;
+        text-align: left;
+      }
+      .ms-trigger:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--border-strong); }
+      .ms-trigger.open { border-color: var(--accent); }
+      .ms-trigger.has-value { border-color: color-mix(in srgb, var(--accent) 52%, transparent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+      .ms-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .ms-label.placeholder { color: var(--muted); }
+      .ms-count { flex: 0 0 auto; font-size: 9px; font-weight: 700; padding: 0 4px; border-radius: 999px; background: var(--accent); color: #fff; line-height: 14px; }
+      .ms-clear { flex: 0 0 auto; width: 13px; height: 13px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; color: var(--muted); }
+      .ms-clear:hover { background: color-mix(in srgb, var(--fg) 15%, transparent); color: var(--fg); }
+      .ms-popover {
+        position: absolute;
+        left: 0;
+        top: calc(100% + 4px);
+        z-index: 42;
+        min-width: 168px;
+        width: max-content;
+        max-width: 240px;
+        background: var(--surface-elev);
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-sm);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      .ms-popover.align-right { left: auto; right: 0; }
+      .ms-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 6px; border-bottom: 1px solid var(--border); font-size: 10px; color: var(--muted); }
+      .ms-head-actions { display: inline-flex; align-items: center; gap: 6px; }
+      .ms-link-btn { border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 9.5px; font-weight: 600; cursor: pointer; padding: 0; }
+      .ms-link-btn:hover { text-decoration: underline; }
+      .ms-list { max-height: 220px; overflow-y: auto; padding: 3px; display: flex; flex-direction: column; gap: 1px; }
+      .ms-opt {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 6px;
+        border-radius: 4px;
+        cursor: pointer;
+        border: 0;
+        background: transparent;
+        color: var(--fg);
+        font: inherit;
+        font-size: 10.5px;
+        text-align: left;
+        width: 100%;
+      }
+      .ms-opt:hover { background: var(--surface-hover); }
+      .ms-opt.checked { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+      .ms-check {
+        width: 12px;
+        height: 12px;
+        border-radius: 3px;
+        border: 1.5px solid var(--border-strong);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 9px;
+        line-height: 1;
+        flex: 0 0 auto;
+        color: transparent;
+      }
+      .ms-opt.checked .ms-check { background: var(--accent); border-color: var(--accent); color: #fff; }
+      .ms-opt-lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .ms-opt-cnt { flex: 0 0 auto; font-size: 9.5px; color: var(--subtle); font-weight: 600; }
+
+      /* SpaceSniffer Nested Squarified Treemap & Hover Tooltip */
+      .tm-wrap { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+      .tm-canvas {
+        position: relative;
+        width: 100%;
+        border-radius: 6px;
+        overflow: hidden;
+        background: var(--bg);
+        border: 1px solid var(--border);
+      }
+      .tm-group {
+        position: absolute;
+        box-sizing: border-box;
+        border: 1px solid color-mix(in srgb, var(--tm-c) 58%, transparent);
+        background: color-mix(in srgb, var(--tm-c) 14%, var(--bg));
+        border-radius: 3px;
+        overflow: hidden;
+        transition: opacity 120ms ease;
+      }
+      .tm-group.dimmed { opacity: 0.24; }
+      .tm-group-hdr {
+        height: 14px;
+        padding: 0 3px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 3px;
+        font-size: 8.5px;
+        font-weight: 700;
+        color: var(--fg);
+        background: color-mix(in srgb, var(--tm-c) 26%, var(--bg));
+        border-bottom: 1px solid color-mix(in srgb, var(--tm-c) 36%, transparent);
+        white-space: nowrap;
+        overflow: hidden;
+        cursor: default;
+      }
+      .tm-group-hdr span { overflow: hidden; text-overflow: ellipsis; }
+      .tm-group-body { position: relative; width: 100%; }
+      .tm-leaf {
+        position: absolute;
+        box-sizing: border-box;
+        border: 1px solid color-mix(in srgb, var(--bg) 72%, transparent);
+        background: color-mix(in srgb, var(--tm-c) 42%, var(--surface));
+        color: var(--fg);
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        justify-content: center;
+        padding: 1px 3px;
+        overflow: hidden;
+        cursor: default;
+        transition: filter 100ms ease;
+      }
+      .tm-leaf.single {
+        background: color-mix(in srgb, var(--tm-c) 32%, var(--bg));
+        border-color: color-mix(in srgb, var(--tm-c) 58%, transparent);
+        border-radius: 3px;
+      }
+      .tm-leaf:hover { filter: brightness(1.18); z-index: 4; outline: 1px solid var(--fg); outline-offset: -1px; }
+      .tm-leaf-lbl { font-size: 8.5px; font-weight: 600; line-height: 1.15; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .tm-leaf-val { font-size: 8px; opacity: 0.85; line-height: 1.1; white-space: nowrap; }
+      .tm-legend { display: flex; flex-wrap: wrap; gap: 4px; }
+      .tm-legend-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        font-size: 9px;
+        padding: 1px 5px;
+        border-radius: 4px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--muted);
+        cursor: default;
+        white-space: nowrap;
+      }
+      .tm-legend-pill:hover { border-color: var(--border-strong); color: var(--fg); }
+      .tm-tooltip {
+        position: fixed;
+        z-index: 90;
+        pointer-events: none;
+        max-width: 240px;
+        padding: 6px 8px;
+        border-radius: 6px;
+        border: 1px solid var(--border-strong);
+        background: var(--surface-elev);
+        color: var(--fg);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        font-size: 10px;
+        line-height: 1.35;
+      }
+      .tm-tt-top { display: flex; align-items: center; gap: 5px; font-weight: 600; word-break: break-all; }
+      .tm-tt-val { font-size: 11px; font-weight: 700; }
+      .tm-tt-sub { font-size: 9.5px; color: var(--muted); word-break: break-word; }
 
       .run-picker-row {
         display: flex;
@@ -612,12 +819,12 @@
       }
       .dir-r { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; white-space: nowrap; }
 
-      /* Tree View 2: Left-to-Right Branching Topology Graph with Linear Fold & Pinch-to-Zoom */
+      /* Tree View 2: Left-to-Right Branching Topology Graph with Free 4-Way Pan & Pinch-to-Zoom */
       .branch-viewport {
         position: relative;
         width: 100%;
-        height: 380px;
-        overflow: auto;
+        height: clamp(360px, 56vh, 500px);
+        overflow: hidden;
         border: 1px solid var(--border);
         border-radius: var(--radius-sm);
         background:
@@ -625,11 +832,12 @@
           var(--bg);
         cursor: grab;
         user-select: none;
-        touch-action: pan-x pan-y;
+        touch-action: none;
+        outline: none;
       }
+      .branch-viewport:focus-visible { border-color: var(--accent); }
       .branch-viewport.panning { cursor: grabbing; }
-      .branch-sizer { position: relative; }
-      .branch-stage { position: relative; transform-origin: 0 0; will-change: transform; }
+      .branch-stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
       .branch-svg { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
       .branch-node {
         position: absolute;
@@ -723,6 +931,66 @@
         flex-direction: column;
         gap: 4px;
       }
+      .sess-legend {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        flex-wrap: wrap;
+        font-size: 9.5px;
+        color: var(--subtle);
+        padding: 1px 2px;
+      }
+      .sess-legend-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      .sess-legend-item { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+      .status-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        font-size: 9px;
+        font-weight: 600;
+        padding: 0 4px;
+        border-radius: 999px;
+        white-space: nowrap;
+        flex: 0 0 auto;
+        background: color-mix(in srgb, var(--fg) 7%, transparent);
+        color: var(--muted);
+      }
+      .status-pill.active { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+      .status-pill.waiting { background: color-mix(in srgb, var(--c-wait) 16%, transparent); color: var(--c-wait); }
+      .status-pill.completed { background: color-mix(in srgb, var(--c-exact) 14%, transparent); color: var(--c-exact); }
+      .status-pill.error { background: color-mix(in srgb, var(--c-err) 16%, transparent); color: var(--c-err); }
+      .chip-cnt { font-size: 9.5px; color: var(--subtle); font-weight: 600; }
+      .chip.active .chip-cnt { color: var(--fg); }
+      .ctx-stacked { display: flex; width: 100%; height: 9px; border-radius: 4px; overflow: hidden; background: color-mix(in srgb, var(--fg) 8%, transparent); gap: 1px; }
+      .ctx-cat-list { display: flex; flex-direction: column; gap: 4px; }
+      .ctx-cat-row { display: flex; flex-direction: column; gap: 1.5px; font-size: 9.5px; }
+      .ctx-cat-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+      .ctx-cat-name { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-weight: 500; }
+      .ctx-cat-val { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; white-space: nowrap; color: var(--muted); font-weight: 600; }
+      .ctx-cat-bar-bg { width: 100%; height: 3.5px; border-radius: 999px; background: color-mix(in srgb, var(--fg) 7%, transparent); overflow: hidden; }
+      .ctx-cat-bar-fill { height: 100%; border-radius: 999px; }
+      .ctx-pill-row { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+      .ctx-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        font-size: 9px;
+        font-weight: 500;
+        padding: 1px 5px;
+        border-radius: 4px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--muted);
+        white-space: nowrap;
+      }
+      .ctx-chip.mcp { border-color: color-mix(in srgb, var(--ctx-tooldef) 40%, transparent); color: var(--ctx-tooldef); background: color-mix(in srgb, var(--ctx-tooldef) 10%, transparent); }
+      .ctx-chip.skill { border-color: color-mix(in srgb, var(--ctx-skill) 40%, transparent); color: var(--ctx-skill); background: color-mix(in srgb, var(--ctx-skill) 10%, transparent); }
+      .ctx-chip.warn { border-color: color-mix(in srgb, var(--c-output) 40%, transparent); color: var(--c-output); background: color-mix(in srgb, var(--c-output) 10%, transparent); }
+      .ctx-sub-hdr { font-size: 9.5px; font-weight: 600; color: var(--subtle); }
+      .orch-shared-head { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+      .retro-row-click { cursor: pointer; }
+      .retro-row-click:hover { background: var(--surface-hover); border-color: var(--border); }
       .branch-legend { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; font-size: 9.5px; color: var(--subtle); padding-top: 2px; }
       .bl-line { display: inline-block; width: 14px; height: 0; vertical-align: middle; margin-right: 3px; border-top: 1.5px solid var(--border-strong); }
       .bl-line.rework { border-top-style: dashed; border-top-color: var(--c-output); }
@@ -924,6 +1192,32 @@
       .retro-kpi-v { font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .retro-kpi-s { font-size: 9.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .preset-toggle { margin-left: auto; }
+
+      /* Agent Access & Orchestration Best-Practice Card */
+      .guide-card { gap: 6px; border-color: color-mix(in srgb, var(--accent) 22%, var(--border)); }
+      .guide-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; user-select: none; min-width: 0; }
+      .guide-title-wrap { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }
+      .guide-body { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); padding-top: 6px; }
+      .guide-meta-list { display: flex; flex-direction: column; gap: 2px; font-size: 9.5px; color: var(--muted); }
+      .guide-prompt-pre {
+        margin: 0;
+        padding: 7px 8px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--fg);
+        font: 10px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 220px;
+        overflow-y: auto;
+      }
+      .btn-xs.primary {
+        border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+        background: var(--accent-soft);
+        color: var(--fg);
+        font-weight: 600;
+      }
     </style>
   </head>
   <body>
@@ -963,19 +1257,16 @@
             <span id="ws-name" class="ws-name">正在检测工作区…</span>
             <span id="ws-branch" class="ws-branch hidden"></span>
           </div>
-          <span id="ws-days" class="ws-days num">近 14d</span>
+          <div class="ws-context-right">
+            <button id="btn-clear-filters" class="ws-clear-btn hidden" type="button">清除筛选</button>
+            <span id="ws-days" class="ws-days num">近 14d</span>
+          </div>
         </div>
 
-        <!-- Row 3: Context-specific Filter Bar -->
+        <!-- Row 3: Context-specific Unified Filter Bar -->
         <div id="filter-bar" class="filter-bar">
-          <div class="chip-row">
-            <button class="chip active" data-agent="all" type="button">全部</button>
-            <button class="chip" data-agent="codex" type="button">Codex</button>
-            <button class="chip" data-agent="agy" type="button">Agy</button>
-            <button class="chip" data-agent="pi" type="button">Pi</button>
-            <button id="btn-clear-filters" class="chip chip-clear hidden" type="button">清除筛选</button>
-          </div>
-          <div class="select-row">
+          <div class="filter-grid-3">
+            <div id="ms-agent-mount" class="ms-wrap"></div>
             <div id="sel-model-mount" class="ss-wrap"></div>
             <div id="sel-worktree-mount" class="ss-wrap"></div>
           </div>
@@ -985,13 +1276,24 @@
         </div>
 
         <div id="sess-filter-bar" class="filter-bar hidden">
-          <div class="dim-tabs" style="width:100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));" role="group" aria-label="会话排序">
-            <button class="dim-btn active" data-sesssort="time_desc" type="button">最新</button>
-            <button class="dim-btn" data-sesssort="tokens_desc" type="button">高消耗</button>
-            <button class="dim-btn" data-sesssort="context_peak" type="button">Ctx 峰值</button>
-            <button class="dim-btn" data-sesssort="requests_desc" type="button">高请求数</button>
+          <div class="filter-grid-3">
+            <div id="ms-sess-agent-mount" class="ms-wrap"></div>
+            <div id="ms-sess-status-mount" class="ms-wrap"></div>
+            <div id="ms-sess-conf-mount" class="ms-wrap"></div>
           </div>
-          <input id="sess-search" class="sess-search" type="text" placeholder="搜索会话 ID、模型或分支…" />
+          <div class="filter-grid-2">
+            <div id="sel-sess-model-mount" class="ss-wrap"></div>
+            <div id="sel-sess-worktree-mount" class="ss-wrap"></div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            <input id="sess-search" class="sess-search" type="text" placeholder="搜索会话 ID、模型或分支…" />
+            <div class="dim-tabs" style="width:100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));" role="group" aria-label="会话排序">
+              <button class="dim-btn active" data-sesssort="time_desc" type="button">最新</button>
+              <button class="dim-btn" data-sesssort="tokens_desc" type="button">高消耗</button>
+              <button class="dim-btn" data-sesssort="context_peak" type="button">Ctx 峰值</button>
+              <button class="dim-btn" data-sesssort="requests_desc" type="button">高请求数</button>
+            </div>
+          </div>
         </div>
 
         <div id="orch-filter-bar" class="filter-bar hidden">
@@ -999,12 +1301,9 @@
             <span class="run-picker-label">编排记录</span>
             <div id="run-select-mount" class="ss-wrap"></div>
           </div>
-          <div class="chip-row">
-            <button class="chip active" data-conf="all" type="button">全部</button>
-            <button class="chip" data-conf="exact" type="button"><span class="conf-dot exact"></span>精确</button>
-            <button class="chip" data-conf="inferred" type="button"><span class="conf-dot inferred"></span>推测</button>
-            <button class="chip" data-conf="unlinked" type="button"><span class="conf-dot unlinked"></span>未关联</button>
-            <button id="btn-preset-mode" class="chip preset-toggle" type="button" title="切换工作流复盘识别模式">复盘: 自动</button>
+          <div class="orch-row-2">
+            <div id="ms-orch-conf-mount" class="ms-wrap"></div>
+            <button id="btn-preset-mode" class="chip" type="button" title="切换工作流复盘识别模式" style="height:24px;">复盘: 自动</button>
           </div>
         </div>
 
@@ -1112,6 +1411,12 @@
                   <span id="wt-diff-val" class="stat-val num">—</span>
                 </div>
               </div>
+              <div id="disk-treemap-wrap" class="tm-wrap hidden">
+                <div class="card-head">
+                  <span class="ctx-sub-hdr">目录空间分布 (SpaceSniffer · 悬停看详情)</span>
+                </div>
+                <div id="disk-treemap-mount"></div>
+              </div>
               <div id="disk-curve-wrap" class="spark-wrap hidden">
                 <svg id="disk-curve-svg" class="spark-svg" viewBox="0 0 300 36" preserveAspectRatio="none"></svg>
                 <div id="disk-curve-note" class="note num"></div>
@@ -1132,6 +1437,25 @@
               <div id="rank-list" class="rank-list"></div>
             </div>
 
+            <div id="guide-card" class="card guide-card">
+              <div id="guide-head" class="guide-head">
+                <div class="guide-title-wrap">
+                  <span id="guide-chev" class="dir-chev">▸</span>
+                  <span class="card-title">Agent 接入与编排最佳实践</span>
+                  <span class="badge">MCP · CLI</span>
+                </div>
+                <button id="btn-copy-prompt" class="btn-xs primary" type="button">复制 Prompt</button>
+              </div>
+              <div id="guide-body" class="guide-body hidden">
+                <div class="guide-meta-list">
+                  <span>MCP 服务：<code style="font-size:9.5px;">orca-insighter</code>（7 个只读工具，启动 Agent 自动挂载）</span>
+                  <span>本地 CLI：<code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;overview|sessions|context|runs|run|requests|space&gt; --json</code></span>
+                </div>
+                <pre id="guide-prompt-pre" class="guide-prompt-pre"></pre>
+                <div class="note">可粘贴至 AGENTS.md / CLAUDE.md 或编排协调者 Prompt，避免 Agent 重复解析日志并提升精确关联率。</div>
+              </div>
+            </div>
+
             <div class="footer num">
               <span id="footer-scan">—</span>
               <span id="footer-cache">—</span>
@@ -1141,13 +1465,13 @@
 
         <!-- Tab 1.5: Sessions -->
         <section id="view-sessions" class="hidden" style="display:flex;flex-direction:column;gap:7px;min-width:0;">
-          <div id="sess-summary-strip" class="note num hidden"></div>
+          <div id="sess-summary-strip" class="sess-legend num hidden"></div>
           <div id="sess-list" class="sess-list"></div>
         </section>
 
-        <!-- Tab 2: Tree (目录视图 | 分支视图) -->
-        <section id="view-tree" class="hidden" style="display:flex;flex-direction:column;gap:7px;min-width:0;">
-          <div id="run-summary-strip-tree" class="run-strip num">正在检测当前工作区的编排记录…</div>
+        <!-- Shared header for Tree & Timeline: Run Summary + Retrospective Card -->
+        <div id="orch-shared-head" class="orch-shared-head hidden">
+          <div id="orch-run-strip" class="run-strip num">正在检测当前工作区的编排记录…</div>
           <div id="retro-card" class="card retro-card hidden">
             <div id="retro-head" class="retro-head">
               <div class="retro-title-wrap">
@@ -1165,11 +1489,16 @@
                   <button class="dim-btn active" data-retrotab="matrix" type="button">角色×模型</button>
                   <button class="dim-btn" data-retrotab="role" type="button">按角色</button>
                   <button class="dim-btn" data-retrotab="ticket" type="button">按单号</button>
+                  <button class="dim-btn" data-retrotab="bottleneck" type="button">耗时瓶颈</button>
                 </div>
               </div>
               <div id="retro-list" class="rank-list"></div>
             </div>
           </div>
+        </div>
+
+        <!-- Tab 2: Tree (目录视图 | 分支视图) -->
+        <section id="view-tree" class="hidden" style="display:flex;flex-direction:column;gap:7px;min-width:0;">
           <div class="card tree-card">
             <div class="tree-toolbar">
               <div class="dim-tabs" role="group" aria-label="树形视图">
@@ -1194,6 +1523,7 @@
               <span><span class="bl-line rework"></span>返修/重试</span>
               <span><span class="bl-line subagent"></span>子代理</span>
               <span><span class="bl-line dep"></span>依赖</span>
+              <span style="margin-left:auto;">拖动 / 双指自由滑动 · 捏合缩放</span>
             </div>
           </div>
         </section>
@@ -1262,15 +1592,19 @@
       </div>
     </aside>
     <div id="toast" class="toast hidden"></div>
+    <div id="tm-tooltip" class="tm-tooltip hidden" role="tooltip"></div>
 
     <script>
       const state = {
         tab: 'overview',
-        agent: 'all',
+        agents: [],
         model: '',
         worktree: '',
         sessionId: '',
         sessionLabel: '',
+        modelOptions: [],
+        worktreeOptions: [],
+        worktreeMode: 'children',
         dim: 'agent',
         showWarn: false,
         activeWorkspacePath: null,
@@ -1290,17 +1624,25 @@
         loadingReqMore: false,
         // Sessions state
         sessSort: 'time_desc',
+        sessStatuses: [],
+        sessConfs: [],
         sessQuery: '',
         sessItems: [],
         sessTotal: 0,
+        sessStatusCounts: { active: 0, waiting: 0, completed: 0, error: 0 },
+        sessConfCounts: { exact: 0, inferred: 0, unlinked: 0 },
         sessExpandedId: null,
         sessLoaded: false,
+        sessContextCache: new Map(),
+        sessContextLoading: new Set(),
+        sessSearchTimer: null,
+        pendingRefresh: false,
         // Tree & Topology state
         runs: [],
         runsLoaded: false,
         totalRunsCount: 0,
         selectedRunId: '',
-        confFilter: 'all',
+        orchConfs: [],
         lastGraph: null,
         topoRoot: null,
         nodeById: new Map(),
@@ -1309,6 +1651,8 @@
         branchCollapsed: new Set(),
         treeView: 'dir',
         branchZoom: 1,
+        branchTx: 0,
+        branchTy: 0,
         branchAutoFit: true,
         selectedNodeId: null,
         // Timeline state
@@ -1497,6 +1841,29 @@
         if (conf === 'exact') return '精确关联'
         if (conf === 'inferred') return '推测关联'
         return '未关联'
+      }
+
+      function confShortLabel(conf) {
+        if (conf === 'exact') return '精确'
+        if (conf === 'inferred') return '推测'
+        return '独立'
+      }
+
+      function sessionStatusLabel(st) {
+        if (st === 'active') return '进行中'
+        if (st === 'waiting') return '等待中'
+        if (st === 'error') return '异常'
+        return '已结束'
+      }
+
+      function ctxCategoryColor(key) {
+        if (key === 'system_prompt') return 'var(--ctx-sys)'
+        if (key === 'tool_defs') return 'var(--ctx-tooldef)'
+        if (key === 'project_rules') return 'var(--ctx-rules)'
+        if (key === 'skills') return 'var(--ctx-skill)'
+        if (key === 'tool_io') return 'var(--ctx-toolio)'
+        if (key === 'conversation') return 'var(--ctx-conv)'
+        return 'var(--ctx-reason)'
       }
 
       function syncTheme(colorScheme) {
@@ -1807,14 +2174,520 @@
         for (const s of [...openSelects]) s.close()
       })
 
+      // ---------- Reusable MultiSelect Dropdown Component ----------
+      function createMultiSelect(mountEl, opts) {
+        let items = []
+        let values = []
+        let placeholder = opts.placeholder || '全部'
+        let isOpen = false
+
+        const trigger = document.createElement('button')
+        trigger.type = 'button'
+        trigger.className = 'ms-trigger'
+        const lblSpan = document.createElement('span')
+        lblSpan.className = 'ms-label placeholder'
+        const cntBadge = document.createElement('span')
+        cntBadge.className = 'ms-count hidden num'
+        const clearBtn = document.createElement('span')
+        clearBtn.className = 'ms-clear hidden'
+        clearBtn.textContent = '×'
+        clearBtn.title = '清空多选'
+        const chev = document.createElement('span')
+        chev.className = 'ss-chev'
+        chev.textContent = '▾'
+        trigger.append(lblSpan, cntBadge, clearBtn, chev)
+
+        const popover = document.createElement('div')
+        popover.className = 'ms-popover hidden' + (opts.alignRight ? ' align-right' : '')
+        const head = document.createElement('div')
+        head.className = 'ms-head'
+        const headTitle = document.createElement('span')
+        headTitle.textContent = opts.title || '多选筛选'
+        const headActions = document.createElement('div')
+        headActions.className = 'ms-head-actions'
+        const btnAll = document.createElement('button')
+        btnAll.type = 'button'
+        btnAll.className = 'ms-link-btn'
+        btnAll.textContent = '全选'
+        const btnNone = document.createElement('button')
+        btnNone.type = 'button'
+        btnNone.className = 'ms-link-btn'
+        btnNone.textContent = '清空'
+        headActions.append(btnAll, btnNone)
+        head.append(headTitle, headActions)
+
+        const list = document.createElement('div')
+        list.className = 'ms-list'
+        popover.append(head, list)
+        mountEl.innerHTML = ''
+        mountEl.append(trigger, popover)
+
+        function updateTrigger() {
+          trigger.classList.toggle('open', isOpen)
+          const selected = items.filter((it) => values.includes(it.value))
+          trigger.classList.toggle('has-value', selected.length > 0)
+          clearBtn.classList.toggle('hidden', selected.length === 0)
+          if (selected.length === 0) {
+            lblSpan.textContent = placeholder
+            lblSpan.classList.add('placeholder')
+            cntBadge.classList.add('hidden')
+            trigger.title = placeholder
+          } else if (selected.length === 1) {
+            lblSpan.textContent = selected[0].shortLabel || selected[0].label
+            lblSpan.classList.remove('placeholder')
+            cntBadge.classList.add('hidden')
+            trigger.title = selected[0].label
+          } else {
+            lblSpan.textContent = opts.shortTitle || placeholder
+            lblSpan.classList.remove('placeholder')
+            cntBadge.textContent = String(selected.length)
+            cntBadge.classList.remove('hidden')
+            trigger.title = selected.map((s) => s.label).join('、')
+          }
+        }
+
+        function renderList() {
+          list.innerHTML = ''
+          for (const it of items) {
+            const checked = values.includes(it.value)
+            const btn = document.createElement('button')
+            btn.type = 'button'
+            btn.className = 'ms-opt' + (checked ? ' checked' : '')
+            const dotHtml = it.dotColor
+              ? `<span class="dot" style="background:${it.dotColor}"></span>`
+              : it.dotClass
+                ? `<span class="${it.dotClass}"></span>`
+                : ''
+            btn.innerHTML =
+              `<span class="ms-check">✓</span>` +
+              dotHtml +
+              `<span class="ms-opt-lbl">${escHtml(it.label)}</span>` +
+              (it.count !== undefined ? `<span class="ms-opt-cnt num">${it.count}</span>` : '')
+            btn.addEventListener('click', (e) => {
+              e.stopPropagation()
+              const next = checked ? values.filter((v) => v !== it.value) : values.concat(it.value)
+              values = next
+              renderList()
+              updateTrigger()
+              if (opts.onChange) opts.onChange(values.slice())
+            })
+            list.appendChild(btn)
+          }
+        }
+
+        function close() {
+          if (!isOpen) return
+          isOpen = false
+          popover.classList.add('hidden')
+          openSelects.delete(api)
+          updateTrigger()
+        }
+
+        function open() {
+          if (isOpen) return
+          for (const other of [...openSelects]) other.close()
+          isOpen = true
+          popover.classList.remove('hidden')
+          openSelects.add(api)
+          renderList()
+          updateTrigger()
+        }
+
+        trigger.addEventListener('click', (e) => {
+          e.stopPropagation()
+          if (isOpen) close()
+          else open()
+        })
+        clearBtn.addEventListener('click', (e) => {
+          e.stopPropagation()
+          values = []
+          if (isOpen) renderList()
+          updateTrigger()
+          if (opts.onChange) opts.onChange([])
+        })
+        btnAll.addEventListener('click', (e) => {
+          e.stopPropagation()
+          values = items.map((it) => it.value)
+          renderList()
+          updateTrigger()
+          if (opts.onChange) opts.onChange(values.slice())
+        })
+        btnNone.addEventListener('click', (e) => {
+          e.stopPropagation()
+          values = []
+          renderList()
+          updateTrigger()
+          if (opts.onChange) opts.onChange([])
+        })
+
+        const api = {
+          close,
+          setState(next) {
+            if (Array.isArray(next.items)) items = next.items
+            if (Array.isArray(next.values)) values = next.values.slice()
+            if (next.placeholder !== undefined) placeholder = next.placeholder
+            if (isOpen) renderList()
+            updateTrigger()
+          },
+        }
+        updateTrigger()
+        return api
+      }
+
+      // ---------- SpaceSniffer Squarified Treemap Engine + Tooltip ----------
+      const tmTooltipEl = $('tm-tooltip')
+
+      function showTmTooltip(e, info) {
+        if (!tmTooltipEl) return
+        const parts = [
+          `<div class="tm-tt-top"><span class="dot" style="background:${info.color}"></span><span>${escHtml(info.title)}</span>` +
+            (info.badge ? `<span class="badge" style="font-size:8.5px;padding:0 4px;">${escHtml(info.badge)}</span>` : '') +
+            `</div>`,
+          `<div class="tm-tt-val num">${escHtml(info.valueText)} <span style="font-weight:500;color:var(--muted);">(${escHtml(info.shareText)})</span></div>`,
+        ]
+        if (info.parentText) parts.push(`<div class="tm-tt-sub num">${escHtml(info.parentText)}</div>`)
+        if (info.detail) parts.push(`<div class="tm-tt-sub">${escHtml(info.detail)}</div>`)
+        tmTooltipEl.innerHTML = parts.join('')
+        tmTooltipEl.classList.remove('hidden')
+        moveTmTooltip(e)
+      }
+
+      function moveTmTooltip(e) {
+        if (!tmTooltipEl || tmTooltipEl.classList.contains('hidden')) return
+        const pad = 12
+        const rect = tmTooltipEl.getBoundingClientRect()
+        let x = e.clientX + pad
+        let y = e.clientY + pad
+        if (x + rect.width > window.innerWidth - 8) x = Math.max(8, e.clientX - rect.width - pad)
+        if (y + rect.height > window.innerHeight - 8) y = Math.max(8, e.clientY - rect.height - pad)
+        tmTooltipEl.style.left = x + 'px'
+        tmTooltipEl.style.top = y + 'px'
+      }
+
+      function hideTmTooltip() {
+        if (tmTooltipEl) tmTooltipEl.classList.add('hidden')
+      }
+
+      function layoutSquarified(rawItems, x, y, w, h) {
+        const items = rawItems.filter((it) => it && it.value > 0).sort((a, b) => b.value - a.value)
+        if (items.length === 0 || w <= 0 || h <= 0) return []
+        const total = items.reduce((acc, it) => acc + it.value, 0)
+        if (total <= 0) return []
+        const scaleArea = (w * h) / total
+        const scaled = items.map((it) => ({ item: it, area: it.value * scaleArea }))
+        const out = []
+
+        function worstAspect(row, side) {
+          if (row.length === 0 || side <= 0) return Infinity
+          let sum = 0
+          let minA = Infinity
+          let maxA = 0
+          for (const r of row) {
+            sum += r.area
+            if (r.area < minA) minA = r.area
+            if (r.area > maxA) maxA = r.area
+          }
+          const s2 = side * side
+          return Math.max((s2 * maxA) / Math.max(1e-9, sum * sum), (sum * sum) / Math.max(1e-9, s2 * minA))
+        }
+
+        let rx = x
+        let ry = y
+        let rw = w
+        let rh = h
+        let idx = 0
+
+        while (idx < scaled.length && rw > 0.5 && rh > 0.5) {
+          const horizontal = rw >= rh
+          const shortSide = Math.max(1e-6, Math.min(rw, rh))
+          const row = [scaled[idx++]]
+          let best = worstAspect(row, shortSide)
+          while (idx < scaled.length) {
+            row.push(scaled[idx])
+            const nextW = worstAspect(row, shortSide)
+            if (nextW <= best) {
+              best = nextW
+              idx++
+            } else {
+              row.pop()
+              break
+            }
+          }
+          const rowArea = row.reduce((acc, r) => acc + r.area, 0)
+          if (horizontal) {
+            const colW = Math.min(rw, rowArea / Math.max(1e-6, rh))
+            let curY = ry
+            for (let i = 0; i < row.length; i++) {
+              const tileH = i === row.length - 1 ? Math.max(0, ry + rh - curY) : row[i].area / Math.max(1e-6, colW)
+              out.push({ item: row[i].item, x: rx, y: curY, w: colW, h: tileH })
+              curY += tileH
+            }
+            rx += colW
+            rw -= colW
+          } else {
+            const rowH = Math.min(rh, rowArea / Math.max(1e-6, rw))
+            let curX = rx
+            for (let i = 0; i < row.length; i++) {
+              const tileW = i === row.length - 1 ? Math.max(0, rx + rw - curX) : row[i].area / Math.max(1e-6, rowH)
+              out.push({ item: row[i].item, x: curX, y: ry, w: tileW, h: rowH })
+              curX += tileW
+            }
+            ry += rowH
+            rh -= rowH
+          }
+        }
+        return out
+      }
+
+      function renderSpaceSnifferTreemap(container, opts) {
+        container.innerHTML = ''
+        const groups = (opts.groups || []).filter((g) => g && g.value > 0)
+        if (groups.length === 0) return
+
+        const wrap = document.createElement('div')
+        wrap.className = 'tm-wrap'
+        const canvas = document.createElement('div')
+        canvas.className = 'tm-canvas'
+        const height = opts.height || 170
+        canvas.style.height = height + 'px'
+        wrap.appendChild(canvas)
+
+        const fmtVal = opts.formatValue || ((v) => String(v))
+        const totalVal = Math.max(1, opts.totalValue || groups.reduce((acc, g) => acc + g.value, 0))
+        const groupEls = new Map()
+
+        const draw = () => {
+          const width = Math.max(220, Math.floor(canvas.clientWidth || container.clientWidth || 300))
+          canvas.innerHTML = ''
+          groupEls.clear()
+          const rects = layoutSquarified(groups, 0, 0, width, height)
+          const GAP = 1.5
+
+          for (const r of rects) {
+            const g = r.item
+            const gx = r.x + GAP / 2
+            const gy = r.y + GAP / 2
+            const gw = Math.max(2, r.w - GAP)
+            const gh = Math.max(2, r.h - GAP)
+            const kids = Array.isArray(g.children) ? g.children.filter((c) => c && c.value > 0) : []
+            const showHeader = kids.length > 0 && gw >= 44 && gh >= 36
+            const HDR_H = showHeader ? 14 : 0
+
+            const gEl = document.createElement('div')
+            gEl.className = 'tm-group'
+            gEl.style.left = gx.toFixed(1) + 'px'
+            gEl.style.top = gy.toFixed(1) + 'px'
+            gEl.style.width = gw.toFixed(1) + 'px'
+            gEl.style.height = gh.toFixed(1) + 'px'
+            gEl.style.setProperty('--tm-c', g.color)
+            groupEls.set(g.key, gEl)
+
+            const gTipInfo = {
+              color: g.color,
+              title: g.label,
+              badge: g.badge || '',
+              valueText: fmtVal(g.value),
+              shareText: `${g.sharePct !== undefined ? g.sharePct : ((g.value / totalVal) * 100).toFixed(1)}%`,
+              parentText: '',
+              detail: g.detail || '',
+            }
+            const bindTip = (el, info) => {
+              el.addEventListener('pointerenter', (e) => showTmTooltip(e, info))
+              el.addEventListener('pointermove', moveTmTooltip)
+              el.addEventListener('pointerleave', hideTmTooltip)
+            }
+
+            if (kids.length > 0 && gw >= 22 && gh >= 22) {
+              if (showHeader) {
+                const hdr = document.createElement('div')
+                hdr.className = 'tm-group-hdr'
+                hdr.innerHTML =
+                  `<span>${escHtml(g.label)}</span>` +
+                  (gw >= 92 ? `<span class="num">${escHtml(g.sharePct)}%</span>` : '')
+                bindTip(hdr, gTipInfo)
+                gEl.appendChild(hdr)
+              }
+              const bodyH = Math.max(2, gh - HDR_H)
+              const body = document.createElement('div')
+              body.className = 'tm-group-body'
+              body.style.height = bodyH.toFixed(1) + 'px'
+              const leafRects = layoutSquarified(kids, 0, 0, gw, bodyH)
+              for (const lr of leafRects) {
+                const c = lr.item
+                const leaf = document.createElement('div')
+                leaf.className = 'tm-leaf'
+                leaf.style.left = lr.x.toFixed(1) + 'px'
+                leaf.style.top = lr.y.toFixed(1) + 'px'
+                leaf.style.width = Math.max(1.5, lr.w).toFixed(1) + 'px'
+                leaf.style.height = Math.max(1.5, lr.h).toFixed(1) + 'px'
+                if (lr.w >= 36 && lr.h >= 16) {
+                  let html = `<span class="tm-leaf-lbl">${escHtml(c.label)}</span>`
+                  if (lr.h >= 27 && lr.w >= 42) {
+                    html += `<span class="tm-leaf-val num">${escHtml(fmtVal(c.value))}</span>`
+                  }
+                  leaf.innerHTML = html
+                }
+                const inGroupPct = g.value > 0 ? ((c.value / g.value) * 100).toFixed(1) : '0'
+                bindTip(leaf, {
+                  color: g.color,
+                  title: c.label,
+                  badge: c.badge || (c.isMcp ? 'MCP' : ''),
+                  valueText: fmtVal(c.value),
+                  shareText: `${c.sharePct !== undefined ? c.sharePct : ((c.value / totalVal) * 100).toFixed(1)}%`,
+                  parentText: `所属 ${g.label} · 占该组 ${inGroupPct}%`,
+                  detail: c.detail || '',
+                })
+                body.appendChild(leaf)
+              }
+              gEl.appendChild(body)
+            } else {
+              const single = document.createElement('div')
+              single.className = 'tm-leaf single'
+              single.style.inset = '0'
+              if (gw >= 36 && gh >= 18) {
+                let html = `<span class="tm-leaf-lbl">${escHtml(g.label)}</span>`
+                if (gh >= 30 && gw >= 46) {
+                  html += `<span class="tm-leaf-val num">${escHtml(fmtVal(g.value))} · ${g.sharePct}%</span>`
+                }
+                single.innerHTML = html
+              }
+              bindTip(single, gTipInfo)
+              gEl.appendChild(single)
+            }
+            canvas.appendChild(gEl)
+          }
+        }
+
+        container.appendChild(wrap)
+        requestAnimationFrame(draw)
+
+        const legendLimit = opts.legendLimit || 8
+        const sortedLegend = [...groups].sort((a, b) => b.value - a.value).slice(0, legendLimit)
+        if (sortedLegend.length > 0) {
+          const leg = document.createElement('div')
+          leg.className = 'tm-legend num'
+          for (const g of sortedLegend) {
+            const pill = document.createElement('span')
+            pill.className = 'tm-legend-pill'
+            pill.innerHTML = `<span class="dot" style="background:${g.color}"></span><span>${escHtml(g.label)}</span><span style="color:var(--subtle)">${g.sharePct}%</span>`
+            pill.addEventListener('pointerenter', () => {
+              for (const [k, el] of groupEls.entries()) {
+                el.classList.toggle('dimmed', k !== g.key)
+              }
+            })
+            pill.addEventListener('pointerleave', () => {
+              for (const el of groupEls.values()) el.classList.remove('dimmed')
+            })
+            leg.appendChild(pill)
+          }
+          wrap.appendChild(leg)
+        }
+      }
+
+      const DISK_PALETTE = [
+        '#3b82f6',
+        '#14b8a6',
+        '#8b5cf6',
+        '#f59e0b',
+        '#10b981',
+        '#ec4899',
+        '#0ea5e9',
+        '#94a3b8',
+      ]
+
+      function diskNodeColor(name, kind, idx) {
+        if (name === 'node_modules') return '#f59e0b'
+        if (name === '.git') return '#6366f1'
+        if (name === 'src') return '#3b82f6'
+        if (name === 'dist' || name === 'build' || name === 'out') return '#ec4899'
+        if (name === 'docs') return '#0ea5e9'
+        if (name === 'test' || name === 'tests') return '#10b981'
+        if (kind === 'other') return '#64748b'
+        if (kind === 'file') return '#14b8a6'
+        return DISK_PALETTE[idx % DISK_PALETTE.length]
+      }
+
+      function agentMultiItems() {
+        return [
+          { value: 'codex', label: 'Codex', shortLabel: 'Codex', dotColor: 'var(--c-codex)' },
+          { value: 'agy', label: 'Antigravity (Agy)', shortLabel: 'Agy', dotColor: 'var(--c-agy)' },
+          { value: 'pi', label: 'Pi', shortLabel: 'Pi', dotColor: 'var(--c-pi)' },
+        ]
+      }
+
+      function confMultiItems(counts) {
+        return [
+          { value: 'exact', label: '精确关联', shortLabel: '精确', dotClass: 'conf-dot exact', count: counts ? counts.exact : undefined },
+          { value: 'inferred', label: '推测关联', shortLabel: '推测', dotClass: 'conf-dot inferred', count: counts ? counts.inferred : undefined },
+          { value: 'unlinked', label: '未关联 / 独立', shortLabel: '独立', dotClass: 'conf-dot unlinked', count: counts ? counts.unlinked : undefined },
+        ]
+      }
+
+      const agentSelect = createMultiSelect($('ms-agent-mount'), {
+        placeholder: '全部 Agent',
+        shortTitle: 'Agent',
+        title: '选择 Agent（多选）',
+        onChange(vals) {
+          state.agents = vals
+          syncAllFilterControls()
+          if (state.tab === 'requests') void loadRequests(false)
+          else void loadOverview(false)
+        },
+      })
+
+      const sessAgentSelect = createMultiSelect($('ms-sess-agent-mount'), {
+        placeholder: 'Agent',
+        shortTitle: 'Agent',
+        title: '选择 Agent（多选）',
+        onChange(vals) {
+          state.agents = vals
+          syncAllFilterControls()
+          void loadSessions()
+        },
+      })
+
+      const sessStatusSelect = createMultiSelect($('ms-sess-status-mount'), {
+        placeholder: '状态',
+        shortTitle: '状态',
+        title: '会话状态（多选）',
+        onChange(vals) {
+          state.sessStatuses = vals
+          syncAllFilterControls()
+          void loadSessions()
+        },
+      })
+
+      const sessConfSelect = createMultiSelect($('ms-sess-conf-mount'), {
+        placeholder: '关联',
+        shortTitle: '关联',
+        title: '编排关联度（多选）',
+        alignRight: true,
+        onChange(vals) {
+          state.sessConfs = vals
+          syncAllFilterControls()
+          void loadSessions()
+        },
+      })
+
+      const orchConfSelect = createMultiSelect($('ms-orch-conf-mount'), {
+        placeholder: '全部关联度',
+        shortTitle: '关联',
+        title: '过滤编排关联度（多选）',
+        onChange(vals) {
+          state.orchConfs = vals
+          updateClearFiltersBtn()
+          void loadRunGraph(false)
+        },
+      })
+
       const modelSelect = createSearchableSelect($('sel-model-mount'), {
         placeholder: '全部模型',
         searchPlaceholder: '搜索模型…',
         clearable: true,
         onChange(val) {
           state.model = val
+          syncAllFilterControls()
           if (state.tab === 'requests') void loadRequests(false)
-          else if (state.tab === 'sessions') void loadSessions()
           else void loadOverview(false)
         },
       })
@@ -1826,11 +2699,111 @@
         alignRight: true,
         onChange(val) {
           state.worktree = val
+          syncAllFilterControls()
           if (state.tab === 'requests') void loadRequests(false)
-          else if (state.tab === 'sessions') void loadSessions()
           else void loadOverview(false)
         },
       })
+
+      const sessModelSelect = createSearchableSelect($('sel-sess-model-mount'), {
+        placeholder: '全部模型',
+        searchPlaceholder: '搜索模型…',
+        clearable: true,
+        onChange(val) {
+          state.model = val
+          syncAllFilterControls()
+          void loadSessions()
+        },
+      })
+
+      const sessWorktreeSelect = createSearchableSelect($('sel-sess-worktree-mount'), {
+        placeholder: '无子工作区',
+        searchPlaceholder: '搜索子工作区…',
+        clearable: true,
+        alignRight: true,
+        onChange(val) {
+          state.worktree = val
+          syncAllFilterControls()
+          void loadSessions()
+        },
+      })
+
+      function updateClearFiltersBtn() {
+        let active = false
+        if (state.tab === 'sessions') {
+          active =
+            state.agents.length > 0 ||
+            Boolean(state.model) ||
+            Boolean(state.worktree) ||
+            state.sessStatuses.length > 0 ||
+            state.sessConfs.length > 0 ||
+            Boolean(state.sessQuery.trim())
+        } else if (state.tab === 'requests') {
+          active =
+            state.agents.length > 0 ||
+            Boolean(state.model) ||
+            Boolean(state.worktree) ||
+            Boolean(state.sessionId) ||
+            state.reqSessionIds.length > 0
+        } else if (state.tab === 'tree' || state.tab === 'timeline') {
+          active = state.orchConfs.length > 0
+        } else {
+          active = state.agents.length > 0 || Boolean(state.model) || Boolean(state.worktree) || Boolean(state.sessionId)
+        }
+        $('btn-clear-filters').classList.toggle('hidden', !active)
+      }
+
+      function syncAllFilterControls() {
+        const aItems = agentMultiItems()
+        agentSelect.setState({ items: aItems, values: state.agents })
+        sessAgentSelect.setState({ items: aItems, values: state.agents })
+        const sc = state.sessStatusCounts || { active: 0, waiting: 0, completed: 0, error: 0 }
+        sessStatusSelect.setState({
+          items: [
+            { value: 'active', label: '进行中', shortLabel: '进行中', dotClass: 'status-dot active', count: sc.active },
+            { value: 'waiting', label: '等待中', shortLabel: '等待', dotClass: 'status-dot waiting', count: sc.waiting },
+            { value: 'completed', label: '已结束', shortLabel: '已结束', dotClass: 'status-dot completed', count: sc.completed },
+            { value: 'error', label: '异常', shortLabel: '异常', dotClass: 'status-dot error', count: sc.error },
+          ],
+          values: state.sessStatuses,
+        })
+        sessConfSelect.setState({ items: confMultiItems(state.sessConfCounts), values: state.sessConfs })
+        orchConfSelect.setState({ items: confMultiItems(null), values: state.orchConfs })
+
+        const mItems = (state.modelOptions || []).map((m) => ({ value: m, label: m }))
+        const mState = { items: mItems, value: state.model, placeholder: '全部模型', disabled: mItems.length === 0 }
+        modelSelect.setState(mState)
+        sessModelSelect.setState(mState)
+
+        const wtOpts = state.worktreeOptions || []
+        let wtState
+        if (state.worktreeMode === 'children') {
+          const childCount = wtOpts.filter((o) => o.kind !== 'self').length
+          wtState = {
+            items: wtOpts.map((o) => ({
+              value: o.path,
+              label: o.label,
+              sublabel: o.kind === 'self' ? '不包含子工作区' : shortPath(o.path),
+              badge: o.kind === 'child_worktree' ? '子 Worktree' : o.kind === 'subdir' ? '子目录' : '',
+            })),
+            value: state.worktree,
+            placeholder: childCount > 0 ? `当前及子区 (${childCount})` : '无子工作区',
+            disabled: childCount === 0,
+            disabledTitle: '当前工作区没有子工作区',
+          }
+        } else {
+          wtState = {
+            items: wtOpts.map((o) => ({ value: o.path, label: o.label, sublabel: shortPath(o.path) })),
+            value: state.worktree,
+            placeholder: '全部工作区',
+            disabled: wtOpts.length === 0,
+            disabledTitle: '暂无可选工作区',
+          }
+        }
+        worktreeSelect.setState(wtState)
+        sessWorktreeSelect.setState(wtState)
+        updateClearFiltersBtn()
+      }
 
       const runSelect = createSearchableSelect($('run-select-mount'), {
         placeholder: '加载编排记录…',
@@ -1934,11 +2907,17 @@
         state.displayParentById.clear()
         state.dirExpanded.clear()
         state.branchCollapsed.clear()
+        state.branchTx = 0
+        state.branchTy = 0
         state.branchAutoFit = true
         state.sessItems = []
         state.sessTotal = 0
+        state.sessStatusCounts = { active: 0, waiting: 0, completed: 0, error: 0 }
+        state.sessConfCounts = { exact: 0, inferred: 0, unlinked: 0 }
         state.sessExpandedId = null
         state.sessLoaded = false
+        state.sessContextCache.clear()
+        state.sessContextLoading.clear()
         state.reqItems = []
         state.reqTotal = 0
         state.reqCursor = null
@@ -1953,9 +2932,10 @@
           renderSessionsSkeleton()
         } else if (state.tab === 'tree') {
           renderTreeSkeleton()
-          $('run-summary-strip-tree').textContent = '正在切换工作区的编排记录…'
+          $('orch-run-strip').textContent = '正在切换工作区的编排记录…'
         } else if (state.tab === 'timeline') {
           $('tl-overview').classList.add('hidden')
+          $('orch-run-strip').textContent = '正在切换工作区的编排记录…'
           renderTimelineSkeleton()
         } else if (state.tab === 'requests') {
           renderRequestsSkeleton()
@@ -2008,7 +2988,7 @@
           const rowSessionId = state.dim === 'session' ? row.key.slice(row.key.indexOf(':') + 1) : ''
           const isClickable = true
           const isSelected =
-            (state.dim === 'agent' && state.agent === row.key) ||
+            (state.dim === 'agent' && state.agents.includes(row.key)) ||
             (state.dim === 'model' && state.model === row.key && row.key !== '(unknown)') ||
             (state.dim === 'worktree' && state.worktree === row.key && row.key !== '(unknown)') ||
             (state.dim === 'session' && state.sessionId === rowSessionId)
@@ -2043,8 +3023,10 @@
           el.append(top, barBg, sub)
 
           el.addEventListener('click', () => {
-            if (state.dim === 'agent') state.agent = state.agent === row.key ? 'all' : row.key
-            else if (state.dim === 'model' && row.key !== '(unknown)') state.model = state.model === row.key ? '' : row.key
+            if (state.dim === 'agent') {
+              if (state.agents.includes(row.key)) state.agents = state.agents.filter((a) => a !== row.key)
+              else state.agents = state.agents.concat(row.key)
+            } else if (state.dim === 'model' && row.key !== '(unknown)') state.model = state.model === row.key ? '' : row.key
             else if (state.dim === 'worktree' && row.key !== '(unknown)') state.worktree = state.worktree === row.key ? '' : row.key
             else if (state.dim === 'session' && rowSessionId) {
               if (state.sessionId === rowSessionId) {
@@ -2107,6 +3089,45 @@
           : '非 Git'
 
         const hist = Array.isArray(ws.history) ? ws.history : []
+        const tmWrap = $('disk-treemap-wrap')
+        const tmMount = $('disk-treemap-mount')
+        const breakdown = Array.isArray(ws.diskBreakdown) ? ws.diskBreakdown : []
+        if (breakdown.length > 0 && ws.diskBytes !== null && ws.diskBytes > 0) {
+          tmWrap.classList.remove('hidden')
+          renderSpaceSnifferTreemap(tmMount, {
+            height: 156,
+            totalValue: ws.diskBytes,
+            formatValue: fmtBytes,
+            legendLimit: 6,
+            groups: breakdown.map((n, idx) => ({
+              key: n.relPath,
+              label: n.name,
+              value: n.bytes,
+              sharePct: n.sharePct,
+              color: diskNodeColor(n.name, n.kind, idx),
+              badge: n.kind === 'dir' ? '目录' : n.kind === 'file' ? '文件' : '合并',
+              detail: n.relPath === '(other)' ? '其余较小目录与文件合并' : `相对路径: ${n.relPath}`,
+              children: Array.isArray(n.children)
+                ? n.children.map((ch) => ({
+                    key: ch.relPath,
+                    label: ch.name,
+                    value: ch.bytes,
+                    sharePct: ch.sharePct,
+                    badge: ch.kind === 'dir' ? '目录' : ch.kind === 'file' ? '文件' : '',
+                    detail: ch.relPath.endsWith('/(files)')
+                      ? '该目录下直接存放的文件'
+                      : ch.relPath.endsWith('/(other)')
+                        ? '其余子目录合并'
+                        : `相对路径: ${ch.relPath}`,
+                  }))
+                : [],
+            })),
+          })
+        } else {
+          tmWrap.classList.add('hidden')
+          tmMount.innerHTML = ''
+        }
+
         if (hist.length >= 1) {
           diskCurveWrap.classList.remove('hidden')
           renderSparkline(diskCurveSvg, hist.map((p) => p.diskBytes), 'var(--c-disk)')
@@ -2122,6 +3143,9 @@
         }
 
         const noteParts = []
+        if (ws.diskBytes === null) {
+          noteParts.push('点击「立即采样」查看目录空间分布与变化趋势')
+        }
         if (ws.isGitRepo) {
           noteParts.push(`已改 ${ws.filesChanged} 文件` + (ws.untrackedFiles ? ` · ${ws.untrackedFiles} 未跟踪` : ''))
           if (ws.branch) noteParts.push(`分支 ${ws.branch}`)
@@ -2175,41 +3199,12 @@
       }
 
       function syncFilterSelects(data) {
-        modelSelect.setState({
-          items: (data.filterOptions.models || []).map((m) => ({ value: m, label: m })),
-          value: state.model,
-          placeholder: '全部模型',
-          disabled: (data.filterOptions.models || []).length === 0,
-        })
-
-        const mode = data.filterOptions.worktreeMode || 'children'
-        const wtOpts = data.filterOptions.worktreeOptions || []
-        const validValues = new Set(wtOpts.map((o) => o.path))
+        state.modelOptions = data.filterOptions.models || []
+        state.worktreeMode = data.filterOptions.worktreeMode || 'children'
+        state.worktreeOptions = data.filterOptions.worktreeOptions || []
+        const validValues = new Set(state.worktreeOptions.map((o) => o.path))
         if (state.worktree && !validValues.has(state.worktree)) state.worktree = ''
-
-        if (mode === 'children') {
-          const childCount = wtOpts.filter((o) => o.kind !== 'self').length
-          worktreeSelect.setState({
-            items: wtOpts.map((o) => ({
-              value: o.path,
-              label: o.label,
-              sublabel: o.kind === 'self' ? '不包含子工作区' : shortPath(o.path),
-              badge: o.kind === 'child_worktree' ? '子 Worktree' : o.kind === 'subdir' ? '子目录' : '',
-            })),
-            value: state.worktree,
-            placeholder: childCount > 0 ? `当前及子工作区 (${childCount})` : '无子工作区',
-            disabled: childCount === 0,
-            disabledTitle: '当前工作区没有子工作区',
-          })
-        } else {
-          worktreeSelect.setState({
-            items: wtOpts.map((o) => ({ value: o.path, label: o.label, sublabel: shortPath(o.path) })),
-            value: state.worktree,
-            placeholder: '全部工作区',
-            disabled: wtOpts.length === 0,
-            disabledTitle: '暂无可选工作区',
-          })
-        }
+        syncAllFilterControls()
       }
 
       function renderOverview(data) {
@@ -2220,9 +3215,6 @@
         $('overview-body').classList.remove('hidden')
 
         const { kpis } = data
-        document.querySelectorAll('.chip[data-agent]').forEach((btn) => {
-          btn.classList.toggle('active', btn.dataset.agent === state.agent)
-        })
         syncFilterSelects(data)
         const showSessPill = Boolean(state.sessionId)
         $('session-pill-wrap').classList.toggle('hidden', !showSessPill)
@@ -2231,7 +3223,7 @@
           const lbl = state.sessionLabel || (foundOpt ? foundOpt.label : state.sessionId.slice(0, 8))
           $('session-filter-pill').textContent = `会话：${lbl} ×`
         }
-        $('btn-clear-filters').classList.toggle('hidden', state.agent === 'all' && !state.model && !state.worktree && !state.sessionId)
+        updateClearFiltersBtn()
 
         $('kpi-total-tokens').textContent = fmtTokens(kpis.totalTokens)
         $('kpi-tok-summary').textContent = `${kpis.sessionCount.toLocaleString('en-US')} 会话 · ${kpis.requestCount.toLocaleString('en-US')} 请求`
@@ -2276,7 +3268,8 @@
         if (showSkeleton || !state.lastOverview) renderOverviewSkeleton()
         beginLoad()
         try {
-          const query = { scope: 'workspace', agent: state.agent }
+          const query = { scope: 'workspace' }
+          if (state.agents.length > 0) query.agents = state.agents
           if (state.model) query.model = state.model
           if (state.worktree) query.worktree = state.worktree
           if (state.sessionId) query.sessionId = state.sessionId
@@ -2458,15 +3451,29 @@
         const line1 =
           `共 ${s.taskCount} 个任务 · ${fmtTokens(s.tokens)} · 总耗时 ${fmtDuration(s.wallMs)}` +
           (reworkTotal > 0 ? ` · 返修/重试 ${reworkTotal} 次` : '')
+        const showInlineRetro = state.presetMode === 'auto' && !graph.retrospective
         const line2 =
           `<span style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">` +
           `<span>日志关联：</span>` +
           `<span style="display:inline-flex;align-items:center;gap:3px;"><span class="conf-dot exact"></span>精确 ${s.exactCount}</span>` +
           `<span style="display:inline-flex;align-items:center;gap:3px;"><span class="conf-dot inferred"></span>推测 ${s.inferredCount}</span>` +
           `<span style="display:inline-flex;align-items:center;gap:3px;"><span class="conf-dot unlinked"></span>未关联 ${s.unlinkedCount}</span>` +
-          `</span>`
-        $('run-summary-strip-tree').innerHTML =
+          `</span>` +
+          (showInlineRetro ? `<button id="btn-enable-retro-inline" class="btn-xs" type="button">开启通用复盘</button>` : '')
+        $('orch-run-strip').innerHTML =
           `<div class="run-strip-line"><span>${escHtml(line1)}</span></div><div class="run-strip-line">${line2}</div>`
+        const inlineBtn = $('btn-enable-retro-inline')
+        if (inlineBtn) {
+          inlineBtn.addEventListener('click', () => {
+            state.presetMode = 'bodapi'
+            state.retroCollapsed = false
+            state.retroTab = 'bottleneck'
+            $('btn-preset-mode').textContent = presetModeLabel('bodapi')
+            document.querySelectorAll('.dim-btn[data-retrotab]').forEach((b) => b.classList.toggle('active', b.dataset.retrotab === 'bottleneck'))
+            if (window.orca && orca.storage) void orca.storage.set('ui:presetMode', 'bodapi').catch(() => {})
+            void loadRunGraph(false, '已开启复盘视图')
+          })
+        }
       }
 
       // ---------- Tree View 1: IDE Directory Tree ----------
@@ -2481,6 +3488,8 @@
 
         const row = document.createElement('div')
         row.className = `dir-row kind-${node.kind}` + (isSelected ? ' selected' : '')
+        row.dataset.nodeId = node.id
+        if (node._mergedDispatchId) row.dataset.mergedId = node._mergedDispatchId
         row.title = node.title
 
         const l1 = document.createElement('div')
@@ -2567,8 +3576,12 @@
         row.append(l1, l2)
         row.addEventListener('click', () => {
           state.selectedNodeId = node.id
-          if (hasChildren && !isExpanded && node.kind !== 'run') state.dirExpanded.add(node.id)
-          renderTreeView()
+          if (hasChildren && !isExpanded && node.kind !== 'run') {
+            state.dirExpanded.add(node.id)
+            renderTreeView()
+          } else {
+            updateTreeSelectionInPlace()
+          }
           openDrawer(node)
         })
         item.appendChild(row)
@@ -2582,38 +3595,85 @@
         container.appendChild(item)
       }
 
-      // ---------- Tree View 2: Left-to-Right Branching Graph with Linear Fold & Pinch-to-Zoom ----------
-      let branchPanBound = false
+      // ---------- Tree View 2: Left-to-Right Branching Graph with Free 4-Way Pan & Pinch-to-Zoom ----------
       let branchDrag = null
       let branchViewCtx = null
       let branchGestureBaseZoom = 1
+      let branchSuppressClickUntil = 0
 
-      function applyBranchZoom(nextZoom, anchorClientX, anchorClientY) {
-        const z = Math.max(0.35, Math.min(2.0, nextZoom))
-        const prevZ = state.branchZoom || 1
+      function clampBranchPan(tx, ty, z) {
+        if (!branchViewCtx) return { tx, ty }
+        const { vp, totalW, totalH } = branchViewCtx
+        const vw = vp.clientWidth || 300
+        const vh = vp.clientHeight || 360
+        const minTx = vw * 0.15 - totalW * z
+        const maxTx = vw * 0.85
+        const minTy = vh * 0.15 - totalH * z
+        const maxTy = vh * 0.85
+        return {
+          tx: Math.max(minTx, Math.min(maxTx, tx)),
+          ty: Math.max(minTy, Math.min(maxTy, ty)),
+        }
+      }
+
+      function applyBranchTransform() {
+        const z = Math.max(0.35, Math.min(2.0, state.branchZoom || 1))
         state.branchZoom = z
         const pctEl = $('branch-zoom-pct')
         if (pctEl) pctEl.textContent = Math.round(z * 100) + '%'
         if (!branchViewCtx) return
-        const { vp, sizer, stage, totalW, totalH } = branchViewCtx
-        let anchorStageX = null
-        let anchorStageY = null
-        let relX = 0
-        let relY = 0
-        if (typeof anchorClientX === 'number' && typeof anchorClientY === 'number') {
-          const rect = vp.getBoundingClientRect()
-          relX = anchorClientX - rect.left
-          relY = anchorClientY - rect.top
-          anchorStageX = (vp.scrollLeft + relX) / prevZ
-          anchorStageY = (vp.scrollTop + relY) / prevZ
+        const { vp, stage } = branchViewCtx
+        const clamped = clampBranchPan(state.branchTx, state.branchTy, z)
+        state.branchTx = clamped.tx
+        state.branchTy = clamped.ty
+        stage.style.transform = `translate3d(${clamped.tx.toFixed(1)}px, ${clamped.ty.toFixed(1)}px, 0) scale(${z.toFixed(3)})`
+        const gs = Math.max(8, 16 * z)
+        vp.style.backgroundSize = `${gs.toFixed(1)}px ${gs.toFixed(1)}px`
+        vp.style.backgroundPosition = `${clamped.tx.toFixed(1)}px ${clamped.ty.toFixed(1)}px`
+      }
+
+      function applyBranchZoom(nextZoom, anchorClientX, anchorClientY) {
+        const prevZ = state.branchZoom || 1
+        const z = Math.max(0.35, Math.min(2.0, nextZoom))
+        if (branchViewCtx) {
+          const rect = branchViewCtx.vp.getBoundingClientRect()
+          const relX = typeof anchorClientX === 'number' ? anchorClientX - rect.left : rect.width / 2
+          const relY = typeof anchorClientY === 'number' ? anchorClientY - rect.top : rect.height / 2
+          const worldX = (relX - state.branchTx) / prevZ
+          const worldY = (relY - state.branchTy) / prevZ
+          state.branchTx = relX - worldX * z
+          state.branchTy = relY - worldY * z
         }
-        stage.style.transform = `scale(${z.toFixed(3)})`
-        sizer.style.width = Math.ceil(totalW * z) + 'px'
-        sizer.style.height = Math.ceil(totalH * z) + 'px'
-        if (anchorStageX !== null && anchorStageY !== null) {
-          vp.scrollLeft = Math.max(0, anchorStageX * z - relX)
-          vp.scrollTop = Math.max(0, anchorStageY * z - relY)
-        }
+        state.branchZoom = z
+        applyBranchTransform()
+      }
+
+      function fitAndCenterBranch() {
+        if (!branchViewCtx) return
+        const { vp, totalW, totalH } = branchViewCtx
+        const vw = vp.clientWidth || 300
+        const vh = vp.clientHeight || 360
+        const fitW = (vw - 16) / Math.max(1, totalW)
+        const fitH = (vh - 16) / Math.max(1, totalH)
+        const fit = Math.max(0.45, Math.min(1, Math.min(fitW, fitH)))
+        state.branchZoom = fit
+        state.branchTx = (vw - totalW * fit) / 2
+        state.branchTy = Math.max(12, (vh - totalH * fit) / 2)
+        applyBranchTransform()
+      }
+
+      function updateTreeSelectionInPlace() {
+        const selId = state.selectedNodeId
+        document.querySelectorAll('#tree-root .dir-row, #tree-root .branch-node').forEach((el) => {
+          const hit = selId && (el.dataset.nodeId === selId || (el.dataset.mergedId && el.dataset.mergedId === selId))
+          el.classList.toggle('selected', Boolean(hit))
+        })
+        document.querySelectorAll('#tree-root .branch-svg path').forEach((p) => {
+          const isHot = selId && (p.dataset.from === selId || p.dataset.to === selId)
+          p.setAttribute('stroke', isHot ? 'var(--accent)' : (p.dataset.baseStroke || 'var(--border-strong)'))
+          p.setAttribute('stroke-width', isHot ? '2' : '1.4')
+          p.setAttribute('opacity', isHot ? '0.95' : '0.82')
+        })
       }
 
       function renderTreeBranch(topoRoot) {
@@ -2728,8 +3788,7 @@
         root.innerHTML = ''
         const vp = document.createElement('div')
         vp.className = 'branch-viewport'
-        const sizer = document.createElement('div')
-        sizer.className = 'branch-sizer'
+        vp.tabIndex = 0
         const stage = document.createElement('div')
         stage.className = 'branch-stage'
         stage.style.width = totalW + 'px'
@@ -2755,9 +3814,13 @@
             stroke = 'var(--c-wait)'
             dash = '2 2'
           }
+          const baseStroke = stroke
           if (isHot) stroke = 'var(--accent)'
 
           const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+          path.dataset.from = e.from.id
+          path.dataset.to = e.to.id
+          path.dataset.baseStroke = baseStroke
           if (e.type === 'lr') {
             const midX = (e.x1 + e.x2) / 2
             path.setAttribute('d', `M ${e.x1} ${e.y1} C ${midX} ${e.y1}, ${midX} ${e.y2}, ${e.x2} ${e.y2}`)
@@ -2793,6 +3856,8 @@
             (isSelected ? ' selected' : '')
           el.style.left = ln.x + 'px'
           el.style.top = ln.y + 'px'
+          el.dataset.nodeId = n.id
+          if (n._mergedDispatchId) el.dataset.mergedId = n._mergedDispatchId
           el.title = n.title
 
           const top = document.createElement('div')
@@ -2821,8 +3886,9 @@
           el.append(top, bot)
           el.addEventListener('click', (e) => {
             e.stopPropagation()
+            if (Date.now() < branchSuppressClickUntil) return
             state.selectedNodeId = n.id
-            renderTreeView()
+            updateTreeSelectionInPlace()
             openDrawer(n)
           })
 
@@ -2846,32 +3912,35 @@
           stage.appendChild(el)
         }
 
-        sizer.appendChild(stage)
-        vp.appendChild(sizer)
+        vp.appendChild(stage)
         root.appendChild(vp)
-        branchViewCtx = { vp, sizer, stage, totalW, totalH }
+        branchViewCtx = { vp, stage, totalW, totalH }
 
         if (state.branchAutoFit) {
           requestAnimationFrame(() => {
-            const vw = vp.clientWidth || 300
-            const fit = Math.max(0.55, Math.min(1, (vw - 8) / totalW))
-            applyBranchZoom(fit)
+            fitAndCenterBranch()
             state.branchAutoFit = false
           })
         } else {
-          applyBranchZoom(state.branchZoom)
+          applyBranchTransform()
         }
 
-        // Smooth 60fps trackpad pinch-to-zoom (ctrlKey/metaKey wheel)
+        // Unified wheel: Ctrl/Meta = cursor-anchored pinch zoom; plain wheel/2-finger = free 2D pan
         vp.addEventListener(
           'wheel',
           (e) => {
-            if (!e.ctrlKey && !e.metaKey) return
             e.preventDefault()
-            const clamped = Math.max(-80, Math.min(80, e.deltaY))
-            const factor = Math.exp(-clamped * 0.008)
-            state.branchAutoFit = false
-            applyBranchZoom(state.branchZoom * factor, e.clientX, e.clientY)
+            if (e.ctrlKey || e.metaKey) {
+              const clamped = Math.max(-80, Math.min(80, e.deltaY))
+              const factor = Math.exp(-clamped * 0.008)
+              state.branchAutoFit = false
+              applyBranchZoom(state.branchZoom * factor, e.clientX, e.clientY)
+            } else {
+              state.branchAutoFit = false
+              state.branchTx -= e.deltaX
+              state.branchTy -= e.deltaY
+              applyBranchTransform()
+            }
           },
           { passive: false }
         )
@@ -2889,27 +3958,68 @@
           }
         })
 
-        // Drag-to-pan
-        vp.addEventListener('mousedown', (e) => {
-          if (e.target.closest('.branch-node')) return
-          branchDrag = { x: e.clientX, y: e.clientY, sl: vp.scrollLeft, st: vp.scrollTop }
-          vp.classList.add('panning')
+        // Keyboard arrow panning when viewport is focused
+        vp.addEventListener('keydown', (e) => {
+          const step = e.shiftKey ? 90 : 36
+          if (e.key === 'ArrowLeft') state.branchTx += step
+          else if (e.key === 'ArrowRight') state.branchTx -= step
+          else if (e.key === 'ArrowUp') state.branchTy += step
+          else if (e.key === 'ArrowDown') state.branchTy -= step
+          else return
+          e.preventDefault()
+          state.branchAutoFit = false
+          applyBranchTransform()
         })
-        if (!branchPanBound) {
-          branchPanBound = true
-          window.addEventListener('mousemove', (e) => {
-            if (!branchDrag) return
-            const curVp = document.querySelector('.branch-viewport')
-            if (!curVp) return
-            curVp.scrollLeft = branchDrag.sl - (e.clientX - branchDrag.x)
-            curVp.scrollTop = branchDrag.st - (e.clientY - branchDrag.y)
-          })
-          window.addEventListener('mouseup', () => {
-            branchDrag = null
-            const curVp = document.querySelector('.branch-viewport')
-            if (curVp) curVp.classList.remove('panning')
-          })
+
+        // Free 4-way Pointer drag anywhere (4px threshold preserves node click)
+        vp.addEventListener('pointerdown', (e) => {
+          if (e.pointerType === 'mouse' && e.button !== 0) return
+          if (e.target.closest('.branch-toggle')) return
+          branchDrag = {
+            id: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            startTx: state.branchTx,
+            startTy: state.branchTy,
+            moved: false,
+            captured: false,
+          }
+        })
+        vp.addEventListener('pointermove', (e) => {
+          if (!branchDrag || e.pointerId !== branchDrag.id) return
+          const dx = e.clientX - branchDrag.startX
+          const dy = e.clientY - branchDrag.startY
+          if (!branchDrag.moved) {
+            if (Math.hypot(dx, dy) < 4) return
+            branchDrag.moved = true
+            state.branchAutoFit = false
+            try {
+              vp.setPointerCapture(branchDrag.id)
+              branchDrag.captured = true
+            } catch {
+              // ignore
+            }
+            vp.classList.add('panning')
+          }
+          state.branchTx = branchDrag.startTx + dx
+          state.branchTy = branchDrag.startTy + dy
+          applyBranchTransform()
+        })
+        const finishDrag = (e) => {
+          if (!branchDrag || (e && e.pointerId !== branchDrag.id)) return
+          if (branchDrag.moved) branchSuppressClickUntil = Date.now() + 80
+          if (branchDrag.captured) {
+            try {
+              vp.releasePointerCapture(branchDrag.id)
+            } catch {
+              // ignore
+            }
+          }
+          branchDrag = null
+          vp.classList.remove('panning')
         }
+        vp.addEventListener('pointerup', finishDrag)
+        vp.addEventListener('pointercancel', finishDrag)
       }
 
       function renderTreeView() {
@@ -2923,7 +4033,7 @@
 
         const root = $('tree-root')
         if (!state.topoRoot || !state.topoRoot.children || state.topoRoot.children.length === 0) {
-          root.innerHTML = `<div class="empty-state">${state.selectedRunId ? (state.confFilter === 'all' ? '该编排记录暂无任务。' : '当前关联筛选下无匹配任务。') : '当前工作区暂无编排记录。'}</div>`
+          root.innerHTML = `<div class="empty-state">${state.selectedRunId ? (state.orchConfs.length === 0 ? '该编排记录暂无任务。' : '当前关联筛选下无匹配任务。') : '当前工作区暂无编排记录。'}</div>`
           return
         }
 
@@ -3017,6 +4127,26 @@
         return { upstream, downstream }
       }
 
+      function updateTimelineSelectionInPlace() {
+        const selId = state.selectedNodeId
+        const selNode = selId ? state.nodeById.get(selId) : null
+        const selLaneId = selNode ? selNode._mergedDispatchId || selNode.id : selId
+        const lanes = state.lastGraph && state.lastGraph.timeline ? state.lastGraph.timeline.lanes || [] : []
+        const selectedLane = selLaneId ? lanes.find((l) => l.nodeId === selLaneId || l.parentId === selLaneId) : null
+        const rel = computeLaneRelations(selectedLane, lanes)
+        document.querySelectorAll('#tl-container .feed-item').forEach((el) => {
+          const hit = selId && (el.dataset.rawId === selId || el.dataset.nodeId === selId)
+          el.classList.toggle('selected', Boolean(hit))
+        })
+        document.querySelectorAll('#tl-container .tl-lane').forEach((el) => {
+          const lid = el.dataset.nodeId
+          const isSel = Boolean(selectedLane && selectedLane.nodeId === lid)
+          const isRel = !isSel && (rel.upstream.has(lid) || rel.downstream.has(lid))
+          el.classList.toggle('selected', isSel)
+          el.classList.toggle('related', isRel)
+        })
+      }
+
       function renderTimelineFeed(lanes, container, groups) {
         const maxWall = Math.max(1, ...lanes.map((l) => l.wallMs || 0))
         const feed = document.createElement('div')
@@ -3056,6 +4186,8 @@
             )
             const el = document.createElement('div')
             el.className = 'feed-item' + (isSel ? ' selected' : '')
+            el.dataset.nodeId = lane.nodeId
+            el.dataset.rawId = node ? node.id : lane.nodeId
 
             const rail = document.createElement('div')
             rail.className = 'feed-rail num'
@@ -3068,10 +4200,29 @@
 
             const top = document.createElement('div')
             top.className = 'feed-top'
+            const pmRole = lane.presetMeta && lane.presetMeta.role ? roleLabel(lane.presetMeta.role) : ''
+            if (pmRole) {
+              const rp = document.createElement('span')
+              rp.className = 'role-tag'
+              rp.textContent = pmRole
+              top.appendChild(rp)
+            }
             const title = document.createElement('span')
             title.className = 'feed-title'
             title.textContent = `${lane._seq} ${lane.title}`
             top.appendChild(title)
+            if (lane.presetMeta && lane.presetMeta.wave !== undefined) {
+              const wTag = document.createElement('span')
+              wTag.className = 'seq-tag num'
+              wTag.textContent = `W${lane.presetMeta.wave}`
+              top.appendChild(wTag)
+            }
+            if (lane.presetMeta && lane.presetMeta.round !== undefined) {
+              const rdTag = document.createElement('span')
+              rdTag.className = 'seq-tag num'
+              rdTag.textContent = `R${lane.presetMeta.round}`
+              top.appendChild(rdTag)
+            }
             if (isParallel) {
               const pTag = document.createElement('span')
               pTag.className = 'rel-pill'
@@ -3111,7 +4262,7 @@
             el.append(rail, body)
             el.addEventListener('click', () => {
               state.selectedNodeId = node ? node.id : lane.nodeId
-              renderTimeline(state.lastGraph)
+              updateTimelineSelectionInPlace()
               if (node) openDrawer(node)
             })
             feed.appendChild(el)
@@ -3190,14 +4341,18 @@
             const isDown = rel.downstream.has(lane.nodeId)
             const el = document.createElement('div')
             el.className = 'tl-lane' + (isSel ? ' selected' : isUp || isDown ? ' related' : '')
+            el.dataset.nodeId = lane.nodeId
 
             const top = document.createElement('div')
             top.className = 'tl-lane-top'
             const title = document.createElement('div')
             title.className = 'tl-lane-title'
+            const gRole = lane.presetMeta && lane.presetMeta.role ? roleLabel(lane.presetMeta.role) : ''
+            const gRoleHtml = gRole ? `<span class="role-tag">${escHtml(gRole)}</span>` : ''
             title.innerHTML =
               `<span class="seq-tag num">${escHtml(lane._seq)}</span>` +
               `<span class="conf-dot ${lane.confidence}"></span>` +
+              gRoleHtml +
               agentTagHtml(lane.provider, '', false) +
               `<span style="overflow:hidden;text-overflow:ellipsis">${escHtml(lane.title)}</span>`
             const rightParts = []
@@ -3239,7 +4394,8 @@
             el.addEventListener('click', () => {
               const node = state.nodeById.get(lane.nodeId)
               state.selectedNodeId = node ? node.id : lane.nodeId
-              renderTimeline(state.lastGraph)
+              if (state.tlZoom === 'node') renderTimeline(state.lastGraph)
+              else updateTimelineSelectionInPlace()
               if (node) openDrawer(node)
             })
             box.appendChild(el)
@@ -3324,9 +4480,10 @@
               placeholder: state.activeWorkspacePath ? '当前工作区暂无编排记录' : '暂无编排记录',
               disabled: true,
             })
-            $('run-summary-strip-tree').textContent = state.activeWorkspacePath
+            $('orch-run-strip').textContent = state.activeWorkspacePath
               ? `当前工作区暂无编排记录（全局共 ${state.totalRunsCount} 条）`
               : '暂无编排记录'
+            $('retro-card').classList.add('hidden')
             renderTreeView()
             renderTimeline(null)
             return
@@ -3381,8 +4538,8 @@
         if (r.waves.length) scopeParts.push(`W${r.waves.slice(0, 2).join(',')}`)
         if (r.issues.length) scopeParts.push(`#${r.issues[0]}` + (r.issues.length > 1 ? `+${r.issues.length - 1}` : ''))
         if (r.prs.length) scopeParts.push(`PR#${r.prs[0]}`)
-        $('retro-scope-badge').textContent = scopeParts.join(' · ') || '工作流'
-        $('retro-match-badge').textContent = `${r.matchedTasks}/${r.totalTasks}`
+        $('retro-scope-badge').textContent = scopeParts.join(' · ') || '通用复盘'
+        $('retro-match-badge').textContent = r.matchedTasks > 0 ? `${r.matchedTasks}/${r.totalTasks}` : '通用指标'
 
         const waitText = r.waitRatioPct === null ? '—' : `${r.waitRatioPct.toFixed(1)}%`
         $('retro-grid').innerHTML =
@@ -3390,6 +4547,10 @@
           `<div class="retro-kpi"><span class="retro-kpi-k">审查统计</span><span class="retro-kpi-v">全量 ${r.fullReviewCount} · 复审 ${r.incrementalReviewCount}</span><span class="retro-kpi-s">共 ${r.fullReviewCount + r.incrementalReviewCount} 轮审查任务</span></div>` +
           `<div class="retro-kpi"><span class="retro-kpi-k">等待占比</span><span class="retro-kpi-v">${waitText}</span><span class="retro-kpi-s">工作 ${fmtDuration(graph.summary.activeMs)} / 总 ${fmtDuration(graph.summary.wallMs)}</span></div>` +
           `<div class="retro-kpi"><span class="retro-kpi-k">涉及单号</span><span class="retro-kpi-v">${r.tickets.length} 单 · ${r.bodapiMarkerCount} 标记</span><span class="retro-kpi-s">${r.prs.length ? `PR ${r.prs.length} 个` : '无显式 PR 号'}</span></div>`
+
+        document.querySelectorAll('.dim-btn[data-retrotab]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.retrotab === state.retroTab)
+        })
 
         const list = $('retro-list')
         list.innerHTML = ''
@@ -3399,6 +4560,8 @@
             label: roleLabel(x.role),
             provider: undefined,
             tokens: x.tokens,
+            barVal: x.tokens,
+            metaText: fmtTokens(x.tokens),
             sub: `${x.sharePct}% · ${x.tasks} 任务 · ${x.dispatches} 次执行 · ${fmtDuration(x.activeMs)}`,
           }))
         } else if (state.retroTab === 'ticket') {
@@ -3406,13 +4569,27 @@
             label: x.ticket + (x.wave ? ` (W${x.wave})` : ''),
             provider: undefined,
             tokens: x.tokens,
+            barVal: x.tokens,
+            metaText: fmtTokens(x.tokens),
             sub: `${x.tasks} 任务 · 返修 ${x.reworkCount} · 审查 ${x.reviewCount}`,
+          }))
+        } else if (state.retroTab === 'bottleneck') {
+          rows = (r.bottlenecks || []).map((x) => ({
+            label: `${x.role && x.role !== 'other' ? `[${roleLabel(x.role)}] ` : ''}${x.title}`,
+            provider: x.provider === 'codex' || x.provider === 'agy' || x.provider === 'pi' ? x.provider : undefined,
+            tokens: x.tokens,
+            barVal: Math.max(x.wallMs, x.activeMs, 1),
+            metaText: fmtDuration(x.wallMs),
+            nodeId: x.nodeId,
+            sub: `工作 ${fmtDuration(x.activeMs)} · 等待 ${fmtDuration(x.waitMs)}${x.tokens > 0 ? ' · ' + fmtTokens(x.tokens) : ''}`,
           }))
         } else {
           rows = r.roleAgentModelMatrix.map((x) => ({
             label: `${roleLabel(x.role)} · ${providerLabel(x.provider)} / ${x.model}`,
             provider: x.provider === 'codex' || x.provider === 'agy' || x.provider === 'pi' ? x.provider : undefined,
             tokens: x.tokens,
+            barVal: x.tokens,
+            metaText: fmtTokens(x.tokens),
             sub: `${x.sharePct}% · ${x.dispatches} 次执行 · ${fmtDuration(x.activeMs)}`,
           }))
         }
@@ -3420,27 +4597,45 @@
           list.innerHTML = `<div class="note">暂无可展示的复盘明细。</div>`
           return
         }
-        const maxTok = Math.max(1, ...rows.map((x) => x.tokens))
+        const maxVal = Math.max(1, ...rows.map((x) => x.barVal || 0))
         for (const row of rows.slice(0, 10)) {
           const el = document.createElement('div')
-          el.className = 'rank-row'
+          el.className = 'rank-row' + (row.nodeId ? ' retro-row-click' : '')
           el.innerHTML =
-            `<div class="rank-top"><span class="rank-name">${escHtml(row.label)}</span><span class="rank-meta num">${escHtml(fmtTokens(row.tokens))}</span></div>` +
-            `<div class="rank-bar-bg"><div class="rank-bar-fill" style="width:${Math.max(2, Math.round((row.tokens / maxTok) * 100))}%;background:${providerColor(row.provider)}"></div></div>` +
+            `<div class="rank-top"><span class="rank-name">${escHtml(row.label)}</span><span class="rank-meta num">${escHtml(row.metaText)}</span></div>` +
+            `<div class="rank-bar-bg"><div class="rank-bar-fill" style="width:${Math.max(2, Math.round(((row.barVal || 0) / maxVal) * 100))}%;background:${providerColor(row.provider)}"></div></div>` +
             `<div class="rank-sub num">${escHtml(row.sub)}</div>`
+          if (row.nodeId) {
+            el.addEventListener('click', () => {
+              const target = state.nodeById.get(row.nodeId)
+              state.selectedNodeId = target ? target.id : row.nodeId
+              if (state.tab === 'tree') {
+                let p = state.displayParentById.get(state.selectedNodeId)
+                while (p) {
+                  state.dirExpanded.add(p)
+                  state.branchCollapsed.delete(p)
+                  p = state.displayParentById.get(p)
+                }
+                renderTreeView()
+              } else if (state.tab === 'timeline') {
+                updateTimelineSelectionInPlace()
+              }
+              if (target) openDrawer(target)
+            })
+          }
           list.appendChild(el)
         }
       }
 
-      async function loadRunGraph(force = false) {
+      async function loadRunGraph(force = false, toastMsg = '') {
         if (!state.selectedRunId) return
         const seq = ++state.graphSeq
         beginLoad()
-        renderTreeSkeleton()
-        renderTimelineSkeleton()
+        if (state.tab === 'tree') renderTreeSkeleton()
+        else if (state.tab === 'timeline') renderTimelineSkeleton()
         try {
           const req = { runId: state.selectedRunId, presetMode: state.presetMode }
-          if (state.confFilter !== 'all') req.confidence = state.confFilter
+          if (state.orchConfs.length > 0) req.confidences = state.orchConfs
           if (force) req.force = true
           const graph = await orca.plugin.request('insight.runGraph', req)
           if (seq !== state.graphSeq) return
@@ -3450,6 +4645,8 @@
           if (isNewRun) {
             state.dirExpanded.clear()
             state.branchCollapsed.clear()
+            state.branchTx = 0
+            state.branchTy = 0
             state.branchAutoFit = true
             state.dirExpanded.add(state.topoRoot.id)
             const collapseDeep = (n, depth) => {
@@ -3465,11 +4662,19 @@
               }
             }
           }
+          if (state.presetMode === 'bodapi' && graph.retrospective && graph.retrospective.matchedTasks === 0 && state.retroTab === 'matrix') {
+            state.retroTab = 'bottleneck'
+          }
           renderRunStrip(graph)
           renderRetrospective(graph)
-          renderTreeView()
-          renderTimeline(graph)
+          if (state.tab === 'tree') renderTreeView()
+          else if (state.tab === 'timeline') renderTimeline(graph)
           renderWarnings()
+          if (toastMsg) {
+            showToast(toastMsg)
+          } else if (toastMsg === null) {
+            // noop
+          }
         } catch (err) {
           if (seq !== state.graphSeq) return
           const msg = '加载编排详情失败：' + (err && err.message ? err.message : String(err))
@@ -3598,8 +4803,168 @@
         openDrawer(target)
       }
 
-      // ---------- Sessions Tab (with per-session Context peak & trend) ----------
+      // ---------- Sessions Tab (Status Legend/Filters + Context Distribution) ----------
+      function sessionContextCacheKey(item) {
+        return `${item.provider}:${item.sessionId}:${item.endedAt || 0}`
+      }
+
+      async function ensureSessionContextLoaded(item) {
+        const key = sessionContextCacheKey(item)
+        if (state.sessContextCache.has(key) || state.sessContextLoading.has(key)) return
+        state.sessContextLoading.add(key)
+        try {
+          const data = await orca.plugin.request('insight.sessionContext', {
+            sessionId: item.sessionId,
+            provider: item.provider,
+          })
+          state.sessContextCache.set(key, data)
+          while (state.sessContextCache.size > 30) {
+            const oldest = state.sessContextCache.keys().next().value
+            if (oldest === undefined) break
+            state.sessContextCache.delete(oldest)
+          }
+        } catch (err) {
+          state.sessContextCache.set(key, {
+            _error: err && err.message ? err.message : '分析失败',
+          })
+        } finally {
+          state.sessContextLoading.delete(key)
+          if (state.tab === 'sessions' && state.sessExpandedId === item.sessionId) {
+            renderSessions()
+          }
+        }
+      }
+
+      function renderSessionContextBreakdown(item) {
+        const box = document.createElement('div')
+        box.className = 'sess-ctx-box'
+        const key = sessionContextCacheKey(item)
+        const cached = state.sessContextCache.get(key)
+
+        if (!cached) {
+          box.innerHTML =
+            `<div class="card-head"><span class="req-k">Context 组成与分布</span><span class="note">分析中…</span></div>` +
+            `<div class="skel" style="height:9px;width:100%"></div>` +
+            `<div class="skel" style="height:12px;width:72%"></div>` +
+            `<div class="skel" style="height:12px;width:54%"></div>`
+          void ensureSessionContextLoaded(item)
+          return box
+        }
+
+        if (cached._error) {
+          box.innerHTML =
+            `<div class="card-head"><span class="req-k">Context 组成与分布</span><span class="badge warn">未获取</span></div>` +
+            `<div class="note">${escHtml(cached._error)}</div>`
+          return box
+        }
+
+        const refTxt = cached.referenceContextUsed !== null ? fmtTokens(cached.referenceContextUsed) : fmtTokens(cached.totalEstimatedTokens)
+        const winTxt = cached.contextWindow ? ` / ${fmtTokens(cached.contextWindow)}` : ''
+        const pctTxt = cached.usedPct !== null ? ` (${cached.usedPct}%)` : ''
+        const head = document.createElement('div')
+        head.className = 'card-head'
+        head.innerHTML =
+          `<span class="req-k">Context 组成与分布 (SpaceSniffer · 悬停看详情)</span>` +
+          `<span style="display:inline-flex;align-items:center;gap:4px;">` +
+          (cached.compactionCount > 0 ? `<span class="badge warn num">压缩 ×${cached.compactionCount}</span>` : '') +
+          `<span class="req-v num">${escHtml(refTxt + winTxt + pctTxt)}</span></span>`
+        box.appendChild(head)
+
+        const cats = Array.isArray(cached.categories) ? cached.categories : []
+        if (cats.length > 0) {
+          const tmMount = document.createElement('div')
+          box.appendChild(tmMount)
+          renderSpaceSnifferTreemap(tmMount, {
+            height: 178,
+            totalValue: cached.totalEstimatedTokens,
+            formatValue: fmtTokens,
+            legendLimit: 8,
+            groups: cats.map((c) => ({
+              key: c.key,
+              label: c.label,
+              value: c.tokens,
+              sharePct: c.sharePct,
+              color: ctxCategoryColor(c.key),
+              detail: c.detail || '',
+              children: Array.isArray(c.children)
+                ? c.children.map((ch) => ({
+                    key: ch.key,
+                    label: ch.label,
+                    value: ch.tokens,
+                    sharePct: ch.sharePct,
+                    detail: ch.detail || '',
+                    isMcp: Boolean(ch.isMcp),
+                  }))
+                : [],
+            })),
+          })
+        }
+
+        const diag = []
+        if (cached.initialOverheadPct !== null) {
+          diag.push(`<span class="ctx-chip${cached.initialOverheadPct >= 35 ? ' warn' : ''}">初始基线 ${cached.initialOverheadPct}%</span>`)
+        }
+        if (cached.toolOutputSharePct !== null) {
+          diag.push(`<span class="ctx-chip${cached.toolOutputSharePct >= 65 ? ' warn' : ''}">工具输出 ${cached.toolOutputSharePct}%</span>`)
+        }
+        if (cached.cacheHitRate !== null) {
+          diag.push(`<span class="ctx-chip">缓存命中 ${(cached.cacheHitRate * 100).toFixed(0)}%</span>`)
+        }
+        if (cached.compactionCount > 0) {
+          diag.push(`<span class="ctx-chip warn">压缩 ${cached.compactionCount} 次</span>`)
+        }
+        if (diag.length > 0) {
+          const dRow = document.createElement('div')
+          dRow.className = 'ctx-pill-row num'
+          dRow.innerHTML = diag.join('')
+          box.appendChild(dRow)
+        }
+
+        if (Array.isArray(cached.topTools) && cached.topTools.length > 0) {
+          const tHdr = document.createElement('div')
+          tHdr.className = 'ctx-sub-hdr'
+          tHdr.textContent = 'Top 工具占用'
+          box.appendChild(tHdr)
+          const tRow = document.createElement('div')
+          tRow.className = 'ctx-pill-row num'
+          tRow.innerHTML = cached.topTools
+            .map(
+              (t) =>
+                `<span class="ctx-chip${t.isMcp ? ' mcp' : ''}" title="调用 ${t.calls} 次">${t.isMcp ? 'MCP ' : ''}${escHtml(t.name)} · ${escHtml(fmtTokens(t.tokens))} (${t.sharePct}%)</span>`
+            )
+            .join('')
+          box.appendChild(tRow)
+        }
+
+        if (Array.isArray(cached.loadedSkills) && cached.loadedSkills.length > 0) {
+          const sHdr = document.createElement('div')
+          sHdr.className = 'ctx-sub-hdr'
+          sHdr.textContent = `已加载 Skills (${cached.loadedSkills.length})`
+          box.appendChild(sHdr)
+          const sRow = document.createElement('div')
+          sRow.className = 'ctx-pill-row'
+          sRow.innerHTML = cached.loadedSkills
+            .map((sk) => `<span class="ctx-chip skill">${escHtml(sk)}</span>`)
+            .join('')
+          box.appendChild(sRow)
+        }
+
+        if (cached.note) {
+          const noteEl = document.createElement('div')
+          noteEl.className = 'note'
+          noteEl.style.fontSize = '9px'
+          noteEl.textContent = cached.note
+          box.appendChild(noteEl)
+        }
+        return box
+      }
+
+      function syncSessionFilterChips() {
+        syncAllFilterControls()
+      }
+
       function renderSessions() {
+        syncSessionFilterChips()
         const list = $('sess-list')
         const strip = $('sess-summary-strip')
         const q = state.sessQuery.trim().toLowerCase()
@@ -3613,18 +4978,30 @@
             )
           : state.sessItems
 
-        if (state.sessItems.length > 0) {
+        const legendHtml =
+          `<span class="sess-legend-group">` +
+          `<span class="sess-legend-item" title="最近活跃或运行中"><span class="status-dot active"></span>进行中</span>` +
+          `<span class="sess-legend-item" title="等待审批或人工输入"><span class="status-dot waiting"></span>等待</span>` +
+          `<span class="sess-legend-item" title="已完成或空闲"><span class="status-dot completed"></span>已结束</span>` +
+          `<span class="sess-legend-item" title="中止或发生错误"><span class="status-dot error"></span>异常</span>` +
+          `<span class="sess-legend-item" style="margin-left:3px;" title="编排任务关联度"><span class="conf-dot exact"></span>精确 <span class="conf-dot inferred"></span>推测 <span class="conf-dot unlinked"></span>独立</span>` +
+          `</span>`
+
+        if (state.sessTotal > 0 || state.sessItems.length > 0 || state.sessStatuses.length > 0 || state.sessConfs.length > 0) {
           strip.classList.remove('hidden')
-          strip.textContent = q
-            ? `筛选匹配 ${visible.length} / ${state.sessTotal} 个会话`
-            : `当前工作区共 ${state.sessTotal} 个会话（显示前 ${state.sessItems.length} 个）`
+          const countTxt = q
+            ? `匹配 ${visible.length} / ${state.sessTotal} 个会话`
+            : `共 ${state.sessTotal} 个会话${state.sessItems.length < state.sessTotal ? `（显示前 ${state.sessItems.length}）` : ''}`
+          strip.innerHTML = `<span>${escHtml(countTxt)}</span>${legendHtml}`
         } else {
           strip.classList.add('hidden')
         }
 
+        updateClearFiltersBtn()
+
         list.innerHTML = ''
         if (visible.length === 0) {
-          list.innerHTML = `<div class="card empty-state">${q ? '没有匹配关键词的会话。' : '当前工作区在筛选条件下暂无会话记录。'}</div>`
+          list.innerHTML = `<div class="card empty-state">${q || state.sessStatuses.length > 0 || state.sessConfs.length > 0 ? '没有匹配筛选条件的会话。' : '当前工作区在筛选条件下暂无会话记录。'}</div>`
           return
         }
 
@@ -3632,12 +5009,13 @@
           const card = document.createElement('div')
           const isExp = state.sessExpandedId === item.sessionId
           card.className = 'sess-card' + (isExp ? ' expanded' : '')
+          const st = item.status || 'completed'
 
           const l1 = document.createElement('div')
           l1.className = 'req-l1'
           l1.innerHTML =
-            `<div class="req-l1-left">${agentTagHtml(item.provider, item.primaryModel || '', true)}<span class="sess-id">${escHtml(item.sessionId.slice(0, 8))}</span><span class="req-time num">${escHtml(item.endedAt ? fmtDateShort(item.endedAt) : '—')}</span></div>` +
-            `<div class="req-l1-right num"><span>${escHtml(fmtTokens(item.totalTokens))}</span><span class="req-k">${item.requestCount}r</span><span class="conf-dot ${item.confidence}" title="${escHtml(linkSourceLabel(item.linkSource))}"></span></div>`
+            `<div class="req-l1-left"><span class="status-pill ${st}"><span class="status-dot ${st}"></span>${escHtml(sessionStatusLabel(st))}</span>${agentTagHtml(item.provider, item.primaryModel || '', true)}<span class="sess-id">${escHtml(item.sessionId.slice(0, 8))}</span><span class="req-time num">${escHtml(item.endedAt ? fmtDateShort(item.endedAt) : '—')}</span></div>` +
+            `<div class="req-l1-right num"><span>${escHtml(fmtTokens(item.totalTokens))}</span><span class="req-k">${item.requestCount}r</span><span class="conf-dot ${item.confidence}" title="${escHtml(linkSourceLabel(item.linkSource))}"></span><span class="req-k" style="font-size:9px;">${escHtml(confShortLabel(item.confidence))}</span></div>`
 
           const cachePctStr = item.cacheHitRate !== null ? `${(item.cacheHitRate * 100).toFixed(0)}%` : '—'
           const cacheCls = item.cacheHitRate !== null && item.cacheHitRate >= 0.6 ? ' good' : ''
@@ -3693,7 +5071,11 @@
               det.appendChild(ctxBox)
             }
 
+            // Magpie-style Context Composition & Breakdown
+            det.appendChild(renderSessionContextBreakdown(item))
+
             const kvs = [
+              ['状态', sessionStatusLabel(st)],
               ['时间范围', `${fmtDateShort(item.startedAt)} → ${fmtTimeShort(item.endedAt)}`],
               ['工作 / 总耗时', `${fmtDuration(item.activeMs)} / ${fmtDuration(item.wallMs)}`],
               ['缓存读 / 缓写', `${fmtTokens(item.cacheReadTokens)} / ${fmtTokens(item.cacheWriteTokens)}`],
@@ -3766,13 +5148,18 @@
         renderSessionsSkeleton()
         beginLoad()
         try {
-          const req = { scope: 'workspace', sort: state.sessSort, limit: 60, agent: state.agent }
+          const req = { scope: 'workspace', sort: state.sessSort, limit: 60 }
+          if (state.agents.length > 0) req.agents = state.agents
           if (state.model) req.model = state.model
           if (state.worktree) req.worktree = state.worktree
+          if (state.sessStatuses.length > 0) req.statuses = state.sessStatuses
+          if (state.sessConfs.length > 0) req.confidences = state.sessConfs
           const res = await orca.plugin.request('insight.sessions', req)
           if (seq !== state.sessSeq) return
           state.sessItems = res.items || []
           state.sessTotal = res.totalMatched || state.sessItems.length
+          state.sessStatusCounts = res.statusCounts || { active: 0, waiting: 0, completed: 0, error: 0 }
+          state.sessConfCounts = res.confidenceCounts || { exact: 0, inferred: 0, unlinked: 0 }
           state.sessLoaded = true
           renderSessions()
         } catch (err) {
@@ -3905,7 +5292,8 @@
         }
         beginLoad()
         try {
-          const req = { sort: state.reqSort, limit: 50, agent: state.agent, scope: 'workspace' }
+          const req = { sort: state.reqSort, limit: 50, scope: 'workspace' }
+          if (state.agents.length > 0) req.agents = state.agents
           if (state.reqSessionIds.length > 0) req.sessionIds = state.reqSessionIds
           else if (state.sessionId) req.sessionId = state.sessionId
           if (state.model) req.model = state.model
@@ -3947,7 +5335,7 @@
           activeTab: state.tab,
           activeWorkspacePath: state.activeWorkspacePath,
           filters: {
-            agent: state.agent,
+            agents: state.agents,
             model: state.model || null,
             worktree: state.worktree || null,
             selectedRunId: state.selectedRunId || null,
@@ -3983,13 +5371,16 @@
         const isSess = nextTab === 'sessions'
         const isOrch = nextTab === 'tree' || nextTab === 'timeline'
         const isReq = nextTab === 'requests'
-        $('filter-bar').classList.toggle('hidden', !isOv && !isSess && !isReq)
+        $('filter-bar').classList.toggle('hidden', !isOv && !isReq)
         $('sess-filter-bar').classList.toggle('hidden', !isSess)
         $('orch-filter-bar').classList.toggle('hidden', !isOrch)
+        $('orch-shared-head').classList.toggle('hidden', !isOrch)
         $('req-filter-bar').classList.toggle('hidden', !isReq)
         for (const t of ['overview', 'sessions', 'tree', 'timeline', 'requests']) {
           $('view-' + t).classList.toggle('hidden', t !== nextTab)
         }
+        hideTmTooltip()
+        syncAllFilterControls()
         renderWarnings()
         if (isOrch && !state.runsLoaded) void loadRuns(false)
         else if (isSess && !state.sessLoaded) void loadSessions()
@@ -4035,14 +5426,6 @@
       document.querySelectorAll('.tab-btn').forEach((btn) => {
         btn.addEventListener('click', () => switchTab(btn.dataset.tab))
       })
-      document.querySelectorAll('.chip[data-agent]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          state.agent = btn.dataset.agent
-          if (state.tab === 'requests') void loadRequests(false)
-          else if (state.tab === 'sessions') void loadSessions()
-          else void loadOverview(false)
-        })
-      })
       document.querySelectorAll('.dim-btn[data-sesssort]').forEach((btn) => {
         btn.addEventListener('click', () => {
           state.sessSort = btn.dataset.sesssort
@@ -4052,7 +5435,11 @@
       })
       $('sess-search').addEventListener('input', (e) => {
         state.sessQuery = e.target.value
-        renderSessions()
+        if (state.sessSearchTimer) clearTimeout(state.sessSearchTimer)
+        state.sessSearchTimer = setTimeout(() => {
+          state.sessSearchTimer = null
+          renderSessions()
+        }, 120)
       })
       $('session-filter-pill').addEventListener('click', () => {
         state.sessionId = ''
@@ -4060,19 +5447,19 @@
         if (state.tab === 'requests') void loadRequests(false)
         else void loadOverview(false)
       })
-      document.querySelectorAll('.chip[data-conf]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          state.confFilter = btn.dataset.conf
-          document.querySelectorAll('.chip[data-conf]').forEach((c) => c.classList.toggle('active', c === btn))
-          void loadRunGraph(false)
-        })
-      })
       $('btn-preset-mode').addEventListener('click', () => {
         const order = ['auto', 'bodapi', 'off']
-        state.presetMode = order[(order.indexOf(state.presetMode) + 1) % order.length]
-        $('btn-preset-mode').textContent = presetModeLabel(state.presetMode)
-        if (window.orca && orca.storage) void orca.storage.set('ui:presetMode', state.presetMode).catch(() => {})
-        void loadRunGraph(false)
+        const nextMode = order[(order.indexOf(state.presetMode) + 1) % order.length]
+        state.presetMode = nextMode
+        if (nextMode === 'bodapi') state.retroCollapsed = false
+        $('btn-preset-mode').textContent = presetModeLabel(nextMode)
+        if (window.orca && orca.storage) void orca.storage.set('ui:presetMode', nextMode).catch(() => {})
+        void loadRunGraph(false).then(() => {
+          if (nextMode === 'bodapi') showToast('已开启复盘视图')
+          else if (nextMode === 'off') showToast('已关闭复盘视图')
+          else if (state.lastGraph && state.lastGraph.retrospective) showToast('自动识别到工作流复盘')
+          else showToast('当前编排未含 Wave/bodapi 标记，再点一次可强制开启复盘')
+        })
       })
       $('retro-head').addEventListener('click', () => {
         state.retroCollapsed = !state.retroCollapsed
@@ -4121,10 +5508,8 @@
           renderTreeView()
           return
         }
-        const vw = branchViewCtx.vp.clientWidth || 300
-        const fit = Math.max(0.55, Math.min(1, (vw - 8) / branchViewCtx.totalW))
         state.branchAutoFit = false
-        applyBranchZoom(fit)
+        fitAndCenterBranch()
       })
       $('btn-branch-expand').addEventListener('click', () => {
         state.branchCollapsed.clear()
@@ -4167,14 +5552,34 @@
       })
       $('btn-req-more').addEventListener('click', () => void loadRequests(true))
       $('btn-clear-filters').addEventListener('click', () => {
-        state.agent = 'all'
+        if (state.tab === 'tree' || state.tab === 'timeline') {
+          state.orchConfs = []
+          syncAllFilterControls()
+          void loadRunGraph(false)
+          return
+        }
+        state.agents = []
         state.model = ''
         state.worktree = ''
         state.sessionId = ''
         state.sessionLabel = ''
-        if (state.tab === 'requests') void loadRequests(false)
-        else if (state.tab === 'sessions') void loadSessions()
-        else void loadOverview(false)
+        if (state.tab === 'sessions') {
+          state.sessStatuses = []
+          state.sessConfs = []
+          state.sessQuery = ''
+          const si = $('sess-search')
+          if (si) si.value = ''
+          syncAllFilterControls()
+          void loadSessions()
+        } else if (state.tab === 'requests') {
+          state.reqSessionIds = []
+          state.reqSourceLabel = ''
+          syncAllFilterControls()
+          void loadRequests(false)
+        } else {
+          syncAllFilterControls()
+          void loadOverview(false)
+        }
       })
       document.querySelectorAll('.dim-btn[data-dim]').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -4202,7 +5607,7 @@
       $('drawer-jump-overview').addEventListener('click', () => {
         const cur = state.selectedNodeId ? state.nodeById.get(state.selectedNodeId) : null
         if (cur) {
-          state.agent = cur.provider || 'all'
+          state.agents = cur.provider ? [cur.provider] : []
           state.worktree = cur.workspacePath && cur.workspacePath !== state.activeWorkspacePath ? cur.workspacePath : ''
         }
         closeDrawer()
@@ -4243,6 +5648,10 @@
       if (window.orca && orca.plugin && orca.plugin.on) {
         orca.plugin.on('insight.updated', (payload) => {
           const reason = payload && payload.reason
+          if (document.hidden) {
+            state.pendingRefresh = true
+            return
+          }
           if (reason === 'space') {
             if (state.tab === 'overview') {
               const targetWt = resolveTargetSpacePath()
@@ -4258,6 +5667,18 @@
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
           void checkWorkspaceVisibilitySync()
+          if (state.pendingRefresh) {
+            state.pendingRefresh = false
+            if (state.tab === 'overview') {
+              void loadOverview(false)
+              const targetWt = resolveTargetSpacePath()
+              if (targetWt) void loadWorktreeSpace(targetWt, false, false)
+            } else if (state.tab === 'sessions') {
+              void loadSessions()
+            } else if (state.tab === 'requests') {
+              void loadRequests(false)
+            }
+          }
         }
       })
 
@@ -4272,6 +5693,81 @@
           })
           .catch(() => {})
       }
+
+      const BEST_PRACTICE_PROMPT = [
+        '## Orca Insighter Usage & Orchestration Rules',
+        '',
+        '### 1. Query Telemetry (Never Re-parse Raw Logs Manually)',
+        '- Prefer the read-only MCP server `orca-insighter` (or CLI `node bin/orca-insighter.mjs <cmd> --json`):',
+        '  - `insight_overview` / `overview`: KPIs (uncached input, cache read/write, output, hit rate, wall/active/wait time) & rankings',
+        '  - `insight_sessions` / `sessions`: sessions with lifecycle status, link confidence, peak Context & curve',
+        '  - `insight_session_context` / `context <sessionId>`: SpaceSniffer/Magpie Context breakdown (prompts, tool defs, rules, skills, tool I/O, reasoning, compactions)',
+        '  - `insight_runs` / `runs`: orchestration Runs with exact/inferred/unlinked counts',
+        '  - `insight_run_retro` / `run <runId>`: Run summary, role/ticket retrospective, top latency bottlenecks & gates',
+        '  - `insight_requests` / `requests`: cursor-paginated per-request metrics',
+        '  - `insight_worktree_space` / `space --disk`: Git diff face, disk size & 2-level directory breakdown',
+        '- Before writing a Wave retrospective, call `insight_run_retro` once and call `insight_session_context` on the highest-Context session(s).',
+        '',
+        '### 2. Orchestration Caller Best Practices (For 100% Exact Linkage & Retro)',
+        '- Start each wave with `orca orchestration run-create --objective "[W<n>][#<issue>] ..."`, then pass `--run <run_id>` on all tasks/workers.',
+        '- Always wire DAG & attribution flags: `--parent <task_id>`, `--deps \'["task_a"]\'`, `--from <handle>`, `--task-title`, `--display-name`.',
+        '- Same-author rework/follow-up -> `orca orchestration send --to dispatch:<id>` (`followUpOf`); failed/reassigned retry -> `worker-start --task <id> --retry-of <id>` (`retryOf`).',
+        '- Record human/decision blockers with `orca orchestration gate-create` so Timeline attributes Wait accurately.',
+        '- Title format: `[W<wave>][#<issue>][<Role>(-R<round>)?] <short title>` (Role: Coordinator | Implementer | Reviewer | Fixer).',
+        '- First line of `--spec`: `<!-- meta: {"wave":4,"issue":1160,"ticket":1160,"role":"implementer","round":1,"pr":1205} -->`.',
+      ].join('\n')
+
+      let guideCollapsed = true
+      let copyPromptTimer = null
+      const guidePreEl = $('guide-prompt-pre')
+      if (guidePreEl) guidePreEl.textContent = BEST_PRACTICE_PROMPT
+
+      async function copyTextToClipboard(text) {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          try {
+            await navigator.clipboard.writeText(text)
+            return true
+          } catch {
+            // Fall through to execCommand fallback
+          }
+        }
+        try {
+          const ta = document.createElement('textarea')
+          ta.value = text
+          ta.setAttribute('readonly', '')
+          ta.style.position = 'fixed'
+          ta.style.left = '-9999px'
+          document.body.appendChild(ta)
+          ta.select()
+          const ok = document.execCommand('copy')
+          document.body.removeChild(ta)
+          return ok
+        } catch {
+          return false
+        }
+      }
+
+      $('guide-head').addEventListener('click', () => {
+        guideCollapsed = !guideCollapsed
+        $('guide-chev').textContent = guideCollapsed ? '▸' : '▾'
+        $('guide-body').classList.toggle('hidden', guideCollapsed)
+      })
+      $('btn-copy-prompt').addEventListener('click', (e) => {
+        e.stopPropagation()
+        void copyTextToClipboard(BEST_PRACTICE_PROMPT).then((ok) => {
+          if (ok) {
+            showToast('已复制最佳实践 Prompt')
+            const btn = $('btn-copy-prompt')
+            btn.textContent = '已复制 ✓'
+            if (copyPromptTimer) clearTimeout(copyPromptTimer)
+            copyPromptTimer = setTimeout(() => {
+              btn.textContent = '复制 Prompt'
+            }, 1800)
+          } else {
+            showToast('复制失败，请展开后手动复制')
+          }
+        })
+      })
 
       renderOverviewSkeleton()
       void loadOverview(true)

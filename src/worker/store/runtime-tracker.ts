@@ -42,6 +42,7 @@ export interface RuntimeBindingsSnapshot {
   paneToSession: ReadonlyMap<string, string>
   intervalsByTerminal: ReadonlyMap<string, readonly StatusInterval[]>
   intervalsBySession: ReadonlyMap<string, readonly StatusInterval[]>
+  latestStatusBySession: ReadonlyMap<string, { state: 'working' | 'blocked' | 'waiting' | 'done'; updatedAt: number }>
 }
 
 export interface PersistedBindingsPayload {
@@ -136,6 +137,10 @@ export class RuntimeTracker {
   private readonly paneToSession = new Map<string, string>()
   private readonly intervalsByTerminal = new Map<string, StatusInterval[]>()
   private readonly intervalsBySession = new Map<string, StatusInterval[]>()
+  private readonly latestStatusBySession = new Map<
+    string,
+    { state: 'working' | 'blocked' | 'waiting' | 'done'; updatedAt: number }
+  >()
 
   recordLaunch(event: {
     agent: string
@@ -219,6 +224,8 @@ export class RuntimeTracker {
     }
     if (payload.sessionId) {
       appendInterval(this.intervalsBySession, payload.sessionId, payload.state, ts)
+      this.latestStatusBySession.set(payload.sessionId, { state: payload.state, updatedAt: ts })
+      evictOldest(this.latestStatusBySession, MAX_BINDINGS)
       if (payload.paneKey) {
         this.paneToSession.set(payload.paneKey, payload.sessionId)
         evictOldest(this.paneToSession, MAX_BINDINGS)
@@ -253,6 +260,7 @@ export class RuntimeTracker {
       paneToSession: this.paneToSession,
       intervalsByTerminal: this.intervalsByTerminal,
       intervalsBySession: this.intervalsBySession,
+      latestStatusBySession: this.latestStatusBySession,
     }
   }
 

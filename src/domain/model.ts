@@ -7,6 +7,7 @@
 export type AgentProvider = 'codex' | 'pi' | 'agy';
 export type LinkConfidence = 'exact' | 'inferred' | 'unlinked';
 export type DurationKind = 'reported' | 'step_delta' | 'wall_clock';
+export type SessionStatus = 'active' | 'waiting' | 'completed' | 'error';
 
 export interface PresetMeta {
   presetId: string;
@@ -72,6 +73,7 @@ export interface AgentSession {
   artifactsBytes: number;
   startedAt: number | null;
   endedAt: number | null;
+  lastStatus?: SessionStatus;
 }
 
 export interface RequestRecord {
@@ -122,15 +124,19 @@ export interface CodexCarryState {
   prevTotal: CodexTokenBaseline | null;
   lastTimestampMs: number | null;
   seq: number;
+  openTasks?: number;
+  lastTaskOutcome?: 'completed' | 'aborted' | null;
 }
 
 export interface PiCarryState {
   seq: number;
+  lastStopReason?: string | null;
 }
 
 export interface AgyCarryState {
   lastTimestampMs: number | null;
   seq: number;
+  lastStepStatus?: string | null;
 }
 
 export interface ParsedSessionFile {

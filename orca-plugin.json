@@ -68,6 +68,13 @@
         "minimum": 15,
         "maximum": 3600
       }
+    ],
+    "mcpServers": [
+      {
+        "name": "orca-insighter",
+        "command": "node",
+        "args": ["bin/orca-insighter-mcp.mjs"]
+      }
     ]
   }
 }

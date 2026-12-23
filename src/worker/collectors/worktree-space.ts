@@ -3,8 +3,10 @@
  * bounded in-flight deduplication, and per-workspace disk/change history ring buffer.
  */
 import { execFile } from 'node:child_process'
+import fs from 'node:fs/promises'
+import path from 'node:path'
 import { promisify } from 'node:util'
-import type { WorktreeSpacePoint, WorktreeSpaceResponse } from '../../protocol'
+import type { DiskSpaceNodeDto, WorktreeSpacePoint, WorktreeSpaceResponse } from '../../protocol'
 
 const execFileAsync = promisify(execFile)
 
@@ -56,6 +58,183 @@ export function parseDuSkBytes(stdout: string): number | null {
   if (!m) return null
   const kb = Number(m[1])
   return Number.isFinite(kb) && kb >= 0 ? kb * 1024 : null
+}
+
+function trimTrailingSlashes(p: string): string {
+  const clean = p.replace(/\/+$/, '')
+  return clean || p
+}
+
+export function parseDuDepthOutput(
+  stdout: string,
+  rootPath: string
+): { totalBytes: number | null; dirBytesByRel: Map<string, number> } {
+  const normRoot = trimTrailingSlashes(rootPath.trim())
+  const dirBytesByRel = new Map<string, number>()
+  let totalBytes: number | null = null
+  const lines = stdout
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+
+  for (const line of lines) {
+    const tabIdx = line.indexOf('\t')
+    if (tabIdx <= 0) continue
+    const kb = Number(line.slice(0, tabIdx).trim())
+    if (!Number.isFinite(kb) || kb < 0) continue
+    const bytes = kb * 1024
+    const itemPath = trimTrailingSlashes(line.slice(tabIdx + 1).trim())
+    if (itemPath === normRoot) {
+      totalBytes = bytes
+    } else if (itemPath.startsWith(normRoot + '/')) {
+      const rel = itemPath.slice(normRoot.length + 1)
+      const parts = rel.split('/').filter(Boolean)
+      if (parts.length >= 1 && parts.length <= 2) {
+        dirBytesByRel.set(parts.join('/'), bytes)
+      }
+    }
+  }
+
+  if (totalBytes === null && lines.length === 1) {
+    totalBytes = parseDuSkBytes(lines[0])
+  }
+  return { totalBytes, dirBytesByRel }
+}
+
+function cloneDiskNodes(nodes: readonly DiskSpaceNodeDto[]): DiskSpaceNodeDto[] {
+  return nodes.map((n) => ({
+    name: n.name,
+    relPath: n.relPath,
+    bytes: n.bytes,
+    sharePct: n.sharePct,
+    kind: n.kind,
+    children: cloneDiskNodes(n.children),
+  }))
+}
+
+async function buildDiskBreakdown(
+  rootPath: string,
+  totalBytes: number,
+  dirBytesByRel: ReadonlyMap<string, number>
+): Promise<DiskSpaceNodeDto[]> {
+  const denom = Math.max(1, totalBytes)
+  const share = (bytes: number) => Math.round((bytes / denom) * 1000) / 10
+
+  const topEntries: DiskSpaceNodeDto[] = []
+  const depth2ByParent = new Map<string, Array<{ name: string; relPath: string; bytes: number }>>()
+
+  for (const [rel, bytes] of dirBytesByRel.entries()) {
+    if (bytes <= 0) continue
+    const slash = rel.indexOf('/')
+    if (slash < 0) {
+      topEntries.push({
+        name: rel,
+        relPath: rel,
+        bytes,
+        sharePct: share(bytes),
+        kind: 'dir',
+        children: [],
+      })
+    } else {
+      const parent = rel.slice(0, slash)
+      const childName = rel.slice(slash + 1)
+      let arr = depth2ByParent.get(parent)
+      if (!arr) {
+        arr = []
+        depth2ByParent.set(parent, arr)
+      }
+      arr.push({ name: childName, relPath: rel, bytes })
+    }
+  }
+
+  // Attach depth-2 child directories and direct-files remainder to each depth-1 directory
+  for (const entry of topEntries) {
+    const kids = depth2ByParent.get(entry.relPath)
+    if (!kids || kids.length === 0) continue
+    kids.sort((a, b) => b.bytes - a.bytes)
+    const kidSum = kids.reduce((acc, k) => acc + k.bytes, 0)
+    const kept = kids.slice(0, 8).map((k): DiskSpaceNodeDto => ({
+      name: k.name,
+      relPath: k.relPath,
+      bytes: k.bytes,
+      sharePct: share(k.bytes),
+      kind: 'dir',
+      children: [],
+    }))
+    if (kids.length > 8) {
+      const rem = kids.slice(8).reduce((acc, k) => acc + k.bytes, 0)
+      if (rem > 0) {
+        kept.push({
+          name: '其他子目录',
+          relPath: `${entry.relPath}/(other)`,
+          bytes: rem,
+          sharePct: share(rem),
+          kind: 'other',
+          children: [],
+        })
+      }
+    }
+    const directFilesBytes = Math.max(0, entry.bytes - kidSum)
+    if (directFilesBytes >= Math.max(4096, Math.round(entry.bytes * 0.05))) {
+      kept.push({
+        name: '直接文件',
+        relPath: `${entry.relPath}/(files)`,
+        bytes: directFilesBytes,
+        sharePct: share(directFilesBytes),
+        kind: 'file',
+        children: [],
+      })
+    }
+    entry.children = kept
+  }
+
+  // Include top-level regular files via fs.promises (gracefully skipped for non-existent mock paths)
+  try {
+    const ents = await fs.readdir(rootPath, { withFileTypes: true })
+    const fileStats = await Promise.all(
+      ents
+        .filter((e) => e.isFile())
+        .slice(0, 120)
+        .map(async (e) => {
+          try {
+            const st = await fs.lstat(path.join(rootPath, e.name))
+            return st.size > 0 ? { name: e.name, bytes: st.size } : null
+          } catch {
+            return null
+          }
+        })
+    )
+    for (const f of fileStats) {
+      if (!f) continue
+      topEntries.push({
+        name: f.name,
+        relPath: f.name,
+        bytes: f.bytes,
+        sharePct: share(f.bytes),
+        kind: 'file',
+        children: [],
+      })
+    }
+  } catch {
+    // ignore unreachable paths (e.g. unit test mocks)
+  }
+
+  topEntries.sort((a, b) => b.bytes - a.bytes)
+  const keptTop = topEntries.slice(0, 12)
+  if (topEntries.length > 12) {
+    const rem = topEntries.slice(12).reduce((acc, e) => acc + e.bytes, 0)
+    if (rem > 0) {
+      keptTop.push({
+        name: '其他',
+        relPath: '(other)',
+        bytes: rem,
+        sharePct: share(rem),
+        kind: 'other',
+        children: [],
+      })
+    }
+  }
+  return keptTop
 }
 
 interface CacheEntry {
@@ -176,6 +355,7 @@ export class WorktreeSpaceCollector {
         diskDeltaBytes: null,
         diskSessionDeltaBytes: null,
         diskMeasuredAt: null,
+        diskBreakdown: [],
         history: [],
         pollIntervalSec,
         checkedAt: Date.now(),
@@ -215,6 +395,7 @@ export class WorktreeSpaceCollector {
     if (diffFresh && prev) {
       base = {
         ...prev.data,
+        diskBreakdown: cloneDiskNodes(prev.data.diskBreakdown ?? []),
         history: existingHistory.map((p) => ({ ...p })),
         pollIntervalSec,
       }
@@ -272,6 +453,7 @@ export class WorktreeSpaceCollector {
         diskDeltaBytes,
         diskSessionDeltaBytes,
         diskMeasuredAt,
+        diskBreakdown: cloneDiskNodes(prev?.data.diskBreakdown ?? []),
         history: existingHistory.map((p) => ({ ...p })),
         pollIntervalSec,
         checkedAt: now,
@@ -280,10 +462,15 @@ export class WorktreeSpaceCollector {
     }
 
     if (includeDisk) {
-      const duRes = await this.runner('du', ['-sk', cleanPath], DU_TIMEOUT_MS)
+      let duRes = await this.runner('du', ['-d', '2', '-k', cleanPath], DU_TIMEOUT_MS)
+      if (!duRes.ok) {
+        duRes = await this.runner('du', ['-sk', cleanPath], DU_TIMEOUT_MS)
+      }
       if (duRes.ok) {
-        const bytes = parseDuSkBytes(duRes.stdout)
+        const parsed = parseDuDepthOutput(duRes.stdout, cleanPath)
+        const bytes = parsed.totalBytes
         if (bytes !== null) {
+          const breakdown = await buildDiskBreakdown(cleanPath, bytes, parsed.dirBytesByRel)
           const measuredAt = Date.now()
           const curHist = this.getHistory(cleanPath)
           const prevPt = curHist.length > 0 ? curHist[curHist.length - 1] : null
@@ -308,6 +495,7 @@ export class WorktreeSpaceCollector {
           base.diskDeltaBytes = prevPt ? deltaBytes : null
           base.diskSessionDeltaBytes =
             updatedHist.length > 1 ? bytes - updatedHist[0].diskBytes : 0
+          base.diskBreakdown = breakdown
           base.filesChangedDelta = filesChangedDelta
           base.linesDelta = linesDelta
           base.history = updatedHist.map((p) => ({ ...p }))
@@ -320,6 +508,10 @@ export class WorktreeSpaceCollector {
     }
 
     this.cache.set(cleanPath, { diffAt: diffFresh && prev ? prev.diffAt : now, data: base })
-    return { ...base, history: base.history.map((p) => ({ ...p })) }
+    return {
+      ...base,
+      diskBreakdown: cloneDiskNodes(base.diskBreakdown),
+      history: base.history.map((p) => ({ ...p })),
+    }
   }
 }

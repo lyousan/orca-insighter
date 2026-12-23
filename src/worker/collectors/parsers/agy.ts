@@ -8,12 +8,15 @@
  * - Optional enrichment from `conversation_summaries.db` (tries `node:sqlite`,
  *   falls back to `sqlite3 -readonly -json`, otherwise degrades gracefully).
  */
-import { execFileSync } from 'node:child_process'
-import fs from 'node:fs'
+import { execFile } from 'node:child_process'
+import fs from 'node:fs/promises'
 import path from 'node:path'
-import type { AgentSession, AgyCarryState, ParsedSessionFile, RequestRecord } from '../../../domain/model'
+import { promisify } from 'node:util'
+import type { AgentSession, AgyCarryState, ParsedSessionFile, RequestRecord, SessionStatus } from '../../../domain/model'
 import { STEP_DELTA_CAP_MS } from '../../../domain/metrics'
 import { parseTimestampMs, streamCompleteJsonlLines } from './jsonl-stream'
+
+const execFileAsync = promisify(execFile)
 
 export type SqliteMode = 'node:sqlite' | 'sqlite3-cli' | 'none'
 
@@ -21,6 +24,7 @@ interface SummaryRow {
   conversation_id: string
   workspace_uris?: string | null
   parent_conversation_id?: string | null
+  status?: string | null
 }
 
 type NodeSqliteCtor = new (
@@ -32,8 +36,10 @@ type NodeSqliteCtor = new (
 }
 
 let sqliteModeCache: SqliteMode | null = null
+let sqliteModeProbeInFlight: Promise<SqliteMode> | null = null
 let nodeSqliteCtorCache: NodeSqliteCtor | null = null
 const dbSummaryCache = new Map<string, { mtimeMs: number; rows: Map<string, SummaryRow> }>()
+const dbSummaryInFlight = new Map<string, Promise<Map<string, SummaryRow> | null>>()
 
 function num(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0
@@ -45,24 +51,30 @@ export function getAgySqliteMode(): SqliteMode {
 
 export async function probeAgySqliteMode(): Promise<SqliteMode> {
   if (sqliteModeCache !== null) return sqliteModeCache
-  try {
-    const mod = (await import('node:sqlite')) as { DatabaseSync?: NodeSqliteCtor }
-    if (typeof mod?.DatabaseSync === 'function') {
-      nodeSqliteCtorCache = mod.DatabaseSync
-      sqliteModeCache = 'node:sqlite'
-      return sqliteModeCache
+  if (sqliteModeProbeInFlight) return sqliteModeProbeInFlight
+  sqliteModeProbeInFlight = (async () => {
+    try {
+      const mod = (await import('node:sqlite')) as { DatabaseSync?: NodeSqliteCtor }
+      if (typeof mod?.DatabaseSync === 'function') {
+        nodeSqliteCtorCache = mod.DatabaseSync
+        sqliteModeCache = 'node:sqlite'
+        return sqliteModeCache
+      }
+    } catch {
+      // Fallback below
     }
-  } catch {
-    // Fallback below
-  }
-  try {
-    execFileSync('sqlite3', ['--version'], { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] })
-    sqliteModeCache = 'sqlite3-cli'
-    return sqliteModeCache
-  } catch {
-    sqliteModeCache = 'none'
-    return sqliteModeCache
-  }
+    try {
+      await execFileAsync('sqlite3', ['--version'], { encoding: 'utf8', timeout: 1500 })
+      sqliteModeCache = 'sqlite3-cli'
+      return sqliteModeCache
+    } catch {
+      sqliteModeCache = 'none'
+      return sqliteModeCache
+    } finally {
+      sqliteModeProbeInFlight = null
+    }
+  })()
+  return sqliteModeProbeInFlight
 }
 
 function parseWorkspaceUri(raw: string | null | undefined): string | null {
@@ -88,73 +100,114 @@ function parseWorkspaceUri(raw: string | null | undefined): string | null {
   return first.startsWith('/') ? first : null
 }
 
+async function querySummaryRows(dbPath: string, mode: SqliteMode, sql: string): Promise<unknown[]> {
+  if (mode === 'node:sqlite' && nodeSqliteCtorCache) {
+    const db = new nodeSqliteCtorCache(dbPath, { readOnly: true })
+    try {
+      return db.prepare(sql).all()
+    } finally {
+      db.close()
+    }
+  }
+  if (mode === 'sqlite3-cli') {
+    const { stdout } = await execFileAsync('sqlite3', ['-readonly', '-json', dbPath, sql], {
+      encoding: 'utf8',
+      timeout: 2000,
+      maxBuffer: 4 * 1024 * 1024,
+    })
+    return stdout.trim() ? (JSON.parse(stdout) as unknown[]) : []
+  }
+  return []
+}
+
 async function loadSummariesForDb(dbPath: string): Promise<Map<string, SummaryRow> | null> {
-  let st: fs.Stats
+  let mtimeMs: number
   try {
-    st = fs.statSync(dbPath)
+    const st = await fs.stat(dbPath)
+    mtimeMs = st.mtimeMs
   } catch {
     return null
   }
   const cached = dbSummaryCache.get(dbPath)
-  if (cached && cached.mtimeMs === st.mtimeMs) return cached.rows
+  if (cached && cached.mtimeMs === mtimeMs) return cached.rows
 
-  const mode = await probeAgySqliteMode()
-  if (mode === 'none') return null
+  const pending = dbSummaryInFlight.get(dbPath)
+  if (pending) return pending
 
-  const sql = 'SELECT conversation_id, workspace_uris, parent_conversation_id FROM conversation_summaries'
-  let rawRows: unknown[] = []
-  try {
-    if (mode === 'node:sqlite' && nodeSqliteCtorCache) {
-      const db = new nodeSqliteCtorCache(dbPath, { readOnly: true })
+  const promise = (async () => {
+    const mode = await probeAgySqliteMode()
+    if (mode === 'none') return null
+
+    const sqlWithStatus =
+      'SELECT conversation_id, workspace_uris, parent_conversation_id, status FROM conversation_summaries'
+    const sqlFallback =
+      'SELECT conversation_id, workspace_uris, parent_conversation_id FROM conversation_summaries'
+    let rawRows: unknown[] = []
+    try {
+      rawRows = await querySummaryRows(dbPath, mode, sqlWithStatus)
+    } catch {
       try {
-        rawRows = db.prepare(sql).all()
-      } finally {
-        db.close()
+        rawRows = await querySummaryRows(dbPath, mode, sqlFallback)
+      } catch {
+        return null
       }
-    } else if (mode === 'sqlite3-cli') {
-      const out = execFileSync('sqlite3', ['-readonly', '-json', dbPath, sql], {
-        encoding: 'utf8',
-        timeout: 2000,
-        maxBuffer: 4 * 1024 * 1024,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      })
-      if (out.trim()) rawRows = JSON.parse(out) as unknown[]
     }
-  } catch {
-    return null
-  }
 
-  const map = new Map<string, SummaryRow>()
-  for (const r of rawRows) {
-    if (!r || typeof r !== 'object') continue
-    const rec = r as SummaryRow
-    if (typeof rec.conversation_id === 'string' && rec.conversation_id) {
-      map.set(rec.conversation_id, rec)
+    const map = new Map<string, SummaryRow>()
+    for (const r of rawRows) {
+      if (!r || typeof r !== 'object') continue
+      const rec = r as SummaryRow
+      if (typeof rec.conversation_id === 'string' && rec.conversation_id) {
+        map.set(rec.conversation_id, rec)
+      }
     }
+    dbSummaryCache.set(dbPath, { mtimeMs, rows: map })
+    return map
+  })()
+
+  dbSummaryInFlight.set(dbPath, promise)
+  try {
+    return await promise
+  } finally {
+    if (dbSummaryInFlight.get(dbPath) === promise) dbSummaryInFlight.delete(dbPath)
   }
-  dbSummaryCache.set(dbPath, { mtimeMs: st.mtimeMs, rows: map })
-  return map
 }
 
-function measureBrainArtifactsBytes(brainConvDir: string): number {
+async function measureBrainArtifactsBytes(brainConvDir: string): Promise<number> {
   let total = 0
-  let ents: fs.Dirent[]
+  let ents: import('node:fs').Dirent[]
   try {
-    ents = fs.readdirSync(brainConvDir, { withFileTypes: true })
+    ents = await fs.readdir(brainConvDir, { withFileTypes: true })
   } catch {
     return 0
   }
   for (const ent of ents) {
     if (ent.name === '.system_generated') continue
-    const full = path.join(brainConvDir, ent.name)
     if (!ent.isFile()) continue
     try {
-      total += fs.statSync(full).size
+      const st = await fs.stat(path.join(brainConvDir, ent.name))
+      total += st.size
     } catch {
       // ignore disappearing files
     }
   }
   return total
+}
+
+function statusFromAgyDb(raw: string | null | undefined): SessionStatus | null {
+  if (!raw) return null
+  if (raw === 'CASCADE_RUN_STATUS_RUNNING') return 'active'
+  if (raw === 'CASCADE_RUN_STATUS_IDLE') return 'completed'
+  if (/error|fail/i.test(raw)) return 'error'
+  return null
+}
+
+function statusFromAgyStep(raw: string | null | undefined): SessionStatus | null {
+  if (!raw) return null
+  if (/error|fail/i.test(raw)) return 'error'
+  if (/running|pending|progress/i.test(raw)) return 'active'
+  if (/done|complete/i.test(raw)) return 'completed'
+  return null
 }
 
 function extractConversationId(filePath: string): string {
@@ -194,7 +247,7 @@ export async function parseAgyFile(
   const agyHash = extractAgySessionHash(filePath)
   const brainIdx = filePath.indexOf(`/brain/${convId}/`)
   const brainConvDir = brainIdx >= 0 ? filePath.slice(0, brainIdx + `/brain/${convId}`.length) : null
-  const artifactsBytes = brainConvDir ? measureBrainArtifactsBytes(brainConvDir) : 0
+  const artifactsBytes = brainConvDir ? await measureBrainArtifactsBytes(brainConvDir) : 0
 
   const session: AgentSession = canAppend
     ? { ...prev!.session, models: [...prev!.session.models], transcriptBytes: stat.size, artifactsBytes }
@@ -214,7 +267,8 @@ export async function parseAgyFile(
         endedAt: null,
       }
 
-  // Enrich cwd & parent_conversation_id from conversation_summaries.db when present
+  // Enrich cwd, parent_conversation_id, and status from conversation_summaries.db when present
+  let dbStatus: SessionStatus | null = null
   if (agyHash && brainIdx >= 0) {
     const dbPath = path.join(filePath.slice(0, brainIdx), 'conversation_summaries.db')
     const summaries = await loadSummariesForDb(dbPath)
@@ -225,15 +279,19 @@ export async function parseAgyFile(
       if (typeof row.parent_conversation_id === 'string' && row.parent_conversation_id) {
         session.parentSessionId = row.parent_conversation_id
       }
+      dbStatus = statusFromAgyDb(row.status)
     }
   }
 
   const requests: RequestRecord[] = canAppend ? [...prev!.requests] : []
-  const carry: AgyCarryState = canAppend ? { ...prev!.agyCarry! } : { lastTimestampMs: null, seq: 0 }
+  const carry: AgyCarryState = canAppend ? { ...prev!.agyCarry! } : { lastTimestampMs: null, seq: 0, lastStepStatus: null }
   const modelSet = new Set(session.models)
   let parseErrors = canAppend ? prev!.parseErrors : 0
 
   const readRes = await streamCompleteJsonlLines(filePath, startOffset, (o) => {
+    if (typeof o.status === 'string' && o.status) {
+      carry.lastStepStatus = o.status
+    }
     const ts = parseTimestampMs(o.created_at ?? o.timestamp)
     if (ts !== null) {
       if (session.startedAt === null || ts < session.startedAt) session.startedAt = ts
@@ -290,6 +348,8 @@ export async function parseAgyFile(
 
   parseErrors += readRes.parseErrors
   session.models = [...modelSet]
+  const derivedStatus = dbStatus ?? statusFromAgyStep(carry.lastStepStatus)
+  if (derivedStatus) session.lastStatus = derivedStatus
 
   return {
     filePath,

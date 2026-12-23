@@ -23,6 +23,44 @@ function fallbackSessionId(filePath: string): string {
   return path.basename(filePath, '.jsonl')
 }
 
+const BULKY_RESPONSE_ITEM = Buffer.from('"type":"response_item"')
+const BULKY_WORLD_STATE = Buffer.from('"type":"world_state"')
+const BULKY_TOKEN_RECORD = Buffer.from('"type":"token_usage_record"')
+const BULKY_ITEM_COMPLETED = Buffer.from('"type":"item_completed"')
+const KEEP_TOKEN_COUNT = Buffer.from('"token_count"')
+const KEEP_SESSION_META = Buffer.from('"session_meta"')
+const KEEP_TURN_CONTEXT = Buffer.from('"turn_context"')
+const KEEP_TASK_STARTED = Buffer.from('"task_started"')
+const KEEP_TASK_COMPLETE = Buffer.from('"task_complete"')
+const KEEP_TASK_ABORTED = Buffer.from('"task_aborted"')
+const KEEP_TURN_ABORTED = Buffer.from('"turn_aborted"')
+
+function shouldSkipCodexLine(lineBuf: Buffer): boolean {
+  let start = 0
+  let end = lineBuf.length - 1
+  while (start <= end && lineBuf[start] <= 0x20) start++
+  while (end >= start && lineBuf[end] <= 0x20) end--
+  if (end <= start || lineBuf[start] !== 0x7b || lineBuf[end] !== 0x7d) return false
+  const isBulky =
+    lineBuf.includes(BULKY_RESPONSE_ITEM) ||
+    lineBuf.includes(BULKY_WORLD_STATE) ||
+    lineBuf.includes(BULKY_TOKEN_RECORD) ||
+    lineBuf.includes(BULKY_ITEM_COMPLETED)
+  if (!isBulky) return false
+  if (
+    lineBuf.includes(KEEP_TOKEN_COUNT) ||
+    lineBuf.includes(KEEP_SESSION_META) ||
+    lineBuf.includes(KEEP_TURN_CONTEXT) ||
+    lineBuf.includes(KEEP_TASK_STARTED) ||
+    lineBuf.includes(KEEP_TASK_COMPLETE) ||
+    lineBuf.includes(KEEP_TASK_ABORTED) ||
+    lineBuf.includes(KEEP_TURN_ABORTED)
+  ) {
+    return false
+  }
+  return true
+}
+
 export async function parseCodexFile(
   filePath: string,
   stat: { mtimeMs: number; size: number },
@@ -60,6 +98,8 @@ export async function parseCodexFile(
         prevTotal: null,
         lastTimestampMs: null,
         seq: 0,
+        openTasks: 0,
+        lastTaskOutcome: null,
       }
 
   const modelSet = new Set(session.models)
@@ -107,6 +147,30 @@ export async function parseCodexFile(
         carry.currentCwd = payload.cwd
         if (!session.cwd) session.cwd = payload.cwd
       }
+      return
+    }
+
+    if (type === 'event_msg' && payload.type === 'task_started') {
+      carry.openTasks = (carry.openTasks ?? 0) + 1
+      carry.lastTaskOutcome = null
+      if (lineTs !== null && (session.endedAt === null || lineTs > session.endedAt)) session.endedAt = lineTs
+      return
+    }
+
+    if (type === 'event_msg' && payload.type === 'task_complete') {
+      carry.openTasks = Math.max(0, (carry.openTasks ?? 1) - 1)
+      carry.lastTaskOutcome = 'completed'
+      if (lineTs !== null && (session.endedAt === null || lineTs > session.endedAt)) session.endedAt = lineTs
+      return
+    }
+
+    if (
+      type === 'event_msg' &&
+      (payload.type === 'task_aborted' || payload.type === 'turn_aborted' || payload.type === 'error')
+    ) {
+      carry.openTasks = 0
+      carry.lastTaskOutcome = 'aborted'
+      if (lineTs !== null && (session.endedAt === null || lineTs > session.endedAt)) session.endedAt = lineTs
       return
     }
 
@@ -203,10 +267,17 @@ export async function parseCodexFile(
         summary: 'codex:token_count',
       })
     }
-  })
+  }, { skipLine: shouldSkipCodexLine })
 
   parseErrors += readRes.parseErrors
   session.models = [...modelSet]
+  if (carry.lastTaskOutcome === 'aborted') {
+    session.lastStatus = 'error'
+  } else if ((carry.openTasks ?? 0) > 0) {
+    session.lastStatus = 'active'
+  } else if (carry.lastTaskOutcome === 'completed') {
+    session.lastStatus = 'completed'
+  }
 
   return {
     filePath,

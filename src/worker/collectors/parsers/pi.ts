@@ -18,6 +18,22 @@ function asObj(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
 }
 
+const PI_SKIP_TOOL_RESULT = Buffer.from('"role":"toolResult"')
+const PI_SKIP_CUSTOM = Buffer.from('"type":"custom"')
+const PI_KEEP_ASSISTANT = Buffer.from('"role":"assistant"')
+const PI_KEEP_SESSION = Buffer.from('"type":"session"')
+
+function shouldSkipPiLine(lineBuf: Buffer): boolean {
+  let start = 0
+  let end = lineBuf.length - 1
+  while (start <= end && lineBuf[start] <= 0x20) start++
+  while (end >= start && lineBuf[end] <= 0x20) end--
+  if (end <= start || lineBuf[start] !== 0x7b || lineBuf[end] !== 0x7d) return false
+  if (!lineBuf.includes(PI_SKIP_TOOL_RESULT) && !lineBuf.includes(PI_SKIP_CUSTOM)) return false
+  if (lineBuf.includes(PI_KEEP_ASSISTANT) || lineBuf.includes(PI_KEEP_SESSION)) return false
+  return true
+}
+
 export async function parsePiFile(
   filePath: string,
   stat: { mtimeMs: number; size: number },
@@ -44,7 +60,7 @@ export async function parsePiFile(
       }
 
   const requests: RequestRecord[] = canAppend ? [...prev!.requests] : []
-  const carry: PiCarryState = canAppend ? { ...prev!.piCarry! } : { seq: 0 }
+  const carry: PiCarryState = canAppend ? { ...prev!.piCarry! } : { seq: 0, lastStopReason: null }
   const modelSet = new Set(session.models)
   let parseErrors = canAppend ? prev!.parseErrors : 0
 
@@ -88,6 +104,7 @@ export async function parsePiFile(
       const contextUsed = inputTokens + cacheReadTokens + cacheWriteTokens
       const ts = parseTimestampMs(o.timestamp ?? msg.timestamp) ?? stat.mtimeMs
       const stopReason = typeof msg.stopReason === 'string' ? msg.stopReason : 'assistant'
+      carry.lastStopReason = stopReason
       const msgId = typeof o.id === 'string' && o.id ? o.id : String(++carry.seq)
       if (typeof o.id === 'string' && o.id) carry.seq++
 
@@ -114,10 +131,15 @@ export async function parsePiFile(
         summary: `pi:${stopReason}`,
       })
     }
-  })
+  }, { skipLine: shouldSkipPiLine })
 
   parseErrors += readRes.parseErrors
   session.models = [...modelSet]
+  if (carry.lastStopReason) {
+    if (/error|abort|fail/i.test(carry.lastStopReason)) session.lastStatus = 'error'
+    else if (carry.lastStopReason === 'toolUse') session.lastStatus = 'active'
+    else if (carry.lastStopReason === 'stop' || carry.lastStopReason === 'endTurn') session.lastStatus = 'completed'
+  }
 
   return {
     filePath,

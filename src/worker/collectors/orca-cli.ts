@@ -174,7 +174,9 @@ export class OrcaCliCollector {
   private runsCache: { at: number; data: { runs: RawRun[]; warnings: string[] } } | null = null
   private workersCache: { at: number; data: { workers: RawWorker[]; warnings: string[] } } | null = null
   private worktreesCache: { at: number; data: { worktrees: RawWorktreeInfo[]; warnings: string[] } } | null = null
-  private readonly snapshotCache = new Map<string, { at: number; data: RunSnapshot }>()
+  private inFlightRuns: Promise<{ runs: RawRun[]; warnings: string[] }> | null = null
+  private inFlightWorkers: Promise<{ workers: RawWorker[]; warnings: string[] }> | null = null
+  private readonly snapshotCache = new Map<string, { at: number; ttlMs: number; data: RunSnapshot }>()
   private readonly inFlightSnapshots = new Map<string, Promise<RunSnapshot>>()
 
   constructor(runner: OrcaCliRunner = defaultOrcaCliRunner()) {
@@ -203,26 +205,40 @@ export class OrcaCliCollector {
     if (!force && this.runsCache && now - this.runsCache.at < CACHE_TTL_MS) {
       return { runs: this.runsCache.data.runs.slice(0, limit), warnings: this.runsCache.data.warnings }
     }
-    const runs: RawRun[] = []
-    const warnings: string[] = []
-    let cursor: string | null = null
-    const maxPages = Math.max(1, Math.ceil(limit / 10))
-    for (let i = 0; i < Math.min(5, maxPages); i++) {
-      const args = ['orchestration', 'run-list', '--full']
-      if (cursor) args.push('--cursor', cursor)
-      const res = await this.runner(args)
-      if (!res.ok) {
-        warnings.push(`run-list 失败: ${res.error ?? 'unknown'}`)
-        break
-      }
-      const rec = (res.result ?? {}) as { runs?: RawRun[]; nextCursor?: string | null }
-      if (Array.isArray(rec.runs)) runs.push(...rec.runs)
-      cursor = typeof rec.nextCursor === 'string' && rec.nextCursor ? rec.nextCursor : null
-      if (!cursor || runs.length >= limit || !rec.runs?.length) break
+    if (!force && this.inFlightRuns) {
+      const data = await this.inFlightRuns
+      return { runs: data.runs.slice(0, limit), warnings: data.warnings }
     }
-    const data = { runs, warnings }
-    this.runsCache = { at: now, data }
-    return { runs: runs.slice(0, limit), warnings }
+    const fetchLimit = Math.max(limit, 50)
+    const promise = (async () => {
+      const runs: RawRun[] = []
+      const warnings: string[] = []
+      let cursor: string | null = null
+      const maxPages = Math.max(1, Math.ceil(fetchLimit / 10))
+      for (let i = 0; i < Math.min(5, maxPages); i++) {
+        const args = ['orchestration', 'run-list', '--full']
+        if (cursor) args.push('--cursor', cursor)
+        const res = await this.runner(args)
+        if (!res.ok) {
+          warnings.push(`run-list 失败: ${res.error ?? 'unknown'}`)
+          break
+        }
+        const rec = (res.result ?? {}) as { runs?: RawRun[]; nextCursor?: string | null }
+        if (Array.isArray(rec.runs)) runs.push(...rec.runs)
+        cursor = typeof rec.nextCursor === 'string' && rec.nextCursor ? rec.nextCursor : null
+        if (!cursor || runs.length >= fetchLimit || !rec.runs?.length) break
+      }
+      const data = { runs, warnings }
+      this.runsCache = { at: Date.now(), data }
+      return data
+    })()
+    this.inFlightRuns = promise
+    try {
+      const data = await promise
+      return { runs: data.runs.slice(0, limit), warnings: data.warnings }
+    } finally {
+      if (this.inFlightRuns === promise) this.inFlightRuns = null
+    }
   }
 
   async listAllWorkers(force = false): Promise<{ workers: RawWorker[]; warnings: string[] }> {
@@ -230,36 +246,47 @@ export class OrcaCliCollector {
     if (!force && this.workersCache && now - this.workersCache.at < CACHE_TTL_MS) {
       return this.workersCache.data
     }
-    const workers: RawWorker[] = []
-    const warnings: string[] = []
-    let cursor: string | null = null
-    for (let i = 0; i < MAX_WORKER_PAGES; i++) {
-      const args = ['orchestration', 'worker-list', '--full']
-      if (cursor) args.push('--cursor', cursor)
-      const res = await this.runner(args)
-      if (!res.ok) {
-        warnings.push(`worker-list 第 ${i + 1} 页失败: ${res.error ?? 'unknown'}`)
-        break
-      }
-      const rec = (res.result ?? {}) as {
-        workers?: RawWorker[]
-        page?: { hasMore?: boolean; nextCursor?: string | null }
-      }
-      if (Array.isArray(rec.workers)) workers.push(...rec.workers)
-      const hasMore = Boolean(rec.page?.hasMore && rec.page?.nextCursor)
-      cursor = hasMore ? (rec.page?.nextCursor ?? null) : null
-      if (!cursor) break
+    if (!force && this.inFlightWorkers) {
+      return this.inFlightWorkers
     }
-    const data = { workers, warnings }
-    this.workersCache = { at: now, data }
-    return data
+    const promise = (async () => {
+      const workers: RawWorker[] = []
+      const warnings: string[] = []
+      let cursor: string | null = null
+      for (let i = 0; i < MAX_WORKER_PAGES; i++) {
+        const args = ['orchestration', 'worker-list', '--full']
+        if (cursor) args.push('--cursor', cursor)
+        const res = await this.runner(args)
+        if (!res.ok) {
+          warnings.push(`worker-list 第 ${i + 1} 页失败: ${res.error ?? 'unknown'}`)
+          break
+        }
+        const rec = (res.result ?? {}) as {
+          workers?: RawWorker[]
+          page?: { hasMore?: boolean; nextCursor?: string | null }
+        }
+        if (Array.isArray(rec.workers)) workers.push(...rec.workers)
+        const hasMore = Boolean(rec.page?.hasMore && rec.page?.nextCursor)
+        cursor = hasMore ? (rec.page?.nextCursor ?? null) : null
+        if (!cursor) break
+      }
+      const data = { workers, warnings }
+      this.workersCache = { at: Date.now(), data }
+      return data
+    })()
+    this.inFlightWorkers = promise
+    try {
+      return await promise
+    } finally {
+      if (this.inFlightWorkers === promise) this.inFlightWorkers = null
+    }
   }
 
   async getRunSnapshot(runId: string, force = false): Promise<RunSnapshot> {
     const now = Date.now()
     if (!force) {
       const cached = this.snapshotCache.get(runId)
-      if (cached && now - cached.at < CACHE_TTL_MS) return cached.data
+      if (cached && now - cached.at < cached.ttlMs) return cached.data
       const pending = this.inFlightSnapshots.get(runId)
       if (pending) return pending
     }
@@ -268,7 +295,11 @@ export class OrcaCliCollector {
     this.inFlightSnapshots.set(runId, promise)
     try {
       const snap = await promise
-      this.snapshotCache.set(runId, { at: Date.now(), data: snap })
+      const hasActive = snap.workers.some((w) => {
+        const st = `${w.workerState ?? ''} ${w.dispatchStatus ?? ''} ${w.projection?.stage?.activity ?? ''}`.toLowerCase()
+        return st.includes('ready') || st.includes('active') || st.includes('working') || st.includes('wait') || st.includes('block') || st.includes('dispatched')
+      })
+      this.snapshotCache.set(runId, { at: Date.now(), ttlMs: hasActive ? CACHE_TTL_MS : 120_000, data: snap })
       return snap
     } finally {
       if (this.inFlightSnapshots.get(runId) === promise) {

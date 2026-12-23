@@ -6,6 +6,7 @@
  */
 import type { PresetMeta } from '../../domain/model'
 import type {
+  RetroBottleneckRow,
   ReviewKind,
   RoleAgentModelRow,
   RoleMetricRow,
@@ -267,6 +268,7 @@ export const bodapiPreset: PresetAdapter = {
     const roleMap = new Map<string, MetricAcc>()
     const matrixMap = new Map<string, { role: string; provider: string; model: string; acc: MetricAcc }>()
     const ticketMap = new Map<string, { wave: string | null; tasks: Set<string>; reworkCount: number; reviewCount: number; tokens: number }>()
+    const nodePresetMeta = new Map<string, PresetMeta>()
 
     function walk(node: TreeNodeDto, inheritedMeta: PresetMeta | null, parentTaskId: string): TreeNodeDto {
       let nextNode: TreeNodeDto = { ...node }
@@ -284,6 +286,7 @@ export const bodapiPreset: PresetAdapter = {
         if (parsed.meta) {
           matchedTasks++
           nextNode.presetMeta = parsed.meta
+          nodePresetMeta.set(node.id, parsed.meta)
           effectiveMeta = parsed.meta
           if (parsed.meta.wave !== undefined) waves.add(String(parsed.meta.wave))
           if (typeof parsed.meta.issue === 'number') issues.add(parsed.meta.issue)
@@ -319,7 +322,11 @@ export const bodapiPreset: PresetAdapter = {
           tb.tokens += node.tokens
         }
       } else if (node.kind === 'dispatch') {
-        if (effectiveMeta) nextNode.presetMeta = { ...effectiveMeta }
+        if (effectiveMeta) {
+          const cloned = { ...effectiveMeta }
+          nextNode.presetMeta = cloned
+          nodePresetMeta.set(node.id, cloned)
+        }
         const role = effectiveMeta?.role ?? 'other'
         const provider = node.provider ?? 'unknown'
         const model = node.model ?? '未知模型'
@@ -398,6 +405,28 @@ export const bodapiPreset: PresetAdapter = {
         ? Math.round((graph.summary.waitMs / graph.summary.wallMs) * 1000) / 10
         : null
 
+    const enrichedLanes = graph.timeline.lanes.map((lane) => {
+      const pm = nodePresetMeta.get(lane.nodeId) ?? (lane.parentId ? nodePresetMeta.get(lane.parentId) : undefined)
+      return pm ? { ...lane, presetMeta: { ...pm } } : lane
+    })
+
+    const bottlenecks: RetroBottleneckRow[] = [...enrichedLanes]
+      .sort((a, b) => b.wallMs - a.wallMs || b.waitMs - a.waitMs || b.tokens - a.tokens)
+      .slice(0, 8)
+      .map((lane) => {
+        const row: RetroBottleneckRow = {
+          nodeId: lane.nodeId,
+          title: lane.title,
+          role: lane.presetMeta?.role ?? 'other',
+          wallMs: lane.wallMs,
+          activeMs: lane.activeMs,
+          waitMs: lane.waitMs,
+          tokens: lane.tokens,
+        }
+        if (lane.provider !== undefined) row.provider = lane.provider
+        return row
+      })
+
     const retrospective: WaveRetrospectiveDto = {
       presetId: 'bodapi',
       matchedTasks,
@@ -417,6 +446,7 @@ export const bodapiPreset: PresetAdapter = {
       roleBreakdown,
       roleAgentModelMatrix,
       ticketBreakdown,
+      bottlenecks,
     }
 
     const nextRun = { ...graph.run }
@@ -427,6 +457,7 @@ export const bodapiPreset: PresetAdapter = {
       presetId: 'bodapi',
       run: nextRun,
       tree: enrichedTree,
+      timeline: { ...graph.timeline, lanes: enrichedLanes },
       retrospective,
     }
   },

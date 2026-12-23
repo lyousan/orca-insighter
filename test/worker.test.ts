@@ -267,11 +267,40 @@ test('worker runtime serves overview/status DTOs under 1 MiB and passes hooks un
 
     const sessList = (await worker.request('insight.sessions', { scope: 'all' })) as {
       totalMatched: number
-      items: Array<{ sessionId: string; peakContextUsed: number | null; contextCurve: unknown[] }>
+      statusCounts: { active: number; waiting: number; completed: number; error: number }
+      confidenceCounts: { exact: number; inferred: number; unlinked: number }
+      items: Array<{ sessionId: string; status: string; peakContextUsed: number | null; contextCurve: unknown[] }>
     }
     assert.ok(Buffer.byteLength(JSON.stringify(sessList), 'utf8') < 1_048_576)
     assert.equal(sessList.totalMatched, 3)
     assert.ok(Array.isArray(sessList.items[0].contextCurve))
+    const codexSess = sessList.items.find((s) => s.sessionId === 'sess_codex_001')
+    assert.equal(codexSess?.status, 'active')
+    assert.equal(sessList.statusCounts.active >= 1, true)
+    assert.equal(sessList.confidenceCounts.exact, 1)
+
+    const ctxBreak = (await worker.request('insight.sessionContext', { sessionId: 'sess_codex_001', provider: 'codex' })) as {
+      sessionId: string
+      provider: string
+      categories: Array<{ key: string; tokens: number; sharePct: number; children: unknown[] }>
+      totalEstimatedTokens: number
+    }
+    assert.ok(Buffer.byteLength(JSON.stringify(ctxBreak), 'utf8') < 1_048_576)
+    assert.equal(ctxBreak.sessionId, 'sess_codex_001')
+    assert.equal(ctxBreak.provider, 'codex')
+    assert.ok(ctxBreak.totalEstimatedTokens > 0)
+    assert.ok(ctxBreak.categories.length > 0)
+    assert.ok(Array.isArray(ctxBreak.categories[0].children))
+
+    const ovMulti = (await worker.request('insight.overview', { scope: 'all', agents: ['codex', 'pi'] })) as {
+      kpis: { sessionCount: number }
+    }
+    assert.equal(ovMulti.kpis.sessionCount, 2)
+
+    const graphMulti = (await worker.request('insight.runGraph', { runId: 'run_t1', confidences: ['exact', 'inferred'] })) as {
+      summary: { exactCount: number }
+    }
+    assert.equal(graphMulti.summary.exactCount, 1)
 
     const ovBySession = (await worker.request('insight.overview', { scope: 'all', sessionId: 'sess_codex_001' })) as {
       kpis: { sessionCount: number; requestCount: number }

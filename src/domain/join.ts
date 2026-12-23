@@ -425,7 +425,7 @@ export function buildRunGraph(
   snapshot: RunSnapshot,
   files: readonly ParsedSessionFile[],
   bindings: RuntimeBindingsSnapshot,
-  confidenceFilter: LinkConfidence | 'all' = 'all',
+  confidenceFilter: LinkConfidence | 'all' | readonly LinkConfidence[] = 'all',
   nowMs = Date.now()
 ): RunGraphResponse {
   const lookup = buildSessionLookup(files)
@@ -917,10 +917,17 @@ export function buildRunGraph(
   rollup(runNode)
 
   // Apply confidence filter to Tree without mutating full summary stats
+  const confSet: Set<LinkConfidence> | null = Array.isArray(confidenceFilter)
+    ? confidenceFilter.length > 0
+      ? new Set(confidenceFilter)
+      : null
+    : confidenceFilter === 'all'
+      ? null
+      : new Set([confidenceFilter])
   function filterTree(node: TreeNodeDto): TreeNodeDto | null {
-    if (confidenceFilter === 'all') return node
+    if (!confSet) return node
     if (node.kind === 'dispatch' || node.kind === 'subagent') {
-      return node.confidence === confidenceFilter ? node : null
+      return confSet.has(node.confidence) ? node : null
     }
     const kept = node.children.map(filterTree).filter((x): x is TreeNodeDto => x !== null)
     if (node.kind === 'run') return { ...node, children: kept }

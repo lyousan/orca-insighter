@@ -3,7 +3,7 @@
  * Ensures zero `undefined` own keys on every returned DTO.
  */
 import { matchesWorkspaceScope, normalizeWorktreePath, STEP_DELTA_CAP_MS } from './metrics'
-import type { DispatchNode, LinkConfidence, ParsedSessionFile } from './model'
+import type { AgentProvider, DispatchNode, LinkConfidence, ParsedSessionFile, SessionStatus } from './model'
 import type {
   RequestRowDto,
   RequestsPageResponse,
@@ -34,6 +34,50 @@ export interface RequestsQueryMeta {
   activeWorkspacePath: string | null
   childWorktreePaths?: readonly string[]
   sessionLinks?: ReadonlyMap<string, SessionLinkMeta>
+  sessionLiveStatuses?: ReadonlyMap<string, { state: string; updatedAt: number }>
+}
+
+const VALID_PROVIDERS = new Set<AgentProvider>(['codex', 'pi', 'agy'])
+const VALID_STATUSES = new Set<SessionStatus>(['active', 'waiting', 'completed', 'error'])
+const VALID_CONFS = new Set<LinkConfidence>(['exact', 'inferred', 'unlinked'])
+
+function buildFilterSet<T extends string>(
+  arr: readonly T[] | undefined,
+  single: T | 'all' | undefined,
+  valid: ReadonlySet<T>
+): Set<T> | null {
+  if (Array.isArray(arr)) {
+    const clean = arr.filter((v): v is T => valid.has(v))
+    if (clean.length > 0) return new Set(clean)
+  }
+  if (single && single !== 'all' && valid.has(single)) {
+    return new Set([single])
+  }
+  return null
+}
+
+function isChronological(reqs: readonly { timestamp: number }[]): boolean {
+  for (let i = 1; i < reqs.length; i++) {
+    if (reqs[i].timestamp < reqs[i - 1].timestamp) return false
+  }
+  return true
+}
+
+function resolveSessionStatus(
+  file: ParsedSessionFile,
+  liveStatus: { state: string; updatedAt: number } | undefined,
+  nowMs: number
+): SessionStatus {
+  if (liveStatus && nowMs - liveStatus.updatedAt <= 300_000) {
+    if (liveStatus.state === 'working') return 'active'
+    if (liveStatus.state === 'waiting' || liveStatus.state === 'blocked') return 'waiting'
+    if (liveStatus.state === 'done') return 'completed'
+  }
+  if (file.session.lastStatus === 'error') return 'error'
+  if (file.session.lastStatus === 'active' && nowMs - file.mtimeMs <= 300_000) return 'active'
+  if (file.session.lastStatus === 'completed') return 'completed'
+  if (nowMs - file.mtimeMs <= 120_000) return 'active'
+  return 'completed'
 }
 
 export function encodeCursor(offset: number): string {
@@ -122,25 +166,32 @@ export function querySessions(
   const scope = requestedScope === 'workspace' && meta.activeWorkspacePath ? 'workspace' : 'all'
   const wsFilter = scope === 'workspace' ? normalizeWorktreePath(meta.activeWorkspacePath) : null
   const childPaths = meta.childWorktreePaths ?? []
-  const agentFilter = query?.agent && query.agent !== 'all' ? query.agent : 'all'
+  const agentSet = buildFilterSet(query?.agents, query?.agent, VALID_PROVIDERS)
   const modelFilter = query?.model?.trim() || null
   const worktreeFilter = normalizeWorktreePath(query?.worktree)
   const sort = normalizeSessionsSort(query?.sort)
   const limit = Math.max(1, Math.min(MAX_PAGE_LIMIT, Math.round(query?.limit ?? DEFAULT_SESSIONS_LIMIT)))
 
   const childSessionsMap = buildChildSessionsMap(files)
+  const statusSet = buildFilterSet(query?.statuses, query?.status, VALID_STATUSES)
+  const confSet = buildFilterSet(query?.confidences, query?.confidence, VALID_CONFS)
+  const statusCounts: Record<SessionStatus, number> = { active: 0, waiting: 0, completed: 0, error: 0 }
+  const confidenceCounts: Record<LinkConfidence, number> = { exact: 0, inferred: 0, unlinked: 0 }
   const items: SessionSummaryDto[] = []
 
   for (const file of files) {
     if ((file.session.endedAt ?? file.mtimeMs) < cutoffMs) continue
     const cwd = normalizeWorktreePath(file.session.cwd)
     if (!matchesWorkspaceScope(cwd, scope, wsFilter, childPaths, worktreeFilter)) continue
-    if (agentFilter !== 'all' && file.provider !== agentFilter) continue
+    if (agentSet && !agentSet.has(file.provider)) continue
 
-    const orderedReqs = [...file.requests]
-      .filter((r) => r.timestamp >= cutoffMs && (!modelFilter || r.model === modelFilter))
-      .sort((a, b) => a.timestamp - b.timestamp)
-    if (orderedReqs.length === 0) continue
+    const filteredReqs = file.requests.filter(
+      (r) => r.timestamp >= cutoffMs && (!modelFilter || r.model === modelFilter)
+    )
+    if (filteredReqs.length === 0) continue
+    const orderedReqs = isChronological(filteredReqs)
+      ? filteredReqs
+      : [...filteredReqs].sort((a, b) => a.timestamp - b.timestamp)
 
     let inputTokens = 0
     let outputTokens = 0
@@ -187,10 +238,21 @@ export function querySessions(
     const endedAt = orderedReqs[orderedReqs.length - 1].timestamp
     const wallMs = Math.max(endedAt - startedAt, activeMs)
     const link = meta.sessionLinks?.get(file.session.sessionId) ?? null
+    const confidence: LinkConfidence = link ? link.confidence : 'unlinked'
+    const status = resolveSessionStatus(
+      file,
+      meta.sessionLiveStatuses?.get(file.session.sessionId),
+      nowMs
+    )
+    statusCounts[status]++
+    confidenceCounts[confidence]++
+    if (statusSet && !statusSet.has(status)) continue
+    if (confSet && !confSet.has(confidence)) continue
 
     items.push({
       sessionId: file.session.sessionId,
       provider: file.provider,
+      status,
       cwd,
       branch: file.session.branch ?? null,
       models: [...modelCounts.keys()],
@@ -213,7 +275,7 @@ export function querySessions(
       contextCurve: sampleContextCurve(orderedReqs, ctxWin),
       parentSessionId: file.session.parentSessionId ?? null,
       childSessionIds: childSessionsMap.get(file.session.sessionId) ?? [],
-      confidence: link ? link.confidence : 'unlinked',
+      confidence,
       linkSource: link ? link.linkSource : 'session_only',
       dispatchId: link ? link.dispatchId : null,
       taskId: link ? link.taskId : null,
@@ -233,6 +295,8 @@ export function querySessions(
     items: items.slice(0, limit),
     totalMatched: items.length,
     sort,
+    statusCounts,
+    confidenceCounts,
   }
 }
 
@@ -255,7 +319,7 @@ export function queryRequests(
   const scope = requestedScope === 'workspace' && meta.activeWorkspacePath ? 'workspace' : 'all'
   const wsFilter = scope === 'workspace' ? normalizeWorktreePath(meta.activeWorkspacePath) : null
   const childPaths = meta.childWorktreePaths ?? []
-  const agentFilter = query?.agent && query.agent !== 'all' ? query.agent : 'all'
+  const agentSet = buildFilterSet(query?.agents, query?.agent, VALID_PROVIDERS)
   const modelFilter = query?.model?.trim() || null
   const worktreeFilter = normalizeWorktreePath(query?.worktree)
   const sort = normalizeSort(query?.sort)
@@ -270,12 +334,14 @@ export function queryRequests(
     if (sessionFilter && !sessionFilter.has(file.session.sessionId)) continue
     const cwd = normalizeWorktreePath(file.session.cwd)
     if (!sessionFilter && !matchesWorkspaceScope(cwd, scope, wsFilter, childPaths, worktreeFilter)) continue
-    if (agentFilter !== 'all' && file.provider !== agentFilter) continue
+    if (agentSet && !agentSet.has(file.provider)) continue
 
     const ctxWin = file.session.contextWindow ?? null
     const children = childSessionsMap.get(file.session.sessionId) ?? []
     const link = meta.sessionLinks?.get(file.session.sessionId) ?? null
-    const orderedReqs = [...file.requests].sort((a, b) => a.timestamp - b.timestamp)
+    const orderedReqs = isChronological(file.requests)
+      ? file.requests
+      : [...file.requests].sort((a, b) => a.timestamp - b.timestamp)
     let prevCtx: number | null = null
 
     for (const r of orderedReqs) {
