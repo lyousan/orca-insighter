@@ -11,6 +11,8 @@ import type { OverviewQuery, OverviewResponse, RunsListResponse, StatusResponse,
 import { OrcaCliCollector } from './collectors/orca-cli'
 import { getAgySqliteMode, probeAgySqliteMode } from './collectors/parsers/agy'
 import { WorktreeSpaceCollector } from './collectors/worktree-space'
+import { bodapiPreset } from './presets/bodapi'
+import { defaultPreset } from './presets/default'
 import { IndexStore, type IndexRoots } from './store/index-store'
 import { RuntimeTracker } from './store/runtime-tracker'
 
@@ -325,8 +327,18 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
           ? input.confidence
           : 'all'
       const graph = buildRunGraph(snap, store.getFiles(), tracker.snapshot(), pricingTable, conf)
-      recordSessionLinksFromTree(graph.run.runId, graph.tree, null)
-      return graph
+      const mode = input.presetMode === 'bodapi' || input.presetMode === 'off' ? input.presetMode : 'auto'
+      const preset =
+        mode === 'off'
+          ? defaultPreset
+          : mode === 'bodapi'
+            ? bodapiPreset
+            : bodapiPreset.detect(snap, graph)
+              ? bodapiPreset
+              : defaultPreset
+      const enriched = preset.apply(graph, snap)
+      recordSessionLinksFromTree(enriched.run.runId, enriched.tree, null)
+      return enriched
     }),
     orca.panels.handle('insight.requests', async (input) => {
       if (store.lastScanAt === null) {

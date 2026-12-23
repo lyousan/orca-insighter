@@ -1011,6 +1011,8 @@ export function buildRunGraph(
 
   return {
     generatedAt: nowMs,
+    presetId: 'default',
+    retrospective: null,
     run: runOut,
     summary: {
       taskCount: snapshot.tasks.length,

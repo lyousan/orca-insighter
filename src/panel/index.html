@@ -701,6 +701,17 @@
       .req-drill-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); background: var(--accent-soft); color: var(--fg); font-size: 10px; font-weight: 500; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .req-pager { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 2px; font-size: 10.5px; color: var(--muted); }
       .toast { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 60; padding: 5px 11px; border-radius: 999px; background: var(--fg); color: var(--bg); font-size: 11px; font-weight: 600; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3); pointer-events: none; }
+
+      /* Phase 4: bodapi Wave Retrospective Card */
+      .retro-card { gap: 6px; border-color: color-mix(in srgb, var(--accent) 28%, var(--border)); }
+      .retro-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; user-select: none; min-width: 0; }
+      .retro-title-wrap { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }
+      .retro-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+      .retro-kpi { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 5px 7px; display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+      .retro-kpi-k { font-size: 9.5px; color: var(--subtle); }
+      .retro-kpi-v { font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .retro-kpi-s { font-size: 9.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .preset-toggle { margin-left: auto; }
     </style>
   </head>
   <body>
@@ -761,6 +772,7 @@
             <button class="chip" data-conf="exact" type="button"><span class="conf-dot exact"></span>Exact</button>
             <button class="chip" data-conf="inferred" type="button"><span class="conf-dot inferred"></span>Inferred</button>
             <button class="chip" data-conf="unlinked" type="button"><span class="conf-dot unlinked"></span>Unlinked</button>
+            <button id="btn-preset-mode" class="chip preset-toggle" type="button" title="切换 Preset 解析模式">Preset: 自动</button>
           </div>
         </div>
 
@@ -900,6 +912,28 @@
         <!-- Tab 2: Tree -->
         <section id="view-tree" class="hidden" style="display:flex;flex-direction:column;gap:7px;min-width:0;">
           <div id="run-summary-strip-tree" class="run-strip num">请选择 Run</div>
+          <div id="retro-card" class="card retro-card hidden">
+            <div id="retro-head" class="retro-head">
+              <div class="retro-title-wrap">
+                <span id="retro-chev" class="tree-chev">▾</span>
+                <span class="card-title">Wave 复盘 · bodapi</span>
+                <span id="retro-scope-badge" class="badge num"></span>
+              </div>
+              <span id="retro-match-badge" class="badge good num"></span>
+            </div>
+            <div id="retro-body" style="display:flex;flex-direction:column;gap:6px;">
+              <div id="retro-grid" class="retro-grid num"></div>
+              <div class="card-head">
+                <span class="note">成本与轮次分布</span>
+                <div class="dim-tabs" role="group" aria-label="复盘维度">
+                  <button class="dim-btn active" data-retrotab="matrix" type="button">Role×Model</button>
+                  <button class="dim-btn" data-retrotab="role" type="button">Role</button>
+                  <button class="dim-btn" data-retrotab="ticket" type="button">Ticket</button>
+                </div>
+              </div>
+              <div id="retro-list" class="rank-list"></div>
+            </div>
+          </div>
           <div id="tree-root" class="card tree-card">
             <div class="empty-state">切换到 Tree 时自动采集 Orca 编排树…</div>
           </div>
@@ -1002,6 +1036,10 @@
         wtLoadedPath: '',
         wtDiskLoading: false,
         toastTimer: null,
+        // Phase 4 state
+        presetMode: 'auto',
+        retroCollapsed: false,
+        retroTab: 'matrix',
       }
 
       const $ = (id) => document.getElementById(id)
@@ -1692,11 +1730,123 @@
         }
       }
 
+      function presetModeLabel(mode) {
+        if (mode === 'bodapi') return 'Preset: bodapi'
+        if (mode === 'off') return 'Preset: 通用'
+        return 'Preset: 自动'
+      }
+
+      function renderRetrospective(graph) {
+        const card = $('retro-card')
+        const r = graph.retrospective
+        if (!r) {
+          card.classList.add('hidden')
+          return
+        }
+        card.classList.remove('hidden')
+        $('retro-chev').textContent = state.retroCollapsed ? '▸' : '▾'
+        $('retro-body').classList.toggle('hidden', state.retroCollapsed)
+
+        const scopeParts = []
+        if (r.waves.length) scopeParts.push(`W${r.waves.slice(0, 2).join(',')}`)
+        if (r.issues.length) scopeParts.push(`#${r.issues[0]}` + (r.issues.length > 1 ? `+${r.issues.length - 1}` : ''))
+        if (r.prs.length) scopeParts.push(`PR#${r.prs[0]}`)
+        $('retro-scope-badge').textContent = scopeParts.join(' · ') || 'bodapi'
+        $('retro-match-badge').textContent = `${r.matchedTasks}/${r.totalTasks}`
+
+        const grid = $('retro-grid')
+        const waitText = r.waitRatioPct === null ? '—' : `${r.waitRatioPct.toFixed(1)}%`
+        grid.innerHTML =
+          `<div class="retro-kpi">` +
+          `<span class="retro-kpi-k">返修轮次</span>` +
+          `<span class="retro-kpi-v">${r.fixerTaskCount} 次返修 · ↻${r.followUpCount}</span>` +
+          `<span class="retro-kpi-s">retry ${r.retryCount}` + (r.maxRound > 0 ? ` · max R${r.maxRound}` : '') + `</span>` +
+          `</div>` +
+          `<div class="retro-kpi">` +
+          `<span class="retro-kpi-k">独审 / 增审</span>` +
+          `<span class="retro-kpi-v">独审 ${r.fullReviewCount} · 增审 ${r.incrementalReviewCount}</span>` +
+          `<span class="retro-kpi-s">共 ${r.fullReviewCount + r.incrementalReviewCount} 轮审查任务</span>` +
+          `</div>` +
+          `<div class="retro-kpi">` +
+          `<span class="retro-kpi-k">等待占比</span>` +
+          `<span class="retro-kpi-v">${waitText}</span>` +
+          `<span class="retro-kpi-s">Active ${fmtDuration(graph.summary.activeMs)} / Wall ${fmtDuration(graph.summary.wallMs)}</span>` +
+          `</div>` +
+          `<div class="retro-kpi">` +
+          `<span class="retro-kpi-k">对账与票据</span>` +
+          `<span class="retro-kpi-v">${r.tickets.length} 票 · ${r.bodapiMarkerCount} 标记</span>` +
+          `<span class="retro-kpi-s">${r.prs.length ? `PR ${r.prs.length} 个` : '无显式 PR 号'}</span>` +
+          `</div>`
+
+        const list = $('retro-list')
+        list.innerHTML = ''
+        let rows = []
+        if (state.retroTab === 'role') {
+          rows = r.roleBreakdown.map((x) => ({
+            label: x.role,
+            provider: undefined,
+            tokens: x.tokens,
+            costUsd: x.costUsd,
+            costKind: x.costKind,
+            sub: `${x.sharePct}% · ${x.tasks} 任务 · ${x.dispatches} disp · ${fmtDuration(x.activeMs)}`,
+          }))
+        } else if (state.retroTab === 'ticket') {
+          rows = r.ticketBreakdown.map((x) => ({
+            label: x.ticket + (x.wave ? ` (W${x.wave})` : ''),
+            provider: undefined,
+            tokens: x.tokens,
+            costUsd: x.costUsd,
+            costKind: x.costUsd > 0 ? 'estimated' : 'unknown',
+            sub: `${x.tasks} 任务 · 返修 ${x.reworkCount} · 审查 ${x.reviewCount}`,
+          }))
+        } else {
+          rows = r.roleAgentModelMatrix.map((x) => ({
+            label: `${x.role} · ${x.provider}/${x.model}`,
+            provider: x.provider === 'codex' || x.provider === 'agy' || x.provider === 'pi' ? x.provider : undefined,
+            tokens: x.tokens,
+            costUsd: x.costUsd,
+            costKind: x.costKind,
+            sub: `${x.sharePct}% · ${x.dispatches} disp · ${fmtDuration(x.activeMs)}`,
+          }))
+        }
+        if (rows.length === 0) {
+          list.innerHTML = `<div class="note">暂无可展示的复盘明细。</div>`
+          return
+        }
+        const maxTok = Math.max(1, ...rows.map((x) => x.tokens))
+        for (const row of rows.slice(0, 10)) {
+          const el = document.createElement('div')
+          el.className = 'rank-row'
+          const top = document.createElement('div')
+          top.className = 'rank-top'
+          const name = document.createElement('span')
+          name.className = 'rank-name'
+          name.textContent = row.label
+          const meta = document.createElement('span')
+          meta.className = 'rank-meta num'
+          const cp = row.costKind === 'estimated' || row.costKind === 'mixed' ? '~' : ''
+          meta.innerHTML = `<span>${fmtTokens(row.tokens)}</span><span class="rank-cost">${row.costKind === 'unknown' ? '未知' : cp + fmtUsd(row.costUsd)}</span>`
+          top.append(name, meta)
+          const bg = document.createElement('div')
+          bg.className = 'rank-bar-bg'
+          const fill = document.createElement('div')
+          fill.className = 'rank-bar-fill'
+          fill.style.width = Math.max(2, Math.round((row.tokens / maxTok) * 100)) + '%'
+          fill.style.background = providerColor(row.provider)
+          bg.appendChild(fill)
+          const sub = document.createElement('div')
+          sub.className = 'rank-sub num'
+          sub.textContent = row.sub
+          el.append(top, bg, sub)
+          list.appendChild(el)
+        }
+      }
+
       async function loadRunGraph(force = false) {
         if (!state.selectedRunId || state.loadingGraph) return
         state.loadingGraph = true
         try {
-          const req = { runId: state.selectedRunId }
+          const req = { runId: state.selectedRunId, presetMode: state.presetMode }
           if (state.confFilter !== 'all') req.confidence = state.confFilter
           if (force) req.force = true
           const graph = await orca.plugin.request('insight.runGraph', req)
@@ -1710,6 +1860,7 @@
             for (const ch of graph.tree.children.slice(0, 12)) state.expanded.add(ch.id)
           }
           renderRunStrip(graph)
+          renderRetrospective(graph)
           renderTree(graph)
           renderTimeline(graph)
           renderWarnings()
@@ -1739,6 +1890,14 @@
         if (node.provider) badges.appendChild(mkBadge(node.provider + (node.model ? ` · ${node.model}` : '')))
         if (node.reworkCount > 0) badges.appendChild(mkBadge(`返修链 ↻${node.reworkCount}`, 'warn'))
         if (node.isRetry) badges.appendChild(mkBadge('Retry', 'warn'))
+        if (node.presetMeta) {
+          const pm = node.presetMeta
+          if (pm.wave !== undefined) badges.appendChild(mkBadge(`W${pm.wave}`))
+          if (pm.issue !== undefined) badges.appendChild(mkBadge(`#${pm.issue}`))
+          if (pm.pr !== undefined) badges.appendChild(mkBadge(`PR#${pm.pr}`))
+          if (pm.role) badges.appendChild(mkBadge(pm.role))
+          if (pm.round !== undefined) badges.appendChild(mkBadge(`R${pm.round}`, 'warn'))
+        }
 
         const costPrefix = node.costKind === 'estimated' || node.costKind === 'mixed' ? '~' : ''
         const kv = [
@@ -1767,7 +1926,6 @@
         if (node.followUpOf) extra.push(`续派自: ${node.followUpOf}`)
         if (node.retryOf) extra.push(`重试自: ${node.retryOf}`)
         if (node.waitingOnHuman) extra.push(`等待人工: ${node.waitingOnHuman}`)
-        if (node.presetMeta) extra.push(`Meta: ${JSON.stringify(node.presetMeta)}`)
         $('drawer-extra').textContent = extra.join(' · ')
 
         $('drawer-jump-peer').textContent = state.tab === 'timeline' ? '定位到 Tree' : '定位到 Timeline'
@@ -2125,6 +2283,24 @@
           void loadRunGraph(false)
         })
       })
+      $('btn-preset-mode').addEventListener('click', () => {
+        const order = ['auto', 'bodapi', 'off']
+        state.presetMode = order[(order.indexOf(state.presetMode) + 1) % order.length]
+        $('btn-preset-mode').textContent = presetModeLabel(state.presetMode)
+        if (window.orca && orca.storage) void orca.storage.set('ui:presetMode', state.presetMode).catch(() => {})
+        void loadRunGraph(false)
+      })
+      $('retro-head').addEventListener('click', () => {
+        state.retroCollapsed = !state.retroCollapsed
+        if (state.lastGraph) renderRetrospective(state.lastGraph)
+      })
+      document.querySelectorAll('.dim-btn[data-retrotab]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.retroTab = btn.dataset.retrotab
+          document.querySelectorAll('.dim-btn[data-retrotab]').forEach((b) => b.classList.toggle('active', b === btn))
+          if (state.lastGraph) renderRetrospective(state.lastGraph)
+        })
+      })
       document.querySelectorAll('.dim-btn[data-reqsort]').forEach((btn) => {
         btn.addEventListener('click', () => {
           state.reqSort = btn.dataset.reqsort
@@ -2225,6 +2401,15 @@
         orca.plugin.on('insight.updated', () => {
           if (state.tab === 'overview') void loadOverview()
         })
+      }
+
+      if (window.orca && orca.storage) {
+        orca.storage.get('ui:presetMode').then((v) => {
+          if (v === 'auto' || v === 'bodapi' || v === 'off') {
+            state.presetMode = v
+            $('btn-preset-mode').textContent = presetModeLabel(v)
+          }
+        }).catch(() => {})
       }
 
       void loadOverview()

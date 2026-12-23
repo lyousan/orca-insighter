@@ -220,8 +220,69 @@ export interface GateDto {
   resolvedAt: number | null
 }
 
+export type PresetId = 'default' | 'bodapi'
+export type PresetMode = 'auto' | 'bodapi' | 'off'
+export type ReviewKind = 'full' | 'incremental'
+
+export interface RoleMetricRow {
+  role: string
+  tasks: number
+  dispatches: number
+  tokens: number
+  costUsd: number
+  costKind: 'reported' | 'estimated' | 'mixed' | 'unknown'
+  activeMs: number
+  sharePct: number
+}
+
+export interface RoleAgentModelRow {
+  role: string
+  provider: string
+  model: string
+  tasks: number
+  dispatches: number
+  tokens: number
+  costUsd: number
+  costKind: 'reported' | 'estimated' | 'mixed' | 'unknown'
+  activeMs: number
+  sharePct: number
+}
+
+export interface TicketRetroRow {
+  ticket: string
+  wave: string | null
+  tasks: number
+  reworkCount: number
+  reviewCount: number
+  tokens: number
+  costUsd: number
+}
+
+export interface WaveRetrospectiveDto {
+  presetId: 'bodapi'
+  matchedTasks: number
+  totalTasks: number
+  waves: string[]
+  issues: number[]
+  tickets: number[]
+  prs: number[]
+  bodapiMarkerCount: number
+  fixerTaskCount: number
+  followUpCount: number
+  retryCount: number
+  maxRound: number
+  fullReviewCount: number
+  incrementalReviewCount: number
+  waitRatioPct: number | null
+  roleBreakdown: RoleMetricRow[]
+  roleAgentModelMatrix: RoleAgentModelRow[]
+  ticketBreakdown: TicketRetroRow[]
+}
+
 export interface RunGraphResponse {
   generatedAt: number
+  presetId: PresetId
+  retrospective: WaveRetrospectiveDto | null
   run: {
     runId: string
     objective: string
@@ -342,7 +403,7 @@ declare module 'orca' {
     'insight.status': { output: StatusResponse }
     'insight.runs': { input: { limit?: number; force?: boolean } | undefined; output: RunsListResponse }
     'insight.runGraph': {
-      input: { runId: string; confidence?: LinkConfidence | 'all'; force?: boolean }
+      input: { runId: string; confidence?: LinkConfidence | 'all'; presetMode?: PresetMode; force?: boolean }
       output: RunGraphResponse
     }
     'insight.requests': { input: RequestsQuery | undefined; output: RequestsPageResponse }

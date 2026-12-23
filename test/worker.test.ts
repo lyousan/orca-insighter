@@ -130,9 +130,27 @@ test('worker runtime serves overview/status DTOs under 1 MiB and passes hooks un
 
     const graphRes = (await worker.request('insight.runGraph', { runId: 'run_t1' })) as {
       summary: { exactCount: number; tokens: number }
+      presetId: string
+      retrospective: unknown
     }
     assert.equal(graphRes.summary.exactCount, 1)
     assert.ok(graphRes.summary.tokens > 0)
+    assert.equal(graphRes.presetId, 'default')
+    assert.equal(graphRes.retrospective, null)
+
+    const bodapiGraph = (await worker.request('insight.runGraph', { runId: 'run_t1', presetMode: 'bodapi' })) as {
+      presetId: string
+      retrospective: { presetId: string } | null
+    }
+    assert.equal(bodapiGraph.presetId, 'bodapi')
+    assert.equal(bodapiGraph.retrospective?.presetId, 'bodapi')
+
+    const offGraph = (await worker.request('insight.runGraph', { runId: 'run_t1', presetMode: 'off' })) as {
+      presetId: string
+      retrospective: unknown
+    }
+    assert.equal(offGraph.presetId, 'default')
+    assert.equal(offGraph.retrospective, null)
 
     const reqRes = (await worker.request('insight.requests', { scope: 'all', sessionIds: ['sess_codex_001'], limit: 10 })) as {
       items: Array<{ sessionId: string; runId: string | null; confidence: string }>
