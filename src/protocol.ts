@@ -1,7 +1,7 @@
 /**
  * Shared panel <-> worker contract, declared once via `declare module 'orca'`.
  */
-import type { AgentProvider, CostKind, DispatchNode, DurationKind, LinkConfidence, PresetMeta, RelationEdge } from './domain/model'
+import type { AgentProvider, DispatchNode, DurationKind, LinkConfidence, PresetMeta, RelationEdge } from './domain/model'
 
 export type OverviewScope = 'workspace' | 'all'
 export type RankingDimension = 'agent' | 'model' | 'worktree' | 'session'
@@ -12,6 +12,7 @@ export interface OverviewQuery {
   agent?: AgentProvider | 'all'
   model?: string | null
   worktree?: string | null
+  sessionId?: string | null
 }
 
 export interface OverviewKpis {
@@ -23,19 +24,9 @@ export interface OverviewKpis {
   totalTokens: number
   /** null when (input + cacheRead + cacheWrite) === 0 */
   cacheHitRate: number | null
-  totalCostUsd: number
-  reportedCostUsd: number
-  estimatedCostUsd: number
-  unknownCostRequests: number
-  unknownModels: string[]
   wallMs: number
   activeMs: number
   waitMs: number
-  peakContextUsed: number | null
-  peakContextWindow: number | null
-  peakContextPct: number | null
-  transcriptBytes: number
-  artifactsBytes: number
   sessionCount: number
   requestCount: number
 }
@@ -46,19 +37,21 @@ export interface RankingRow {
   sublabel?: string
   provider?: AgentProvider
   tokens: number
-  costUsd: number
-  costKind: 'reported' | 'estimated' | 'mixed' | 'unknown'
   requests: number
   sessions: number
   sharePct: number
 }
 
-export interface ContextCurvePoint {
-  timestamp: number
-  contextUsed: number
-  contextPct: number | null
-  provider: AgentProvider
+export interface WorkspaceFilterOption {
+  path: string
+  label: string
+  kind: 'self' | 'child_worktree' | 'subdir' | 'workspace'
+}
+
+export interface SessionFilterOption {
   sessionId: string
+  label: string
+  provider: AgentProvider
 }
 
 export interface OverviewResponse {
@@ -67,20 +60,23 @@ export interface OverviewResponse {
   historyDays: number
   activeWorkspacePath: string | null
   activeWorkspaceName: string | null
+  activeWorkspaceBranch: string | null
   filters: {
     agent: AgentProvider | 'all'
     model: string | null
     worktree: string | null
+    sessionId: string | null
   }
   kpis: OverviewKpis
-  contextCurve: ContextCurvePoint[]
   rankings: Record<RankingDimension, RankingRow[]>
   filterOptions: {
     models: string[]
     worktrees: string[]
+    worktreeOptions: WorkspaceFilterOption[]
+    worktreeMode: 'children' | 'all'
+    sessions: SessionFilterOption[]
   }
   warnings: {
-    pricingOverrideError: string | null
     parseErrors: number
     truncatedWorktrees: boolean
   }
@@ -116,13 +112,12 @@ export interface StatusResponse {
   indexedSessions: number
   indexedRequests: number
   parseErrors: number
-  pricingOverrideError: string | null
   inProgress: boolean
   rssMb: number
 }
 
 export interface InsightUpdatedEvent {
-  reason: 'scan' | 'workspace' | 'settings'
+  reason: 'scan' | 'workspace' | 'settings' | 'space'
   timestamp: number
   statusBarText: string
 }
@@ -140,14 +135,30 @@ export interface RunSummary {
   exactCount: number
   inferredCount: number
   unlinkedCount: number
+  workspacePaths: string[]
   presetMeta?: PresetMeta
 }
 
 export interface RunsListResponse {
   generatedAt: number
+  scope: OverviewScope
+  activeWorkspacePath: string | null
+  activeWorkspaceName: string | null
+  totalRunsCount: number
   runs: RunSummary[]
   totalWorkers: number
   warnings: string[]
+}
+
+export interface SyncWorkspaceInput {
+  context?: { workspaceId?: string; branch?: string; displayName?: string } | null
+}
+
+export interface SyncWorkspaceResponse {
+  activeWorkspacePath: string | null
+  activeWorkspaceName: string | null
+  activeWorkspaceBranch: string | null
+  changed: boolean
 }
 
 export interface TreeNodeDto {
@@ -173,8 +184,6 @@ export interface TreeNodeDto {
   activeMs: number
   waitMs: number
   tokens: number
-  costUsd: number
-  costKind: 'reported' | 'estimated' | 'mixed' | 'unknown'
   requestCount: number
   sessionId: string | null
   workspacePath: string | null
@@ -196,15 +205,19 @@ export interface TimelineLane {
   title: string
   groupAgent: string
   groupWorktree: string
+  provider?: AgentProvider
+  model?: string
   status: string
   confidence: LinkConfidence
+  reworkCount: number
+  isFollowUp: boolean
+  isRetry: boolean
   startedAt: number | null
   endedAt: number | null
   wallMs: number
   activeMs: number
   waitMs: number
   tokens: number
-  costUsd: number
   segments: TimelineSegment[]
   deps: string[]
   followUpOf: string | null
@@ -229,8 +242,6 @@ export interface RoleMetricRow {
   tasks: number
   dispatches: number
   tokens: number
-  costUsd: number
-  costKind: 'reported' | 'estimated' | 'mixed' | 'unknown'
   activeMs: number
   sharePct: number
 }
@@ -242,8 +253,6 @@ export interface RoleAgentModelRow {
   tasks: number
   dispatches: number
   tokens: number
-  costUsd: number
-  costKind: 'reported' | 'estimated' | 'mixed' | 'unknown'
   activeMs: number
   sharePct: number
 }
@@ -255,7 +264,6 @@ export interface TicketRetroRow {
   reworkCount: number
   reviewCount: number
   tokens: number
-  costUsd: number
 }
 
 export interface WaveRetrospectiveDto {
@@ -302,8 +310,6 @@ export interface RunGraphResponse {
     retryCount: number
     gateCount: number
     tokens: number
-    costUsd: number
-    costKind: 'reported' | 'estimated' | 'mixed' | 'unknown'
     wallMs: number
     activeMs: number
     waitMs: number
@@ -321,7 +327,7 @@ export interface RunGraphResponse {
 
 // ---------- Phase 3: Per-Request Detail & On-Demand Worktree Space DTOs ----------
 
-export type RequestsSort = 'time_desc' | 'tokens_desc' | 'cost_desc' | 'context_spike'
+export type RequestsSort = 'time_desc' | 'tokens_desc' | 'duration_desc' | 'context_spike'
 
 export interface RequestsQuery {
   scope?: OverviewScope
@@ -329,6 +335,7 @@ export interface RequestsQuery {
   agent?: AgentProvider | 'all'
   model?: string | null
   worktree?: string | null
+  sessionId?: string | null
   sessionIds?: string[]
   sort?: RequestsSort
   cursor?: string | null
@@ -347,8 +354,7 @@ export interface RequestRowDto {
   outputTokens: number
   reasoningTokens: number
   totalTokens: number
-  costUsd: number | null
-  costKind: CostKind
+  cacheHitRate: number | null
   durationMs: number | null
   durationKind: DurationKind
   contextUsed: number | null
@@ -382,6 +388,16 @@ export interface WorktreeSpaceQuery {
   force?: boolean
 }
 
+export interface WorktreeSpacePoint {
+  timestamp: number
+  diskBytes: number
+  deltaBytes: number
+  filesChanged: number
+  insertions: number
+  deletions: number
+  untrackedFiles: number
+}
+
 export interface WorktreeSpaceResponse {
   workspacePath: string | null
   isGitRepo: boolean
@@ -390,10 +406,75 @@ export interface WorktreeSpaceResponse {
   insertions: number
   deletions: number
   untrackedFiles: number
+  filesChangedDelta: number | null
+  linesDelta: number | null
   diskBytes: number | null
+  diskDeltaBytes: number | null
+  diskSessionDeltaBytes: number | null
   diskMeasuredAt: number | null
+  history: WorktreeSpacePoint[]
+  pollIntervalSec: number
   checkedAt: number
   warning: string | null
+}
+
+// ---------- Sessions Dimension DTOs ----------
+
+export type SessionsSort = 'time_desc' | 'tokens_desc' | 'context_peak' | 'requests_desc'
+
+export interface SessionsQuery {
+  scope?: OverviewScope
+  days?: number
+  agent?: AgentProvider | 'all'
+  model?: string | null
+  worktree?: string | null
+  sort?: SessionsSort
+  limit?: number
+}
+
+export interface SessionContextPoint {
+  timestamp: number
+  contextUsed: number
+  contextPct: number | null
+}
+
+export interface SessionSummaryDto {
+  sessionId: string
+  provider: AgentProvider
+  cwd: string | null
+  branch: string | null
+  models: string[]
+  primaryModel: string | null
+  startedAt: number | null
+  endedAt: number | null
+  wallMs: number
+  activeMs: number
+  requestCount: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  reasoningTokens: number
+  totalTokens: number
+  cacheHitRate: number | null
+  peakContextUsed: number | null
+  contextWindow: number | null
+  peakContextPct: number | null
+  contextCurve: SessionContextPoint[]
+  parentSessionId: string | null
+  childSessionIds: string[]
+  confidence: LinkConfidence
+  linkSource: DispatchNode['linkSource'] | 'session_only'
+  dispatchId: string | null
+  taskId: string | null
+  runId: string | null
+}
+
+export interface SessionsListResponse {
+  generatedAt: number
+  items: SessionSummaryDto[]
+  totalMatched: number
+  sort: SessionsSort
 }
 
 declare module 'orca' {
@@ -401,12 +482,14 @@ declare module 'orca' {
     'insight.overview': { input: OverviewQuery | undefined; output: OverviewResponse }
     'insight.refresh': { input: { force?: boolean } | undefined; output: RefreshResult }
     'insight.status': { output: StatusResponse }
-    'insight.runs': { input: { limit?: number; force?: boolean } | undefined; output: RunsListResponse }
+    'insight.runs': { input: { limit?: number; force?: boolean; scope?: OverviewScope } | undefined; output: RunsListResponse }
+    'insight.syncWorkspace': { input: SyncWorkspaceInput | undefined; output: SyncWorkspaceResponse }
     'insight.runGraph': {
       input: { runId: string; confidence?: LinkConfidence | 'all'; presetMode?: PresetMode; force?: boolean }
       output: RunGraphResponse
     }
     'insight.requests': { input: RequestsQuery | undefined; output: RequestsPageResponse }
+    'insight.sessions': { input: SessionsQuery | undefined; output: SessionsListResponse }
     'insight.worktreeSpace': { input: WorktreeSpaceQuery | undefined; output: WorktreeSpaceResponse }
   }
   interface PluginPanelEvents {

@@ -61,11 +61,12 @@
         "maximum": 365
       },
       {
-        "key": "pricingOverridesJson",
-        "title": "Model pricing overrides (JSON)",
-        "type": "string",
-        "default": "{}",
-        "multiline": true
+        "key": "spacePollIntervalSec",
+        "title": "Workspace diff & disk poll interval (seconds)",
+        "type": "integer",
+        "default": 60,
+        "minimum": 15,
+        "maximum": 3600
       }
     ]
   }

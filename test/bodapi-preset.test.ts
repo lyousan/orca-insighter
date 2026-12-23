@@ -1,7 +1,6 @@
 import { assert, test } from 'orca/testing'
 import { buildRunGraph } from '../src/domain/join'
 import type { ParsedSessionFile } from '../src/domain/model'
-import { buildPricingTable } from '../src/domain/pricing'
 import type { RunSnapshot } from '../src/worker/collectors/orca-cli'
 import { bodapiPreset, parseBodapiMeta } from '../src/worker/presets/bodapi'
 import { defaultPreset } from '../src/worker/presets/default'
@@ -102,8 +101,6 @@ test('bodapiPreset detects bodapi runs, computes Wave retrospective, and respect
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
         reasoningTokens: 0,
-        costUsd: null,
-        costKind: 'unknown',
         durationMs: 30_000,
         durationKind: 'reported',
         contextUsed: 50_000,
@@ -171,7 +168,7 @@ test('bodapiPreset detects bodapi runs, computes Wave retrospective, and respect
     mkFile('s2', 'codex', 'gpt-5', 50_000),
   ]
 
-  const baseGraph = buildRunGraph(snapshot, files, new RuntimeTracker().snapshot(), buildPricingTable({}))
+  const baseGraph = buildRunGraph(snapshot, files, new RuntimeTracker().snapshot())
   assert.equal(baseGraph.presetId, 'default')
   assert.equal(baseGraph.retrospective, null)
 

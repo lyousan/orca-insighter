@@ -214,45 +214,22 @@ export function parseBodapiMeta(
   }
 }
 
-function combineCostKind(
-  reported: number,
-  estimated: number,
-  mixed: number,
-  unknown: number
-): 'reported' | 'estimated' | 'mixed' | 'unknown' {
-  if (reported === 0 && estimated === 0 && mixed === 0) return 'unknown'
-  if (mixed > 0 || (reported > 0 && estimated > 0)) return 'mixed'
-  if (reported > 0 && unknown === 0) return 'reported'
-  if (estimated > 0 && unknown === 0) return 'estimated'
-  return 'mixed'
-}
-
-interface CostAcc {
+interface MetricAcc {
   tasks: Set<string>
   dispatches: number
   tokens: number
-  costUsd: number
-  reported: number
-  estimated: number
-  mixed: number
-  unknown: number
   activeMs: number
 }
 
-function addCostAcc(acc: CostAcc, taskId: string, node: TreeNodeDto): void {
+function addMetricAcc(acc: MetricAcc, taskId: string, node: TreeNodeDto): void {
   acc.tasks.add(taskId)
   acc.dispatches++
   acc.tokens += node.tokens
-  acc.costUsd += node.costUsd
   acc.activeMs += node.activeMs
-  if (node.costKind === 'reported') acc.reported++
-  else if (node.costKind === 'estimated') acc.estimated++
-  else if (node.costKind === 'mixed') acc.mixed++
-  else acc.unknown++
 }
 
-function newAcc(): CostAcc {
-  return { tasks: new Set(), dispatches: 0, tokens: 0, costUsd: 0, reported: 0, estimated: 0, mixed: 0, unknown: 0, activeMs: 0 }
+function newAcc(): MetricAcc {
+  return { tasks: new Set(), dispatches: 0, tokens: 0, activeMs: 0 }
 }
 
 export const bodapiPreset: PresetAdapter = {
@@ -287,9 +264,9 @@ export const bodapiPreset: PresetAdapter = {
     let fullReviewCount = 0
     let incrementalReviewCount = 0
 
-    const roleMap = new Map<string, CostAcc>()
-    const matrixMap = new Map<string, { role: string; provider: string; model: string; acc: CostAcc }>()
-    const ticketMap = new Map<string, { wave: string | null; tasks: Set<string>; reworkCount: number; reviewCount: number; tokens: number; costUsd: number }>()
+    const roleMap = new Map<string, MetricAcc>()
+    const matrixMap = new Map<string, { role: string; provider: string; model: string; acc: MetricAcc }>()
+    const ticketMap = new Map<string, { wave: string | null; tasks: Set<string>; reworkCount: number; reviewCount: number; tokens: number }>()
 
     function walk(node: TreeNodeDto, inheritedMeta: PresetMeta | null, parentTaskId: string): TreeNodeDto {
       let nextNode: TreeNodeDto = { ...node }
@@ -333,7 +310,6 @@ export const bodapiPreset: PresetAdapter = {
               reworkCount: 0,
               reviewCount: 0,
               tokens: 0,
-              costUsd: 0,
             }
             ticketMap.set(tKey, tb)
           }
@@ -341,7 +317,6 @@ export const bodapiPreset: PresetAdapter = {
           if (parsed.meta.role === 'fixer' || node.isFollowUp || node.isRetry) tb.reworkCount++
           if (parsed.meta.role === 'reviewer') tb.reviewCount++
           tb.tokens += node.tokens
-          tb.costUsd += node.costUsd
         }
       } else if (node.kind === 'dispatch') {
         if (effectiveMeta) nextNode.presetMeta = { ...effectiveMeta }
@@ -354,7 +329,7 @@ export const bodapiPreset: PresetAdapter = {
           rAcc = newAcc()
           roleMap.set(role, rAcc)
         }
-        addCostAcc(rAcc, curTaskId, node)
+        addMetricAcc(rAcc, curTaskId, node)
 
         const mKey = `${role}::${provider}::${model}`
         let mEntry = matrixMap.get(mKey)
@@ -362,7 +337,7 @@ export const bodapiPreset: PresetAdapter = {
           mEntry = { role, provider, model, acc: newAcc() }
           matrixMap.set(mKey, mEntry)
         }
-        addCostAcc(mEntry.acc, curTaskId, node)
+        addMetricAcc(mEntry.acc, curTaskId, node)
       }
 
       if (node.children.length > 0) {
@@ -387,8 +362,6 @@ export const bodapiPreset: PresetAdapter = {
         tasks: acc.tasks.size,
         dispatches: acc.dispatches,
         tokens: acc.tokens,
-        costUsd: acc.costUsd,
-        costKind: combineCostKind(acc.reported, acc.estimated, acc.mixed, acc.unknown),
         activeMs: acc.activeMs,
         sharePct: totalTokens > 0 ? Math.round((acc.tokens / totalTokens) * 1000) / 10 : 0,
       }))
@@ -402,8 +375,6 @@ export const bodapiPreset: PresetAdapter = {
         tasks: acc.tasks.size,
         dispatches: acc.dispatches,
         tokens: acc.tokens,
-        costUsd: acc.costUsd,
-        costKind: combineCostKind(acc.reported, acc.estimated, acc.mixed, acc.unknown),
         activeMs: acc.activeMs,
         sharePct: totalTokens > 0 ? Math.round((acc.tokens / totalTokens) * 1000) / 10 : 0,
       }))
@@ -418,7 +389,6 @@ export const bodapiPreset: PresetAdapter = {
         reworkCount: t.reworkCount,
         reviewCount: t.reviewCount,
         tokens: t.tokens,
-        costUsd: t.costUsd,
       }))
       .sort((a, b) => b.tokens - a.tokens || b.reworkCount - a.reworkCount)
       .slice(0, MAX_TICKET_ROWS)

@@ -20,7 +20,6 @@ import type {
   PresetMeta,
   RelationEdge,
 } from './model'
-import { resolveRequestCost, type PricingTable } from './pricing'
 import type {
   GateDto,
   RunGraphResponse,
@@ -101,23 +100,15 @@ function sha256Prefix32(input: string): string {
   return crypto.createHash('sha256').update(input).digest('hex').slice(0, 32)
 }
 
-function combineCostKind(
-  reported: number,
-  estimated: number,
-  unknown: number
-): 'reported' | 'estimated' | 'mixed' | 'unknown' {
-  if (reported === 0 && estimated === 0) return 'unknown'
-  if (reported > 0 && estimated === 0 && unknown === 0) return 'reported'
-  if (estimated > 0 && reported === 0 && unknown === 0) return 'estimated'
-  return 'mixed'
+function friendlyProviderLabel(p: AgentProvider | undefined): string {
+  if (p === 'codex') return 'Codex'
+  if (p === 'agy') return 'Agy'
+  if (p === 'pi') return 'Pi'
+  return 'Agent'
 }
 
 interface SessionMetrics {
   tokens: number
-  costUsd: number
-  reportedCount: number
-  estimatedCount: number
-  unknownCount: number
   requestCount: number
   activeMs: number
   wallMs: number
@@ -128,12 +119,8 @@ interface SessionMetrics {
   segments: TimelineSegment[]
 }
 
-function computeSessionMetrics(file: ParsedSessionFile, pricingTable: PricingTable): SessionMetrics {
+function computeSessionMetrics(file: ParsedSessionFile): SessionMetrics {
   let tokens = 0
-  let costUsd = 0
-  let reportedCount = 0
-  let estimatedCount = 0
-  let unknownCount = 0
   let activeMs = 0
   let startedAt = file.session.startedAt
   let endedAt = file.session.endedAt
@@ -143,16 +130,6 @@ function computeSessionMetrics(file: ParsedSessionFile, pricingTable: PricingTab
   const sortedReqs = [...file.requests].sort((a, b) => a.timestamp - b.timestamp)
   for (const r of sortedReqs) {
     tokens += r.inputTokens + r.cacheReadTokens + r.cacheWriteTokens + r.outputTokens
-    const c = resolveRequestCost(r, pricingTable)
-    if (c.costKind === 'reported' && c.costUsd !== null) {
-      costUsd += c.costUsd
-      reportedCount++
-    } else if (c.costKind === 'estimated' && c.costUsd !== null) {
-      costUsd += c.costUsd
-      estimatedCount++
-    } else {
-      unknownCount++
-    }
     if (r.model) modelCounts.set(r.model, (modelCounts.get(r.model) ?? 0) + 1)
     const dur =
       typeof r.durationMs === 'number' && r.durationMs > 0
@@ -181,10 +158,6 @@ function computeSessionMetrics(file: ParsedSessionFile, pricingTable: PricingTab
   const waitMs = Math.max(0, wallMs - activeMs)
   return {
     tokens,
-    costUsd,
-    reportedCount,
-    estimatedCount,
-    unknownCount,
     requestCount: sortedReqs.length,
     activeMs,
     wallMs,
@@ -377,7 +350,8 @@ export function buildRunSummaries(
   runs: readonly RawRun[],
   workers: readonly RawWorker[],
   files: readonly ParsedSessionFile[],
-  bindings: RuntimeBindingsSnapshot
+  bindings: RuntimeBindingsSnapshot,
+  lineageRunWorkspaces?: ReadonlyMap<string, readonly string[]>
 ): RunSummary[] {
   const workersByRun = new Map<string, RawWorker[]>()
   for (const w of workers) {
@@ -391,51 +365,66 @@ export function buildRunSummaries(
 
   const lookup = buildSessionLookup(files)
 
-  return runs.map((r) => {
-    const rWorkers = workersByRun.get(r.id) ?? []
-    let exactCount = 0
-    let inferredCount = 0
-    let unlinkedCount = 0
-    for (const w of rWorkers) {
-      const hookExact = bindings.dispatchToSession.get(w.dispatchId)
-      const termSid = w.agentTerminalHandle ? bindings.terminalToSession.get(w.agentTerminalHandle) : undefined
-      if (hookExact || (termSid && lookup.bySessionId.has(termSid))) {
-        exactCount++
-        continue
+  return runs
+    .filter((r) => r.id !== 'run_unbound')
+    .map((r) => {
+      const rWorkers = workersByRun.get(r.id) ?? []
+      let exactCount = 0
+      let inferredCount = 0
+      let unlinkedCount = 0
+      const wsSet = new Set<string>()
+      const addWs = (raw: string | null | undefined) => {
+        const norm = normalizeWorktreePath(raw)
+        if (norm && wsSet.size < 8) wsSet.add(norm)
       }
-      const wsPath = workspacePathFromProjection(w.projection?.workspace?.id)
-      const prov = normalizeProvider(w.projection?.provider?.id)
-      const hasCand = wsPath
-        ? files.some((f) => {
-            if (prov && f.provider !== prov) return false
-            const cwd = normalizeWorktreePath(f.session.cwd)
-            return Boolean(cwd && (cwd === wsPath || cwd.startsWith(wsPath + '/')))
-          })
-        : false
-      if (hasCand) inferredCount++
-      else unlinkedCount++
-    }
-    const meta = parseSpecMeta(null, r.objective ?? null)
-    const summary: RunSummary = {
-      runId: r.id,
-      objective: r.objective || r.id,
-      startedAt: parseTimestampMs(r.created_at),
-      endedAt: parseTimestampMs(r.updated_at),
-      workerCount: rWorkers.length,
-      exactCount,
-      inferredCount,
-      unlinkedCount,
-    }
-    if (meta) summary.presetMeta = meta
-    return summary
-  })
+      const lineagePaths = lineageRunWorkspaces?.get(r.id)
+      if (lineagePaths) {
+        for (const lp of lineagePaths) addWs(lp)
+      }
+      for (const w of rWorkers) {
+        const wsPath = workspacePathFromProjection(w.projection?.workspace?.id)
+        addWs(wsPath)
+        const hookExact = bindings.dispatchToSession.get(w.dispatchId)
+        const termSid = w.agentTerminalHandle ? bindings.terminalToSession.get(w.agentTerminalHandle) : undefined
+        const matchedSid = hookExact?.sessionId ?? (termSid && lookup.bySessionId.has(termSid) ? termSid : undefined)
+        if (matchedSid) {
+          const matchedFile = lookup.bySessionId.get(matchedSid)
+          if (matchedFile?.session.cwd) addWs(matchedFile.session.cwd)
+          exactCount++
+          continue
+        }
+        const prov = normalizeProvider(w.projection?.provider?.id)
+        const hasCand = wsPath
+          ? files.some((f) => {
+              if (prov && f.provider !== prov) return false
+              const cwd = normalizeWorktreePath(f.session.cwd)
+              return Boolean(cwd && (cwd === wsPath || cwd.startsWith(wsPath + '/')))
+            })
+          : false
+        if (hasCand) inferredCount++
+        else unlinkedCount++
+      }
+      const meta = parseSpecMeta(null, r.objective ?? null)
+      const summary: RunSummary = {
+        runId: r.id,
+        objective: r.objective || r.id,
+        startedAt: parseTimestampMs(r.created_at),
+        endedAt: parseTimestampMs(r.updated_at),
+        workerCount: rWorkers.length,
+        exactCount,
+        inferredCount,
+        unlinkedCount,
+        workspacePaths: [...wsSet],
+      }
+      if (meta) summary.presetMeta = meta
+      return summary
+    })
 }
 
 export function buildRunGraph(
   snapshot: RunSnapshot,
   files: readonly ParsedSessionFile[],
   bindings: RuntimeBindingsSnapshot,
-  pricingTable: PricingTable,
   confidenceFilter: LinkConfidence | 'all' = 'all',
   nowMs = Date.now()
 ): RunGraphResponse {
@@ -486,7 +475,7 @@ export function buildRunGraph(
   const getMetrics = (f: ParsedSessionFile): SessionMetrics => {
     let m = metricsCache.get(f.filePath)
     if (!m) {
-      m = computeSessionMetrics(f, pricingTable)
+      m = computeSessionMetrics(f)
       metricsCache.set(f.filePath, m)
     }
     return m
@@ -524,13 +513,12 @@ export function buildRunGraph(
       edges.push({ from: parentNodeId, to: nodeId, type: 'subagent', confidence: 'exact' })
       const nested = buildSubagentNodes(f.session.sessionId, nodeId, visited, depth + 1)
       const totalTokens = m.tokens + nested.reduce((a, c) => a + c.tokens, 0)
-      const totalCost = m.costUsd + nested.reduce((a, c) => a + c.costUsd, 0)
       const totalReqs = m.requestCount + nested.reduce((a, c) => a + c.requestCount, 0)
       const node: TreeNodeDto = {
         id: nodeId,
         parentId: parentNodeId,
         kind: 'subagent',
-        title: `${f.provider.toUpperCase()} Subagent · ${f.session.sessionId.slice(0, 8)}`,
+        title: `子代理 · ${friendlyProviderLabel(f.provider)} (${f.session.sessionId.slice(0, 6)})`,
         status: 'completed',
         provider: f.provider,
         confidence: 'exact',
@@ -547,8 +535,6 @@ export function buildRunGraph(
         activeMs: m.activeMs,
         waitMs: m.waitMs,
         tokens: totalTokens,
-        costUsd: totalCost,
-        costKind: combineCostKind(m.reportedCount, m.estimatedCount, m.unknownCount),
         requestCount: totalReqs,
         sessionId: f.session.sessionId,
         workspacePath: normalizeWorktreePath(f.session.cwd),
@@ -787,15 +773,16 @@ export function buildRunGraph(
       })
 
       const tokens = (m?.tokens ?? 0) + subagents.reduce((a, c) => a + c.tokens, 0)
-      const costUsd = (m?.costUsd ?? 0) + subagents.reduce((a, c) => a + c.costUsd, 0)
       const requestCount = (m?.requestCount ?? 0) + subagents.reduce((a, c) => a + c.requestCount, 0)
+      const resolvedModel = (m?.primaryModel ?? w?.projection?.provider?.model ?? null) as string | null
+      const dTitle = resolvedProvider
+        ? `${friendlyProviderLabel(resolvedProvider)}${resolvedModel ? ` · ${resolvedModel}` : ''}`
+        : `执行 ${did.slice(4, 10)}`
       const dNode: TreeNodeDto = {
         id: nodeId,
         parentId: `task:${taskId}`,
         kind: 'dispatch',
-        title: w?.agentTerminalHandle?.startsWith('structworker_')
-          ? `Dispatch ${did.slice(4, 10)}`
-          : w?.agentTerminalHandle || `Dispatch ${did.slice(4, 10)}`,
+        title: dTitle,
         status: wd?.state ?? w?.dispatchStatus ?? dDetail?.status ?? w?.workerState ?? 'unknown',
         confidence: linked.confidence,
         linkSource: linked.linkSource,
@@ -811,18 +798,16 @@ export function buildRunGraph(
         activeMs,
         waitMs,
         tokens,
-        costUsd,
-        costKind: m ? combineCostKind(m.reportedCount, m.estimatedCount, m.unknownCount) : 'unknown',
         requestCount,
         sessionId: linked.linkedSessionId,
         workspacePath: wsPath ?? normalizeWorktreePath(linked.file?.session.cwd),
         waitingOnHuman: wd?.waitingOnHuman ?? null,
         children: subagents,
       }
-      if (isSharedFollowUp) dNode.subtitle = '同会话续派（指标已归入首派）'
+      if (isSharedFollowUp) dNode.subtitle = '复用同一会话（Tokens 已计入首次执行，避免重复统计）'
       if (resolvedProvider) dNode.provider = resolvedProvider
-      if (m?.primaryModel ?? w?.projection?.provider?.model) {
-        dNode.model = (m?.primaryModel ?? w?.projection?.provider?.model) as string
+      if (resolvedModel) {
+        dNode.model = resolvedModel
       }
       if (presetMeta) dNode.presetMeta = presetMeta
       dispatchNodes.push(dNode)
@@ -849,8 +834,6 @@ export function buildRunGraph(
       activeMs: 0,
       waitMs: 0,
       tokens: 0,
-      costUsd: 0,
-      costKind: 'unknown',
       requestCount: 0,
       sessionId: null,
       workspacePath: dispatchNodes.find((d) => d.workspacePath)?.workspacePath ?? null,
@@ -875,9 +858,12 @@ export function buildRunGraph(
     }
   }
 
-  // Bottom-up rollup of task metrics
+  // Bottom-up rollup of task metrics and chronological child sorting
   function rollup(node: TreeNodeDto): void {
     for (const ch of node.children) rollup(ch)
+    if (node.children.length > 1) {
+      node.children.sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity))
+    }
     if (node.kind === 'task' || node.kind === 'run') {
       const ch = node.children
       if (ch.length > 0) {
@@ -886,7 +872,6 @@ export function buildRunGraph(
         if (node.startedAt === null && starts.length > 0) node.startedAt = Math.min(...starts)
         if (node.endedAt === null && ends.length > 0) node.endedAt = Math.max(...ends)
         node.tokens = ch.reduce((a, c) => a + c.tokens, 0)
-        node.costUsd = ch.reduce((a, c) => a + c.costUsd, 0)
         node.requestCount = ch.reduce((a, c) => a + c.requestCount, 0)
         node.activeMs = ch.reduce((a, c) => a + c.activeMs, 0)
         const ownWall =
@@ -894,8 +879,6 @@ export function buildRunGraph(
         node.wallMs = Math.max(ownWall, node.activeMs, ch.reduce((a, c) => Math.max(a, c.wallMs), 0))
         node.waitMs = Math.max(0, node.wallMs - node.activeMs)
         node.confidence = worstOrBestConfidence(ch)
-        const kinds = new Set(ch.map((c) => c.costKind).filter((k) => k !== 'unknown'))
-        node.costKind = kinds.size === 0 ? 'unknown' : kinds.size === 1 ? [...kinds][0] : 'mixed'
       } else if (node.startedAt !== null && node.endedAt !== null) {
         node.wallMs = Math.max(0, node.endedAt - node.startedAt)
         node.waitMs = node.wallMs
@@ -924,8 +907,6 @@ export function buildRunGraph(
     activeMs: 0,
     waitMs: 0,
     tokens: 0,
-    costUsd: 0,
-    costKind: 'unknown',
     requestCount: 0,
     sessionId: null,
     workspacePath: rootChildren.find((c) => c.workspacePath)?.workspacePath ?? null,
@@ -968,7 +949,7 @@ export function buildRunGraph(
       }
       if (node.startedAt !== null && node.startedAt < minMs) minMs = node.startedAt
       if (node.endedAt !== null && node.endedAt > maxMs) maxMs = node.endedAt
-      lanes.push({
+      const lane: TimelineLane = {
         nodeId: node.id,
         parentId: node.parentId,
         kind: node.kind,
@@ -977,22 +958,28 @@ export function buildRunGraph(
         groupWorktree: meta.worktree,
         status: node.status,
         confidence: node.confidence,
+        reworkCount: node.reworkCount,
+        isFollowUp: node.isFollowUp,
+        isRetry: node.isRetry,
         startedAt: node.startedAt,
         endedAt: node.endedAt,
         wallMs: node.wallMs,
         activeMs: node.activeMs,
         waitMs: node.waitMs,
         tokens: node.tokens,
-        costUsd: node.costUsd,
         segments: segs,
         deps: node.deps,
         followUpOf: node.followUpOf,
         retryOf: node.retryOf,
-      })
+      }
+      if (node.provider) lane.provider = node.provider
+      if (node.model) lane.model = node.model
+      lanes.push(lane)
     }
     for (const ch of node.children) collectLanes(ch)
   }
   collectLanes(filteredTree)
+  lanes.sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity))
 
   if (!Number.isFinite(minMs) || !Number.isFinite(maxMs) || maxMs <= minMs) {
     const base = runNode.startedAt ?? nowMs
@@ -1025,8 +1012,6 @@ export function buildRunGraph(
       retryCount,
       gateCount: gateDtos.length,
       tokens: runNode.tokens,
-      costUsd: runNode.costUsd,
-      costKind: runNode.costKind,
       wallMs: runNode.wallMs,
       activeMs: runNode.activeMs,
       waitMs: runNode.waitMs,

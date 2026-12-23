@@ -197,8 +197,6 @@ export async function parseCodexFile(
         cacheReadTokens: dCached,
         cacheWriteTokens: dCacheWrite,
         reasoningTokens: dReasoning,
-        costUsd: null,
-        costKind: 'unknown',
         durationMs,
         durationKind: 'step_delta',
         contextUsed: contextUsed > 0 ? contextUsed : null,

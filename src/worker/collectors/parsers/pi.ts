@@ -82,10 +82,6 @@ export async function parsePiFile(
       const reasoningTokens = num(usage.reasoning)
       if (inputTokens === 0 && outputTokens === 0 && cacheReadTokens === 0 && cacheWriteTokens === 0) return
 
-      const costObj = asObj(usage.cost)
-      const costTotal = costObj && typeof costObj.total === 'number' && Number.isFinite(costObj.total)
-        ? costObj.total
-        : null
       const durationMs = typeof msg.durationMs === 'number' && Number.isFinite(msg.durationMs) && msg.durationMs >= 0
         ? msg.durationMs
         : null
@@ -112,8 +108,6 @@ export async function parsePiFile(
         cacheReadTokens,
         cacheWriteTokens,
         reasoningTokens,
-        costUsd: costTotal,
-        costKind: costTotal !== null ? 'reported' : 'unknown',
         durationMs,
         durationKind: durationMs !== null ? 'reported' : 'wall_clock',
         contextUsed: contextUsed > 0 ? contextUsed : null,

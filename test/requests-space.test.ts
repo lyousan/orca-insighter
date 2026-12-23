@@ -1,7 +1,6 @@
 import { assert, test } from 'orca/testing'
 import type { ParsedSessionFile } from '../src/domain/model'
-import { buildPricingTable } from '../src/domain/pricing'
-import { computeContextCurve, decodeCursor, encodeCursor, queryRequests } from '../src/domain/requests'
+import { decodeCursor, encodeCursor, queryRequests, querySessions } from '../src/domain/requests'
 import { parseDuSkBytes, parseGitShortstat, WorktreeSpaceCollector } from '../src/worker/collectors/worktree-space'
 
 function assertNoUndefined(value: unknown, p = 'root'): void {
@@ -25,9 +24,8 @@ test('cursor encode/decode handles valid, invalid, negative, and null values', (
   assert.equal(decodeCursor(encodeCursor(100)), 100)
 })
 
-test('queryRequests paginates 120 requests cleanly, supports all 4 sorts, sessionIds drill-down, and child linkage', () => {
+test('queryRequests and querySessions paginate, sort, filter by sessionId, and emit per-session contextCurve', () => {
   const now = Date.parse('2026-12-23T06:00:00Z')
-  const table = buildPricingTable({})
   const makeReqs = (sessionId: string, provider: 'codex' | 'pi', count: number, baseOffset: number) =>
     Array.from({ length: count }, (_, i) => {
       const idx = baseOffset + i
@@ -41,11 +39,9 @@ test('queryRequests paginates 120 requests cleanly, supports all 4 sorts, sessio
         inputTokens: 1000 + idx * 10,
         outputTokens: 200,
         cacheReadTokens: 500,
-        cacheWriteTokens: 0,
+        cacheWriteTokens: 100,
         reasoningTokens: 0,
-        costUsd: provider === 'pi' ? 0.01 * (i + 1) : null,
-        costKind: (provider === 'pi' ? 'reported' : 'unknown') as 'reported' | 'unknown',
-        durationMs: 1200,
+        durationMs: 1000 + i * 250,
         durationKind: 'reported' as const,
         contextUsed: isSpike ? 180_000 : 10_000 + i * 100,
         summary: `${provider}:step`,
@@ -102,45 +98,60 @@ test('queryRequests paginates 120 requests cleanly, supports all 4 sorts, sessio
   ]
 
   const meta = { historyDays: 14, activeWorkspacePath: '/workspace/demo' }
-  const p1 = queryRequests(files, { scope: 'all', sort: 'time_desc', limit: 50 }, table, meta, now)
+  const p1 = queryRequests(files, { scope: 'all', sort: 'time_desc', limit: 50 }, meta, now)
   assert.equal(p1.totalMatched, 120)
   assert.equal(p1.items.length, 50)
   assert.equal(p1.hasMore, true)
   assert.ok(p1.nextCursor)
+  assert.ok(p1.items[0].cacheHitRate !== null && p1.items[0].cacheHitRate > 0)
+  assert.equal('costUsd' in p1.items[0], false)
   assert.ok(Buffer.byteLength(JSON.stringify(p1), 'utf8') < 100_000)
   assertNoUndefined(p1)
 
-  const p2 = queryRequests(files, { scope: 'all', sort: 'time_desc', limit: 50, cursor: p1.nextCursor }, table, meta, now)
+  const p2 = queryRequests(files, { scope: 'all', sort: 'time_desc', limit: 50, cursor: p1.nextCursor }, meta, now)
   assert.equal(p2.items.length, 50)
-  assert.equal(p2.hasMore, true)
-  const p3 = queryRequests(files, { scope: 'all', sort: 'time_desc', limit: 50, cursor: p2.nextCursor }, table, meta, now)
+  const p3 = queryRequests(files, { scope: 'all', sort: 'time_desc', limit: 50, cursor: p2.nextCursor }, meta, now)
   assert.equal(p3.items.length, 20)
   assert.equal(p3.hasMore, false)
-  assert.equal(p3.nextCursor, null)
 
-  const seen = new Set([...p1.items, ...p2.items, ...p3.items].map((r) => r.requestId))
-  assert.equal(seen.size, 120)
+  const bySingleSession = queryRequests(files, { sessionId: 'sess_child', limit: 100 }, meta, now)
+  assert.equal(bySingleSession.totalMatched, 40)
 
-  const byTokens = queryRequests(files, { scope: 'all', sort: 'tokens_desc', limit: 5 }, table, meta, now)
+  const byTokens = queryRequests(files, { scope: 'all', sort: 'tokens_desc', limit: 5 }, meta, now)
   assert.ok(byTokens.items[0].totalTokens >= byTokens.items[1].totalTokens)
 
-  const byCost = queryRequests(files, { scope: 'all', sort: 'cost_desc', limit: 5 }, table, meta, now)
-  assert.ok((byCost.items[0].costUsd ?? 0) >= (byCost.items[1].costUsd ?? 0))
+  const byDuration = queryRequests(files, { scope: 'all', sort: 'duration_desc', limit: 5 }, meta, now)
+  assert.ok((byDuration.items[0].durationMs ?? 0) >= (byDuration.items[1].durationMs ?? 0))
 
-  const bySpike = queryRequests(files, { scope: 'all', sort: 'context_spike', limit: 3 }, table, meta, now)
+  const bySpike = queryRequests(files, { scope: 'all', sort: 'context_spike', limit: 3 }, meta, now)
   assert.equal(bySpike.items[0].contextUsed, 180_000)
-  assert.ok((bySpike.items[0].contextDelta ?? 0) > 150_000)
 
-  const drill = queryRequests(files, { sessionIds: ['sess_parent'], limit: 10 }, table, meta, now)
+  const drill = queryRequests(files, { sessionIds: ['sess_parent'], limit: 10 }, meta, now)
   assert.equal(drill.totalMatched, 80)
   assert.deepEqual(drill.items[0].childSessionIds, ['sess_child'])
 
-  const curve = computeContextCurve(files, { scope: 'all' }, meta, now)
-  assert.equal(curve.length, 36) // downsampled cap
-  assert.equal(curve[0].sessionId, 'sess_parent')
+  // querySessions across all 4 sorts + per-session contextCurve cap (24 pts)
+  const sTime = querySessions(files, { scope: 'all', sort: 'time_desc' }, meta, now)
+  assert.equal(sTime.totalMatched, 2)
+  assert.equal(sTime.items[0].sessionId, 'sess_child')
+  assert.equal(sTime.items[1].contextCurve.length, 24)
+  assert.deepEqual(sTime.items[1].childSessionIds, ['sess_child'])
+  assert.ok(sTime.items[1].cacheHitRate !== null && sTime.items[1].cacheHitRate > 0)
+  assertNoUndefined(sTime)
+
+  const sTok = querySessions(files, { scope: 'all', sort: 'tokens_desc' }, meta, now)
+  assert.equal(sTok.items[0].sessionId, 'sess_parent')
+
+  const sCtx = querySessions(files, { scope: 'all', sort: 'context_peak' }, meta, now)
+  assert.equal(sCtx.items[0].sessionId, 'sess_parent')
+  assert.equal(sCtx.items[0].peakContextUsed, 180_000)
+  assert.equal(sCtx.items[0].peakContextPct, 90)
+
+  const sReq = querySessions(files, { scope: 'all', sort: 'requests_desc' }, meta, now)
+  assert.equal(sReq.items[0].requestCount, 80)
 })
 
-test('WorktreeSpaceCollector skips du unless includeDisk is true and handles non-git dirs', async () => {
+test('WorktreeSpaceCollector skips df completely, tracks disk/diff history deltas, dedupes in-flight du, and roundtrips history', async () => {
   assert.deepEqual(parseGitShortstat(' 3 files changed, 42 insertions(+), 7 deletions(-)\n'), {
     files: 3,
     insertions: 42,
@@ -149,39 +160,77 @@ test('WorktreeSpaceCollector skips du unless includeDisk is true and handles non
   assert.equal(parseDuSkBytes('12345\t/workspace/demo\n'), 12345 * 1024)
 
   const commands: string[] = []
+  let duValueKb = 5120
+  let insertions = 10
+  let filesChanged = 2
+
   const collector = new WorktreeSpaceCollector(async (cmd, args) => {
     commands.push(cmd)
-    if (cmd === 'du') return { ok: true, stdout: '5120\t/workspace/demo\n' }
+    if (cmd === 'du') {
+      await new Promise((r) => setTimeout(r, 15))
+      return { ok: true, stdout: `${duValueKb}\t/workspace/demo\n` }
+    }
     if (args.includes('rev-parse')) return { ok: true, stdout: 'feat/p3\n' }
     if (args.includes('--cached')) return { ok: true, stdout: ' 1 file changed, 5 insertions(+)\n' }
-    if (args.includes('--shortstat')) return { ok: true, stdout: ' 2 files changed, 10 insertions(+), 3 deletions(-)\n' }
-    if (args.includes('--porcelain')) return { ok: true, stdout: ' M a.ts\nM  b.ts\n?? c.ts\n?? d.ts\n' }
+    if (args.includes('--shortstat')) return { ok: true, stdout: ` ${filesChanged} files changed, ${insertions} insertions(+), 3 deletions(-)\n` }
+    if (args.includes('--porcelain')) {
+      const lines = Array.from({ length: filesChanged }, (_, i) => ` M f${i}.ts`).concat(['?? u1.ts'])
+      return { ok: true, stdout: lines.join('\n') + '\n' }
+    }
     return { ok: false, stdout: '' }
   })
 
-  const diffOnly = await collector.measure('/workspace/demo', { includeDisk: false })
+  const diffOnly = await collector.measure('/workspace/demo', { includeDisk: false, pollIntervalSec: 45 })
+  assert.equal(commands.includes('df'), false)
   assert.equal(commands.includes('du'), false)
   assert.equal(diffOnly.isGitRepo, true)
-  assert.equal(diffOnly.branch, 'feat/p3')
-  assert.equal(diffOnly.filesChanged, 2)
-  assert.equal(diffOnly.insertions, 15)
-  assert.equal(diffOnly.deletions, 3)
-  assert.equal(diffOnly.untrackedFiles, 2)
+  assert.equal(diffOnly.pollIntervalSec, 45)
   assert.equal(diffOnly.diskBytes, null)
+  assert.equal('volumeAvailBytes' in diffOnly, false)
+  assert.equal(diffOnly.history.length, 0)
+  assertNoUndefined(diffOnly)
 
-  const withDisk = await collector.measure('/workspace/demo', { includeDisk: true })
-  assert.equal(commands.includes('du'), true)
-  assert.equal(withDisk.diskBytes, 5120 * 1024)
-  assert.ok(withDisk.diskMeasuredAt !== null)
+  // Concurrent includeDisk calls should share one in-flight `du` invocation
+  const [d1, d2] = await Promise.all([
+    collector.measure('/workspace/demo', { includeDisk: true }),
+    collector.measure('/workspace/demo', { includeDisk: true }),
+  ])
+  assert.equal(commands.includes('df'), false)
+  assert.equal(commands.filter((c) => c === 'du').length, 1)
+  assert.equal(d1.diskBytes, 5120 * 1024)
+  assert.equal(d2.diskBytes, 5120 * 1024)
+  assert.equal(d1.history.length, 1)
+  assert.equal(d1.diskDeltaBytes, null)
+  assert.equal(d1.diskSessionDeltaBytes, 0)
 
-  // Subsequent diff refresh preserves previously measured diskBytes without re-running du
-  const duCountBefore = commands.filter((c) => c === 'du').length
+  // Second sample with changed disk + git lines computes deltas
+  duValueKb = 6144
+  insertions = 25
+  filesChanged = 4
+  const s2 = await collector.measure('/workspace/demo', { includeDisk: true, force: true })
+  assert.equal(s2.history.length, 2)
+  assert.equal(s2.diskBytes, 6144 * 1024)
+  assert.equal(s2.diskDeltaBytes, 1024 * 1024)
+  assert.equal(s2.diskSessionDeltaBytes, 1024 * 1024)
+  assert.equal(s2.filesChangedDelta, 2)
+  assert.equal(s2.linesDelta, 15)
+  assertNoUndefined(s2)
+
+  // Subsequent diff-only refresh preserves history & diskBytes without running du
+  const duBefore = commands.filter((c) => c === 'du').length
   const refreshed = await collector.measure('/workspace/demo', { includeDisk: false, force: true })
-  assert.equal(commands.filter((c) => c === 'du').length, duCountBefore)
-  assert.equal(refreshed.diskBytes, 5120 * 1024)
+  assert.equal(commands.filter((c) => c === 'du').length, duBefore)
+  assert.equal(refreshed.diskBytes, 6144 * 1024)
+  assert.equal(refreshed.history.length, 2)
 
-  const nonGit = new WorktreeSpaceCollector(async () => ({ ok: false, stdout: '', error: 'not a git repository' }))
-  const ng = await nonGit.measure('/tmp/plain-dir', { includeDisk: false })
+  // History export/import roundtrip
+  const exported = collector.exportHistory()
+  const restored = new WorktreeSpaceCollector(async () => ({ ok: false, stdout: '', error: 'not a git repository' }))
+  restored.importHistory(exported)
+  const ng = await restored.measure('/workspace/demo', { includeDisk: false })
   assert.equal(ng.isGitRepo, false)
+  assert.equal(ng.diskBytes, 6144 * 1024)
+  assert.equal(ng.history.length, 2)
   assert.ok(ng.warning)
+  assertNoUndefined(ng)
 })

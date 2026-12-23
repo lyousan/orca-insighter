@@ -6,7 +6,6 @@
 
 export type AgentProvider = 'codex' | 'pi' | 'agy';
 export type LinkConfidence = 'exact' | 'inferred' | 'unlinked';
-export type CostKind = 'reported' | 'estimated' | 'unknown';
 export type DurationKind = 'reported' | 'step_delta' | 'wall_clock';
 
 export interface PresetMeta {
@@ -87,8 +86,6 @@ export interface RequestRecord {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   reasoningTokens: number;
-  costUsd: number | null;
-  costKind: CostKind;
   durationMs: number | null;
   durationKind: DurationKind;
   contextUsed: number | null;

@@ -21,12 +21,24 @@ test('worker runtime serves overview/status DTOs under 1 MiB and passes hooks un
     fs.copyFileSync(path.join(FIXTURES, 'pi-session.jsonl'), path.join(piDir, 'p1.jsonl'))
     fs.copyFileSync(path.join(FIXTURES, 'agy-transcript.jsonl'), path.join(agyOrcaDir, 'transcript.jsonl'))
 
+    let currentCtx: { workspaceId?: string; branch: string; displayName: string; terminals: [] } | null = {
+      workspaceId: 'p::/workspace/demo-repo',
+      branch: 'main',
+      displayName: 'demo-repo',
+      terminals: [],
+    }
     let statusBarPayload: unknown = null
     const host = mockHost({
-      settings: { historyDays: 14, pricingOverridesJson: '{}' },
+      settings: { historyDays: 14, spacePollIntervalSec: 60 },
       results: {
-        'workspace.list': () => ({ workspaces: [], truncated: false }),
-        'workspace.readContext': () => null,
+        'workspace.list': () => ({
+          workspaces: [
+            { id: 'p::/workspace/demo-repo', kind: 'worktree', name: 'demo-repo', path: '/workspace/demo-repo', branch: 'main', hostId: 'local' },
+            { id: 'p::/workspace/other-repo', kind: 'worktree', name: 'other-repo', path: '/workspace/other-repo', branch: 'feat/other', hostId: 'local' },
+          ],
+          truncated: false,
+        }),
+        'workspace.readContext': () => currentCtx,
         'statusBar.update': (params: unknown) => {
           statusBarPayload = params
           return { ok: true }
@@ -35,12 +47,38 @@ test('worker runtime serves overview/status DTOs under 1 MiB and passes hooks un
     })
 
     const mockCli = new OrcaCliCollector(async (args) => {
-      if (args[1] === 'run-list') return { ok: true, result: { runs: [{ id: 'run_t1', objective: 'Test Run' }], nextCursor: null } }
+      if (args[0] === 'worktree' && args[1] === 'list') {
+        return {
+          ok: true,
+          result: {
+            worktrees: [
+              { id: 'p::/workspace/demo-repo', instanceId: 'inst_demo', path: '/workspace/demo-repo', displayName: 'demo-repo', branch: 'refs/heads/main', childWorktreeIds: ['p::/workspace/demo-child'] },
+              { id: 'p::/workspace/demo-child', instanceId: 'inst_child', path: '/workspace/demo-child', displayName: 'demo-child', branch: 'refs/heads/feat/child', parentWorktreeId: 'p::/workspace/demo-repo' },
+              { id: 'p::/workspace/other-repo', instanceId: 'inst_other', path: '/workspace/other-repo', displayName: 'other-repo', branch: 'refs/heads/feat/other' },
+            ],
+          },
+        }
+      }
+      if (args[1] === 'run-list') {
+        return {
+          ok: true,
+          result: {
+            runs: [
+              { id: 'run_t1', objective: 'Test Run' },
+              { id: 'run_other', objective: 'Other Repo Run' },
+            ],
+            nextCursor: null,
+          },
+        }
+      }
       if (args[1] === 'worker-list') {
         return {
           ok: true,
           result: {
-            workers: [{ dispatchId: 'ctx_t1', taskId: 'task_t1', runId: 'run_t1', agentTerminalHandle: 't1', workerState: 'settled', projection: { workspace: { id: 'p::/workspace/demo-repo' }, provider: { id: 'codex' } } }],
+            workers: [
+              { dispatchId: 'ctx_t1', taskId: 'task_t1', runId: 'run_t1', agentTerminalHandle: 't1', workerState: 'settled', projection: { workspace: { id: 'p::/workspace/demo-repo' }, provider: { id: 'codex' } } },
+              { dispatchId: 'ctx_other', taskId: 'task_other', runId: 'run_other', agentTerminalHandle: 't_other', workerState: 'settled', projection: { workspace: { id: 'p::/workspace/other-repo' }, provider: { id: 'codex' } } },
+            ],
             page: { hasMore: false, nextCursor: null },
           },
         }
@@ -86,12 +124,26 @@ test('worker runtime serves overview/status DTOs under 1 MiB and passes hooks un
 
     const overview = (await worker.request('insight.overview', { scope: 'all' })) as {
       kpis: { sessionCount: number; requestCount: number; totalTokens: number }
+      filterOptions: { worktreeMode: string; worktreeOptions: Array<{ path: string; kind: string }> }
     }
     const serializedBytes = Buffer.byteLength(JSON.stringify(overview), 'utf8')
     assert.ok(serializedBytes < 1_048_576, `overview payload too large: ${serializedBytes}`)
     assert.equal(overview.kpis.sessionCount, 3)
     assert.equal(overview.kpis.requestCount, 6)
     assert.ok(overview.kpis.totalTokens > 0)
+    assert.equal(overview.filterOptions.worktreeMode, 'all')
+
+    const wsOverview = (await worker.request('insight.overview', { scope: 'workspace' })) as {
+      filterOptions: { worktreeMode: string; worktreeOptions: Array<{ path: string; kind: string }> }
+    }
+    assert.equal(wsOverview.filterOptions.worktreeMode, 'children')
+    assert.deepEqual(
+      wsOverview.filterOptions.worktreeOptions.map((o) => [o.kind, o.path]),
+      [
+        ['self', '__self__'],
+        ['child_worktree', '/workspace/demo-child'],
+      ]
+    )
 
     const status = (await worker.request('insight.status')) as {
       indexedFiles: number
@@ -124,9 +176,39 @@ test('worker runtime serves overview/status DTOs under 1 MiB and passes hooks un
       sessionId: 'sess_codex_001',
     })
 
-    const runsRes = (await worker.request('insight.runs')) as { runs: Array<{ runId: string; exactCount: number }> }
+    const runsRes = (await worker.request('insight.runs', { scope: 'workspace' })) as {
+      scope: string
+      totalRunsCount: number
+      runs: Array<{ runId: string; exactCount: number }>
+    }
+    assert.equal(runsRes.scope, 'workspace')
+    assert.equal(runsRes.totalRunsCount, 2)
     assert.equal(runsRes.runs.length, 1)
+    assert.equal(runsRes.runs[0].runId, 'run_t1')
     assert.equal(runsRes.runs[0].exactCount, 1)
+
+    // Switching workspace via instanceId resolves accurately and scopes insight.runs to the new workspace
+    currentCtx = { workspaceId: 'inst_other', branch: 'feat/other', displayName: 'other-repo', terminals: [] }
+    const syncRes = (await worker.request('insight.syncWorkspace', {
+      context: { workspaceId: 'inst_other', branch: 'feat/other', displayName: 'other-repo' },
+    })) as { activeWorkspacePath: string | null; activeWorkspaceBranch: string | null; changed: boolean }
+    assert.equal(syncRes.changed, true)
+    assert.equal(syncRes.activeWorkspacePath, '/workspace/other-repo')
+    assert.equal(syncRes.activeWorkspaceBranch, 'feat/other')
+
+    const otherRuns = (await worker.request('insight.runs', { scope: 'workspace' })) as {
+      runs: Array<{ runId: string }>
+    }
+    assert.equal(otherRuns.runs.length, 1)
+    assert.equal(otherRuns.runs[0].runId, 'run_other')
+
+    // Also verify repoId::/path fallback resolution when switching back
+    currentCtx = { workspaceId: 'customrepo::/workspace/demo-repo', branch: 'main', displayName: 'demo-repo', terminals: [] }
+    const syncBack = (await worker.request('insight.syncWorkspace', {
+      context: currentCtx,
+    })) as { activeWorkspacePath: string | null; changed: boolean }
+    assert.equal(syncBack.changed, true)
+    assert.equal(syncBack.activeWorkspacePath, '/workspace/demo-repo')
 
     const graphRes = (await worker.request('insight.runGraph', { runId: 'run_t1' })) as {
       summary: { exactCount: number; tokens: number }
@@ -172,14 +254,32 @@ test('worker runtime serves overview/status DTOs under 1 MiB and passes hooks un
 
     const spaceDisk = (await worker.request('insight.worktreeSpace', { workspacePath: '/workspace/demo-repo', includeDisk: true })) as {
       diskBytes: number | null
+      pollIntervalSec: number
+      history: unknown[]
     }
     assert.equal(spaceDisk.diskBytes, 2048 * 1024)
+    assert.equal('volumeUsedPct' in spaceDisk, false)
+    assert.equal(spaceDisk.pollIntervalSec, 60)
+    assert.equal(spaceDisk.history.length, 1)
 
     const statusWithRss = (await worker.request('insight.status')) as { rssMb: number }
     assert.ok(statusWithRss.rssMb > 0)
 
-    const ovCurve = (await worker.request('insight.overview', { scope: 'all' })) as { contextCurve: unknown[] }
-    assert.ok(Array.isArray(ovCurve.contextCurve))
+    const sessList = (await worker.request('insight.sessions', { scope: 'all' })) as {
+      totalMatched: number
+      items: Array<{ sessionId: string; peakContextUsed: number | null; contextCurve: unknown[] }>
+    }
+    assert.ok(Buffer.byteLength(JSON.stringify(sessList), 'utf8') < 1_048_576)
+    assert.equal(sessList.totalMatched, 3)
+    assert.ok(Array.isArray(sessList.items[0].contextCurve))
+
+    const ovBySession = (await worker.request('insight.overview', { scope: 'all', sessionId: 'sess_codex_001' })) as {
+      kpis: { sessionCount: number; requestCount: number }
+      filters: { sessionId: string | null }
+    }
+    assert.equal(ovBySession.filters.sessionId, 'sess_codex_001')
+    assert.equal(ovBySession.kpis.sessionCount, 1)
+    assert.equal(ovBySession.kpis.requestCount, 2)
 
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()

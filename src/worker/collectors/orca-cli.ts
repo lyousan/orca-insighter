@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 const execFileAsync = promisify(execFile)
 
 const CACHE_TTL_MS = 15_000
+const WORKTREE_CACHE_TTL_MS = 30_000
 const CLI_TIMEOUT_MS = 12_000
 const MAX_BUFFER_BYTES = 15 * 1024 * 1024
 const MAX_CONCURRENCY = 6
@@ -17,6 +18,24 @@ const MAX_DISPATCH_SHOW_TASKS = 120
 const MAX_WORKER_SHOW_ACTIVE = 20
 
 export type OrcaCliRunner = (args: string[]) => Promise<{ ok: boolean; result?: unknown; error?: string }>
+
+export interface RawWorktreeInfo {
+  id: string
+  path: string
+  displayName?: string | null
+  branch?: string | null
+  isMainWorktree?: boolean
+  repoId?: string | null
+  projectId?: string | null
+  instanceId?: string | null
+  identity?: { key?: string | null; instanceId?: string | null } | null
+  parentWorktreeId?: string | null
+  childWorktreeIds?: string[] | null
+  lineage?: {
+    orchestrationRunId?: string | null
+    parentWorktreeId?: string | null
+  } | null
+}
 
 export interface RawRun {
   id: string
@@ -154,11 +173,29 @@ export class OrcaCliCollector {
   private readonly runner: OrcaCliRunner
   private runsCache: { at: number; data: { runs: RawRun[]; warnings: string[] } } | null = null
   private workersCache: { at: number; data: { workers: RawWorker[]; warnings: string[] } } | null = null
+  private worktreesCache: { at: number; data: { worktrees: RawWorktreeInfo[]; warnings: string[] } } | null = null
   private readonly snapshotCache = new Map<string, { at: number; data: RunSnapshot }>()
   private readonly inFlightSnapshots = new Map<string, Promise<RunSnapshot>>()
 
   constructor(runner: OrcaCliRunner = defaultOrcaCliRunner()) {
     this.runner = runner
+  }
+
+  async listWorktrees(force = false): Promise<{ worktrees: RawWorktreeInfo[]; warnings: string[] }> {
+    const now = Date.now()
+    if (!force && this.worktreesCache && now - this.worktreesCache.at < WORKTREE_CACHE_TTL_MS) {
+      return this.worktreesCache.data
+    }
+    const res = await this.runner(['worktree', 'list'])
+    if (!res.ok) {
+      const data = { worktrees: [] as RawWorktreeInfo[], warnings: [`worktree list 失败: ${res.error ?? 'unknown'}`] }
+      return data
+    }
+    const rec = (res.result ?? {}) as { worktrees?: RawWorktreeInfo[] }
+    const worktrees = Array.isArray(rec.worktrees) ? rec.worktrees : []
+    const data = { worktrees, warnings: [] as string[] }
+    this.worktreesCache = { at: now, data }
+    return data
   }
 
   async listRuns(limit = 30, force = false): Promise<{ runs: RawRun[]; warnings: string[] }> {

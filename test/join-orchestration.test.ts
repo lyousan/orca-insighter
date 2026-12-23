@@ -1,8 +1,7 @@
 import crypto from 'node:crypto'
 import { assert, test } from 'orca/testing'
-import { buildRunGraph, parseDepsField, parseSpecMeta } from '../src/domain/join'
+import { buildRunGraph, buildRunSummaries, parseDepsField, parseSpecMeta } from '../src/domain/join'
 import type { ParsedSessionFile } from '../src/domain/model'
-import { buildPricingTable } from '../src/domain/pricing'
 import { OrcaCliCollector } from '../src/worker/collectors/orca-cli'
 import { RuntimeTracker } from '../src/worker/store/runtime-tracker'
 
@@ -56,8 +55,6 @@ function makeSessionFile(overrides: Partial<ParsedSessionFile> & { sessionId: st
         cacheReadTokens: 4000,
         cacheWriteTokens: 0,
         reasoningTokens: 0,
-        costUsd: null,
-        costKind: 'unknown',
         durationMs: 15_000,
         durationKind: 'reported',
         contextUsed: 5000,
@@ -215,8 +212,7 @@ test('join builds 3-layer DAG, agy_sha256 exact match, subagent tree, anti-doubl
       warnings: [],
     },
     files,
-    tracker.snapshot(),
-    buildPricingTable({})
+    tracker.snapshot()
   )
 
   assert.equal(graph.summary.exactCount, 2) // ctx_impl (hook_prompt) + ctx_rev (agy_sha256)
@@ -231,4 +227,25 @@ test('join builds 3-layer DAG, agy_sha256 exact match, subagent tree, anti-doubl
   assert.equal(graph.summary.tokens, 5200 * 4) // 4 unique session files (hook, agy root, agy child, pi heur)
   assertNoUndefinedValues(graph)
   assert.ok(Buffer.byteLength(JSON.stringify(graph), 'utf8') < 1_048_576)
+
+  // Lanes are sorted chronologically
+  for (let i = 1; i < graph.timeline.lanes.length; i++) {
+    assert.ok((graph.timeline.lanes[i].startedAt ?? Infinity) >= (graph.timeline.lanes[i - 1].startedAt ?? Infinity))
+  }
+
+  // RunSummary excludes run_unbound and merges projection + lineageRunWorkspaces
+  const lineageMap = new Map<string, readonly string[]>([['run_1', ['/workspace/lineage-child']]])
+  const summaries = buildRunSummaries(
+    [
+      { id: 'run_unbound', objective: 'Mail from terminals in no Run' },
+      { id: 'run_1', objective: 'Demo Run' },
+    ],
+    [{ dispatchId: 'ctx_impl', taskId: 'task_impl', runId: 'run_1', projection: { workspace: { id: 'p::/workspace/demo-repo/' } } }],
+    files,
+    tracker.snapshot(),
+    lineageMap
+  )
+  assert.equal(summaries.length, 1)
+  assert.equal(summaries[0].runId, 'run_1')
+  assert.deepEqual(summaries[0].workspacePaths, ['/workspace/lineage-child', '/workspace/demo-repo'])
 })

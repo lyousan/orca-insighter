@@ -1,21 +1,25 @@
 /**
- * Per-request cursor-paginated query engine and Context inflation curve sampler (Phase 3).
+ * Per-request cursor-paginated query engine and Session summary query engine.
  * Ensures zero `undefined` own keys on every returned DTO.
  */
+import { matchesWorkspaceScope, normalizeWorktreePath, STEP_DELTA_CAP_MS } from './metrics'
 import type { DispatchNode, LinkConfidence, ParsedSessionFile } from './model'
-import { resolveRequestCost, type PricingTable } from './pricing'
 import type {
-  ContextCurvePoint,
-  OverviewQuery,
   RequestRowDto,
   RequestsPageResponse,
   RequestsQuery,
   RequestsSort,
+  SessionContextPoint,
+  SessionsListResponse,
+  SessionsQuery,
+  SessionsSort,
+  SessionSummaryDto,
 } from '../protocol'
 
 const DEFAULT_PAGE_LIMIT = 50
 const MAX_PAGE_LIMIT = 100
-const MAX_CURVE_POINTS = 36
+const DEFAULT_SESSIONS_LIMIT = 60
+const MAX_SESSION_CURVE_POINTS = 24
 
 export interface SessionLinkMeta {
   dispatchId: string | null
@@ -28,13 +32,8 @@ export interface SessionLinkMeta {
 export interface RequestsQueryMeta {
   historyDays: number
   activeWorkspacePath: string | null
+  childWorktreePaths?: readonly string[]
   sessionLinks?: ReadonlyMap<string, SessionLinkMeta>
-}
-
-function normalizePath(raw: string | null | undefined): string | null {
-  if (!raw) return null
-  const trimmed = raw.trim().replace(/\/+$/, '')
-  return trimmed || null
 }
 
 export function encodeCursor(offset: number): string {
@@ -55,89 +54,191 @@ export function decodeCursor(cursor: string | null | undefined): number {
   }
 }
 
-export function computeContextCurve(
-  files: readonly ParsedSessionFile[],
-  query: Pick<OverviewQuery, 'scope' | 'days' | 'agent' | 'model' | 'worktree'> | undefined,
-  meta: Pick<RequestsQueryMeta, 'historyDays' | 'activeWorkspacePath'>,
-  nowMs = Date.now()
-): ContextCurvePoint[] {
-  const days = Math.max(1, Math.min(365, Math.round(query?.days ?? meta.historyDays)))
-  const cutoffMs = nowMs - days * 86_400_000
-  const requestedScope = query?.scope ?? (meta.activeWorkspacePath ? 'workspace' : 'all')
-  const scope = requestedScope === 'workspace' && meta.activeWorkspacePath ? 'workspace' : 'all'
-  const wsFilter = scope === 'workspace' ? normalizePath(meta.activeWorkspacePath) : null
-  const agentFilter = query?.agent && query.agent !== 'all' ? query.agent : 'all'
-  const modelFilter = query?.model?.trim() || null
-  const worktreeFilter = normalizePath(query?.worktree)
-
-  let bestFile: ParsedSessionFile | null = null
-  let bestPeak = 0
-
-  for (const file of files) {
-    if ((file.session.endedAt ?? file.mtimeMs) < cutoffMs) continue
-    const cwd = normalizePath(file.session.cwd)
-    if (wsFilter && (!cwd || !(cwd === wsFilter || cwd.startsWith(wsFilter + '/')))) continue
-    if (agentFilter !== 'all' && file.provider !== agentFilter) continue
-    if (worktreeFilter && (!cwd || !(cwd === worktreeFilter || cwd.startsWith(worktreeFilter + '/')))) continue
-    let peak = 0
-    let matchedCount = 0
-    for (const r of file.requests) {
-      if (r.timestamp < cutoffMs) continue
-      if (modelFilter && r.model !== modelFilter) continue
-      matchedCount++
-      if (typeof r.contextUsed === 'number' && r.contextUsed > peak) peak = r.contextUsed
+function buildChildSessionsMap(files: readonly ParsedSessionFile[]): Map<string, string[]> {
+  const map = new Map<string, string[]>()
+  for (const f of files) {
+    const pid = f.session.parentSessionId
+    if (!pid) continue
+    let list = map.get(pid)
+    if (!list) {
+      list = []
+      map.set(pid, list)
     }
-    if (matchedCount >= 2 && peak > bestPeak) {
-      bestPeak = peak
-      bestFile = file
-    }
+    if (!list.includes(f.session.sessionId)) list.push(f.session.sessionId)
   }
+  return map
+}
 
-  if (!bestFile) return []
-  const ctxWin = bestFile.session.contextWindow
-  const pts = bestFile.requests
-    .filter((r) => r.timestamp >= cutoffMs && (!modelFilter || r.model === modelFilter) && typeof r.contextUsed === 'number' && r.contextUsed > 0)
-    .sort((a, b) => a.timestamp - b.timestamp)
+function normalizeSort(raw: RequestsSort | undefined): RequestsSort {
+  if (raw === 'tokens_desc' || raw === 'duration_desc' || raw === 'context_spike') return raw
+  return 'time_desc'
+}
 
+function normalizeSessionsSort(raw: SessionsSort | undefined): SessionsSort {
+  if (raw === 'tokens_desc' || raw === 'context_peak' || raw === 'requests_desc') return raw
+  return 'time_desc'
+}
+
+function sampleContextCurve(
+  orderedReqs: readonly { timestamp: number; contextUsed: number | null }[],
+  ctxWin: number | null
+): SessionContextPoint[] {
+  const pts = orderedReqs.filter(
+    (r): r is { timestamp: number; contextUsed: number } =>
+      typeof r.contextUsed === 'number' && r.contextUsed > 0
+  )
   if (pts.length === 0) return []
-  const sampled: ContextCurvePoint[] = []
-  if (pts.length <= MAX_CURVE_POINTS) {
-    for (const r of pts) {
-      const used = r.contextUsed as number
-      sampled.push({
-        timestamp: r.timestamp,
-        contextUsed: used,
-        contextPct: ctxWin && ctxWin > 0 ? Math.min(100, Math.round((used / ctxWin) * 1000) / 10) : null,
-        provider: bestFile.provider,
-        sessionId: bestFile.session.sessionId,
-      })
-    }
-  } else {
-    for (let i = 0; i < MAX_CURVE_POINTS; i++) {
-      const idx = Math.min(pts.length - 1, Math.round((i * (pts.length - 1)) / (MAX_CURVE_POINTS - 1)))
-      const r = pts[idx]
-      const used = r.contextUsed as number
-      sampled.push({
-        timestamp: r.timestamp,
-        contextUsed: used,
-        contextPct: ctxWin && ctxWin > 0 ? Math.min(100, Math.round((used / ctxWin) * 1000) / 10) : null,
-        provider: bestFile.provider,
-        sessionId: bestFile.session.sessionId,
-      })
-    }
+  const toPoint = (r: { timestamp: number; contextUsed: number }): SessionContextPoint => ({
+    timestamp: r.timestamp,
+    contextUsed: r.contextUsed,
+    contextPct:
+      ctxWin !== null && ctxWin > 0
+        ? Math.min(100, Math.round((r.contextUsed / ctxWin) * 1000) / 10)
+        : null,
+  })
+  if (pts.length <= MAX_SESSION_CURVE_POINTS) {
+    return pts.map(toPoint)
+  }
+  const sampled: SessionContextPoint[] = []
+  for (let i = 0; i < MAX_SESSION_CURVE_POINTS; i++) {
+    const idx = Math.min(
+      pts.length - 1,
+      Math.round((i * (pts.length - 1)) / (MAX_SESSION_CURVE_POINTS - 1))
+    )
+    sampled.push(toPoint(pts[idx]))
   }
   return sampled
 }
 
-function normalizeSort(raw: RequestsSort | undefined): RequestsSort {
-  if (raw === 'tokens_desc' || raw === 'cost_desc' || raw === 'context_spike') return raw
-  return 'time_desc'
+export function querySessions(
+  files: readonly ParsedSessionFile[],
+  query: SessionsQuery | undefined,
+  meta: RequestsQueryMeta,
+  nowMs = Date.now()
+): SessionsListResponse {
+  const days = Math.max(1, Math.min(365, Math.round(query?.days ?? meta.historyDays)))
+  const cutoffMs = nowMs - days * 86_400_000
+  const requestedScope = query?.scope ?? (meta.activeWorkspacePath ? 'workspace' : 'all')
+  const scope = requestedScope === 'workspace' && meta.activeWorkspacePath ? 'workspace' : 'all'
+  const wsFilter = scope === 'workspace' ? normalizeWorktreePath(meta.activeWorkspacePath) : null
+  const childPaths = meta.childWorktreePaths ?? []
+  const agentFilter = query?.agent && query.agent !== 'all' ? query.agent : 'all'
+  const modelFilter = query?.model?.trim() || null
+  const worktreeFilter = normalizeWorktreePath(query?.worktree)
+  const sort = normalizeSessionsSort(query?.sort)
+  const limit = Math.max(1, Math.min(MAX_PAGE_LIMIT, Math.round(query?.limit ?? DEFAULT_SESSIONS_LIMIT)))
+
+  const childSessionsMap = buildChildSessionsMap(files)
+  const items: SessionSummaryDto[] = []
+
+  for (const file of files) {
+    if ((file.session.endedAt ?? file.mtimeMs) < cutoffMs) continue
+    const cwd = normalizeWorktreePath(file.session.cwd)
+    if (!matchesWorkspaceScope(cwd, scope, wsFilter, childPaths, worktreeFilter)) continue
+    if (agentFilter !== 'all' && file.provider !== agentFilter) continue
+
+    const orderedReqs = [...file.requests]
+      .filter((r) => r.timestamp >= cutoffMs && (!modelFilter || r.model === modelFilter))
+      .sort((a, b) => a.timestamp - b.timestamp)
+    if (orderedReqs.length === 0) continue
+
+    let inputTokens = 0
+    let outputTokens = 0
+    let cacheReadTokens = 0
+    let cacheWriteTokens = 0
+    let reasoningTokens = 0
+    let activeMs = 0
+    let peakContextUsed: number | null = null
+    const modelCounts = new Map<string, number>()
+
+    for (const r of orderedReqs) {
+      inputTokens += r.inputTokens
+      outputTokens += r.outputTokens
+      cacheReadTokens += r.cacheReadTokens
+      cacheWriteTokens += r.cacheWriteTokens
+      reasoningTokens += r.reasoningTokens
+      if (typeof r.durationMs === 'number' && r.durationMs > 0) {
+        activeMs += r.durationKind === 'step_delta' ? Math.min(r.durationMs, STEP_DELTA_CAP_MS) : r.durationMs
+      }
+      if (typeof r.contextUsed === 'number' && r.contextUsed > 0) {
+        if (peakContextUsed === null || r.contextUsed > peakContextUsed) peakContextUsed = r.contextUsed
+      }
+      if (r.model) modelCounts.set(r.model, (modelCounts.get(r.model) ?? 0) + 1)
+    }
+
+    let primaryModel: string | null = file.session.models[0] ?? null
+    let bestCount = 0
+    for (const [m, cnt] of modelCounts.entries()) {
+      if (cnt > bestCount) {
+        bestCount = cnt
+        primaryModel = m
+      }
+    }
+
+    const totalTokens = inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens
+    const cacheDenom = inputTokens + cacheReadTokens + cacheWriteTokens
+    const cacheHitRate = cacheDenom > 0 ? Math.round((cacheReadTokens / cacheDenom) * 1000) / 1000 : null
+    const ctxWin = file.session.contextWindow ?? null
+    const peakContextPct =
+      peakContextUsed !== null && ctxWin !== null && ctxWin > 0
+        ? Math.min(100, Math.round((peakContextUsed / ctxWin) * 1000) / 10)
+        : null
+    const startedAt = orderedReqs[0].timestamp
+    const endedAt = orderedReqs[orderedReqs.length - 1].timestamp
+    const wallMs = Math.max(endedAt - startedAt, activeMs)
+    const link = meta.sessionLinks?.get(file.session.sessionId) ?? null
+
+    items.push({
+      sessionId: file.session.sessionId,
+      provider: file.provider,
+      cwd,
+      branch: file.session.branch ?? null,
+      models: [...modelCounts.keys()],
+      primaryModel,
+      startedAt,
+      endedAt,
+      wallMs,
+      activeMs,
+      requestCount: orderedReqs.length,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+      reasoningTokens,
+      totalTokens,
+      cacheHitRate,
+      peakContextUsed,
+      contextWindow: ctxWin,
+      peakContextPct,
+      contextCurve: sampleContextCurve(orderedReqs, ctxWin),
+      parentSessionId: file.session.parentSessionId ?? null,
+      childSessionIds: childSessionsMap.get(file.session.sessionId) ?? [],
+      confidence: link ? link.confidence : 'unlinked',
+      linkSource: link ? link.linkSource : 'session_only',
+      dispatchId: link ? link.dispatchId : null,
+      taskId: link ? link.taskId : null,
+      runId: link ? link.runId : null,
+    })
+  }
+
+  items.sort((a, b) => {
+    if (sort === 'tokens_desc') return b.totalTokens - a.totalTokens || (b.endedAt ?? 0) - (a.endedAt ?? 0)
+    if (sort === 'context_peak') return (b.peakContextUsed ?? -1) - (a.peakContextUsed ?? -1) || b.totalTokens - a.totalTokens
+    if (sort === 'requests_desc') return b.requestCount - a.requestCount || b.totalTokens - a.totalTokens
+    return (b.endedAt ?? 0) - (a.endedAt ?? 0) || b.totalTokens - a.totalTokens
+  })
+
+  return {
+    generatedAt: nowMs,
+    items: items.slice(0, limit),
+    totalMatched: items.length,
+    sort,
+  }
 }
 
 export function queryRequests(
   files: readonly ParsedSessionFile[],
   query: RequestsQuery | undefined,
-  pricingTable: PricingTable,
   meta: RequestsQueryMeta,
   nowMs = Date.now()
 ): RequestsPageResponse {
@@ -146,40 +247,30 @@ export function queryRequests(
   const sessionFilter =
     Array.isArray(query?.sessionIds) && query!.sessionIds!.length > 0
       ? new Set(query!.sessionIds!.filter((s): s is string => typeof s === 'string' && s.length > 0))
-      : null
-  // When drilling down to explicit sessionIds from Tree, skip active workspace filter so linked subagents/dispatches are never hidden.
+      : query?.sessionId?.trim()
+        ? new Set([query.sessionId.trim()])
+        : null
+  // When drilling down to explicit sessionId(s), skip active workspace filter so linked subagents/dispatches are never hidden.
   const requestedScope = sessionFilter ? 'all' : (query?.scope ?? (meta.activeWorkspacePath ? 'workspace' : 'all'))
   const scope = requestedScope === 'workspace' && meta.activeWorkspacePath ? 'workspace' : 'all'
-  const wsFilter = scope === 'workspace' ? normalizePath(meta.activeWorkspacePath) : null
+  const wsFilter = scope === 'workspace' ? normalizeWorktreePath(meta.activeWorkspacePath) : null
+  const childPaths = meta.childWorktreePaths ?? []
   const agentFilter = query?.agent && query.agent !== 'all' ? query.agent : 'all'
   const modelFilter = query?.model?.trim() || null
-  const worktreeFilter = normalizePath(query?.worktree)
+  const worktreeFilter = normalizeWorktreePath(query?.worktree)
   const sort = normalizeSort(query?.sort)
   const limit = Math.max(1, Math.min(MAX_PAGE_LIMIT, Math.round(query?.limit ?? DEFAULT_PAGE_LIMIT)))
   const offset = decodeCursor(query?.cursor)
 
-  // Build parent -> child session ids index
-  const childSessionsMap = new Map<string, string[]>()
-  for (const f of files) {
-    const pid = f.session.parentSessionId
-    if (!pid) continue
-    let list = childSessionsMap.get(pid)
-    if (!list) {
-      list = []
-      childSessionsMap.set(pid, list)
-    }
-    if (!list.includes(f.session.sessionId)) list.push(f.session.sessionId)
-  }
-
+  const childSessionsMap = buildChildSessionsMap(files)
   const rows: RequestRowDto[] = []
 
   for (const file of files) {
     if (!sessionFilter && (file.session.endedAt ?? file.mtimeMs) < cutoffMs) continue
     if (sessionFilter && !sessionFilter.has(file.session.sessionId)) continue
-    const cwd = normalizePath(file.session.cwd)
-    if (wsFilter && (!cwd || !(cwd === wsFilter || cwd.startsWith(wsFilter + '/')))) continue
+    const cwd = normalizeWorktreePath(file.session.cwd)
+    if (!sessionFilter && !matchesWorkspaceScope(cwd, scope, wsFilter, childPaths, worktreeFilter)) continue
     if (agentFilter !== 'all' && file.provider !== agentFilter) continue
-    if (worktreeFilter && (!cwd || !(cwd === worktreeFilter || cwd.startsWith(worktreeFilter + '/')))) continue
 
     const ctxWin = file.session.contextWindow ?? null
     const children = childSessionsMap.get(file.session.sessionId) ?? []
@@ -195,8 +286,9 @@ export function queryRequests(
       if (!sessionFilter && r.timestamp < cutoffMs) continue
       if (modelFilter && r.model !== modelFilter) continue
 
-      const { costUsd, costKind } = resolveRequestCost(r, pricingTable)
       const totalTokens = r.inputTokens + r.cacheReadTokens + r.cacheWriteTokens + r.outputTokens
+      const cacheDenom = r.inputTokens + r.cacheReadTokens + r.cacheWriteTokens
+      const cacheHitRate = cacheDenom > 0 ? Math.round((r.cacheReadTokens / cacheDenom) * 1000) / 1000 : null
       const contextPct =
         curCtx !== null && ctxWin !== null && ctxWin > 0
           ? Math.min(100, Math.round((curCtx / ctxWin) * 1000) / 10)
@@ -214,8 +306,7 @@ export function queryRequests(
         outputTokens: r.outputTokens,
         reasoningTokens: r.reasoningTokens,
         totalTokens,
-        costUsd,
-        costKind,
+        cacheHitRate,
         durationMs: r.durationMs ?? null,
         durationKind: r.durationKind,
         contextUsed: curCtx,
@@ -237,7 +328,7 @@ export function queryRequests(
 
   rows.sort((a, b) => {
     if (sort === 'tokens_desc') return b.totalTokens - a.totalTokens || b.timestamp - a.timestamp
-    if (sort === 'cost_desc') return (b.costUsd ?? -1) - (a.costUsd ?? -1) || b.totalTokens - a.totalTokens
+    if (sort === 'duration_desc') return (b.durationMs ?? -1) - (a.durationMs ?? -1) || b.totalTokens - a.totalTokens
     if (sort === 'context_spike') return (b.contextDelta ?? -Infinity) - (a.contextDelta ?? -Infinity) || b.timestamp - a.timestamp
     return b.timestamp - a.timestamp
   })

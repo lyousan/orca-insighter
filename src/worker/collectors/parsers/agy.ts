@@ -281,8 +281,6 @@ export async function parseAgyFile(
       cacheReadTokens,
       cacheWriteTokens: 0,
       reasoningTokens: 0,
-      costUsd: null,
-      costKind: 'unknown',
       durationMs,
       durationKind: 'step_delta',
       contextUsed: contextUsed > 0 ? contextUsed : null,
