@@ -4,6 +4,8 @@
   "name": "Orca Insighter",
   "version": "0.1.0",
   "description": "Multi-agent orchestration tree, timeline, and per-request usage insights for Codex, Antigravity, and Pi.",
+  "license": "MIT",
+  "repository": "https://github.com/lyousan/orca-insighter",
   "execution": "trusted-worker",
   "engines": {
     "orca": ">=1.4.300"
