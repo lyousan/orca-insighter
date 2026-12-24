@@ -163,6 +163,11 @@ test('metrics handles zero cache denominator, caps step_delta at 120s, caps rank
   assert.ok(sb.tooltip.length <= 256, `status bar tooltip exceeded 256 chars: ${sb.tooltip.length}`)
   assert.equal(sb.text.includes('$'), false)
   assert.equal(sb.tooltip.includes('费用'), false)
+
+  const sbEn = formatStatusBarSummary(zeroOverview, 'en')
+  assert.ok(sbEn.tooltip.includes('Cache hit rate:'), `expected English tooltip: ${sbEn.tooltip}`)
+  assert.ok(sbEn.tooltip.includes('sessions ·'), `expected English counts: ${sbEn.tooltip}`)
+  assert.equal(/[\u4e00-\u9fff]/.test(sbEn.tooltip), false)
 })
 
 test('overview workspace scope shows only child worktrees/subdirs and scopes model options', () => {

@@ -33,7 +33,7 @@ import { defaultPreset } from '../worker/presets/default'
 import { IndexStore, type IndexRoots } from '../worker/store/index-store'
 import { RuntimeTracker } from '../worker/store/runtime-tracker'
 
-const VERSION = '0.1.1'
+const VERSION = '0.2.0'
 const DEFAULT_HISTORY_DAYS = 14
 const DEFAULT_REFRESH_TTL_MS = 15_000
 const MAX_CTX_CACHE = 20

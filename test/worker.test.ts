@@ -316,3 +316,74 @@ test('worker runtime serves overview/status DTOs under 1 MiB and passes hooks un
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('worker runtime follows locale and language setting for status bar tooltip', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-lang-test-'))
+  try {
+    const codexDir = path.join(tmp, 'codex')
+    fs.mkdirSync(codexDir, { recursive: true })
+    fs.copyFileSync(path.join(FIXTURES, 'codex-session.jsonl'), path.join(codexDir, 'c1.jsonl'))
+
+    const mockSettings: Record<string, unknown> = { historyDays: 14, spacePollIntervalSec: 60, language: 'auto' }
+    let statusBarPayload: { tooltip?: string } | null = null
+    const host = mockHost({
+      settings: { historyDays: 14, spacePollIntervalSec: 60, language: 'auto' },
+      results: {
+        'settings.get': () => ({ settings: { ...mockSettings } }),
+        'workspace.list': () => ({ workspaces: [], truncated: false }),
+        'workspace.readContext': () => null,
+        'statusBar.update': (params: unknown) => {
+          statusBarPayload = params as { tooltip?: string }
+          return { ok: true }
+        },
+      },
+    })
+    const emptyCli = new OrcaCliCollector(async () => ({ ok: true, result: { worktrees: [], runs: [], workers: [] } }))
+    const emptySpace = new WorktreeSpaceCollector(async () => ({ ok: false, stdout: '' }))
+
+    let disposeRuntime: (() => void) | null = null
+    const worker = await mountWorker(
+      {
+        default(orca) {
+          const runtime = createWorkerRuntime(orca, {
+            roots: {
+              codexDir,
+              piDir: path.join(tmp, 'missing-pi'),
+              agyOrcaDir: path.join(tmp, 'missing-agy'),
+              agyGeminiDir: path.join(tmp, 'missing-gem'),
+            },
+            cli: emptyCli,
+            worktreeSpace: emptySpace,
+            disableTimer: true,
+          })
+          disposeRuntime = () => runtime.dispose()
+        },
+        deactivate() {
+          disposeRuntime?.()
+        },
+      },
+      { host }
+    )
+
+    await worker.request('insight.syncWorkspace', { locale: 'en-US' })
+    await new Promise((r) => setTimeout(r, 15))
+    assert.ok(statusBarPayload?.tooltip?.includes('Cache hit rate:'), `expected EN tooltip, got: ${statusBarPayload?.tooltip}`)
+
+    await worker.request('insight.syncWorkspace', { locale: 'zh-CN' })
+    await new Promise((r) => setTimeout(r, 15))
+    assert.ok(statusBarPayload?.tooltip?.includes('缓存命中率:'), `expected ZH tooltip, got: ${statusBarPayload?.tooltip}`)
+
+    mockSettings.language = 'en'
+    await worker.request('insight.refresh', { force: true })
+    assert.ok(statusBarPayload?.tooltip?.includes('Cache hit rate:'), `expected forced EN tooltip, got: ${statusBarPayload?.tooltip}`)
+
+    mockSettings.language = 'zh'
+    await worker.request('insight.refresh', { force: true })
+    assert.ok(statusBarPayload?.tooltip?.includes('缓存命中率:'), `expected forced ZH tooltip, got: ${statusBarPayload?.tooltip}`)
+
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})

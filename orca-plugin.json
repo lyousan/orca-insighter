@@ -1,11 +1,43 @@
 {
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
   "manifestVersion": 2,
   "id": "insighter",
   "name": "Insighter for Orca",
-  "version": "0.1.1",
-  "description": "Multi-agent orchestration tree, timeline, and per-request usage insights for Codex, Antigravity, and Pi.",
+  "version": "0.2.0",
+  "description": "Multi-agent observability for Orca across Codex, Antigravity (agy), and Pi: token & time KPIs, responsive SpaceSniffer disk & context treemaps, unified Flow views (Tree/Graph/Feed/Gantt) with Wave retrospectives, bilingual ZH/EN UI, plus a built-in read-only MCP server and CLI.",
+  "author": {
+    "name": "lyousan",
+    "url": "https://github.com/lyousan"
+  },
   "license": "MIT",
   "repository": "https://github.com/lyousan/orca-insighter",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "docs/images/hero-showcase.png",
+    "alt": "Insighter for Orca showing Overview token and SpaceSniffer disk treemap, Sessions context breakdown, and Flow branch graph"
+  },
+  "screenshots": [
+    {
+      "path": "docs/images/hero-showcase.png",
+      "alt": "Insighter for Orca three-panel overview with Overview KPIs, Sessions Context SpaceSniffer, and Flow Branch Graph",
+      "caption": "Overview KPIs, Sessions Context SpaceSniffer, and Flow Branch Graph"
+    },
+    {
+      "path": "docs/images/feature-overview-space.png",
+      "alt": "Side-by-side comparison of the responsive SpaceSniffer workspace disk treemap at 340px and 520px sidebar widths",
+      "caption": "Responsive SpaceSniffer disk treemap reflowing between 340px and 520px sidebars"
+    },
+    {
+      "path": "docs/images/feature-flow-views.png",
+      "alt": "Orchestration Branch Topology Graph DAG beside zoomable Gantt swimlanes highlighting active and wait intervals",
+      "caption": "Orchestration Branch Graph DAG and zoomable Gantt swimlanes (Active vs Wait)"
+    },
+    {
+      "path": "docs/images/feature-requests-i18n.png",
+      "alt": "Cursor-paginated Requests ledger in English beside Overview in Simplified Chinese with fully localized tab bars",
+      "caption": "Cursor-paginated Requests ledger and full bilingual English / Simplified Chinese UI"
+    }
+  ],
   "execution": "trusted-worker",
   "engines": {
     "orca": ">=1.4.300"
@@ -69,6 +101,13 @@
         "default": 60,
         "minimum": 15,
         "maximum": 3600
+      },
+      {
+        "key": "language",
+        "title": "Display language",
+        "type": "string",
+        "default": "auto",
+        "enum": ["auto", "zh", "en"]
       }
     ],
     "mcpServers": [

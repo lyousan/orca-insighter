@@ -154,6 +154,7 @@ export interface RunsListResponse {
 
 export interface SyncWorkspaceInput {
   context?: { workspaceId?: string; branch?: string; displayName?: string } | null
+  locale?: string | null
 }
 
 export interface SyncWorkspaceResponse {

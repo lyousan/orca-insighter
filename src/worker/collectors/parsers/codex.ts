@@ -121,8 +121,16 @@ export async function parseCodexFile(
           session.cwd = payload.cwd
           carry.currentCwd = payload.cwd
         }
-        if (typeof payload.forked_from_id === 'string' && payload.forked_from_id) {
-          session.parentSessionId = payload.forked_from_id
+        const source = asObj(payload.source)
+        const subagent = asObj(source?.subagent)
+        const threadSpawn = asObj(subagent?.thread_spawn)
+        const rawParent =
+          (typeof payload.parent_thread_id === 'string' && payload.parent_thread_id.trim()) ||
+          (typeof threadSpawn?.parent_thread_id === 'string' && threadSpawn.parent_thread_id.trim()) ||
+          (typeof payload.forked_from_id === 'string' && payload.forked_from_id.trim()) ||
+          null
+        if (rawParent && rawParent !== session.sessionId) {
+          session.parentSessionId = rawParent
         }
         const git = asObj(payload.git)
         if (git && typeof git.branch === 'string') session.branch = git.branch

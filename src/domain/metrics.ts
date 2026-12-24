@@ -408,7 +408,10 @@ export function formatTokensCompact(n: number): string {
   return String(Math.round(n))
 }
 
-export function formatStatusBarSummary(overview: OverviewResponse): { text: string; tooltip: string } {
+export function formatStatusBarSummary(
+  overview: OverviewResponse,
+  lang: 'zh' | 'en' = 'zh'
+): { text: string; tooltip: string } {
   const { totalTokens, cacheHitRate, sessionCount, requestCount } = overview.kpis
   const rawWsName = overview.activeWorkspaceName
     ? overview.activeWorkspaceName.split('/').filter(Boolean).pop() ?? overview.activeWorkspaceName
@@ -420,12 +423,20 @@ export function formatStatusBarSummary(overview: OverviewResponse): { text: stri
     totalTokens > 0 ? `${scopeTag} · ${formatTokensCompact(totalTokens)}${cacheText}` : `${scopeTag} · Insight`
   const text = rawText.length > 64 ? rawText.slice(0, 61) + '...' : rawText
 
-  const parts = [
-    `Orca Insighter (${overview.scope === 'workspace' ? '当前工作区' : `近 ${overview.historyDays} 天`})`,
-    `Tokens: ${totalTokens.toLocaleString('en-US')}`,
-    cacheHitRate !== null ? `缓存命中率: ${(cacheHitRate * 100).toFixed(1)}%` : '缓存命中率: —',
-    `会话 ${sessionCount} · 请求 ${requestCount}`,
-  ]
+  const parts =
+    lang === 'en'
+      ? [
+          `Orca Insighter (${overview.scope === 'workspace' ? 'Current workspace' : `Last ${overview.historyDays}d`})`,
+          `Tokens: ${totalTokens.toLocaleString('en-US')}`,
+          cacheHitRate !== null ? `Cache hit rate: ${(cacheHitRate * 100).toFixed(1)}%` : 'Cache hit rate: —',
+          `${sessionCount} sessions · ${requestCount} requests`,
+        ]
+      : [
+          `Orca Insighter (${overview.scope === 'workspace' ? '当前工作区' : `近 ${overview.historyDays} 天`})`,
+          `Tokens: ${totalTokens.toLocaleString('en-US')}`,
+          cacheHitRate !== null ? `缓存命中率: ${(cacheHitRate * 100).toFixed(1)}%` : '缓存命中率: —',
+          `会话 ${sessionCount} · 请求 ${requestCount}`,
+        ]
   const tooltipRaw = parts.join('\n')
   const tooltip = tooltipRaw.length > 256 ? tooltipRaw.slice(0, 253) + '...' : tooltipRaw
   return { text, tooltip }

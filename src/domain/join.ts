@@ -616,23 +616,31 @@ export function buildRunGraph(
       const wStart = startedAt ?? null
       const wEnd = endedAt ?? (wStart !== null ? wStart + 3_600_000 : null)
       let bestFile: ParsedSessionFile | null = null
+      let bestIsRoot = false
       let bestDist = Infinity
       for (const f of lookup.allFiles) {
         if (providerHint && f.provider !== providerHint) continue
         if (!canClaim(f)) continue
         const cwd = normalizeWorktreePath(f.session.cwd)
         if (!cwd || !(cwd === wsPath || cwd.startsWith(wsPath + '/'))) continue
+        const isRoot = !f.session.parentSessionId
         const sStart = f.session.startedAt ?? f.mtimeMs
         const sEnd = f.session.endedAt ?? f.mtimeMs
         if (wStart !== null && wEnd !== null) {
           if (sEnd < wStart - WINDOW_PAD_MS || sStart > wEnd + WINDOW_PAD_MS) continue
           const dist = Math.abs(sStart - wStart)
-          if (dist < bestDist) {
-            bestDist = dist
+          if (
+            bestFile === null ||
+            (isRoot && !bestIsRoot) ||
+            (isRoot === bestIsRoot && dist < bestDist)
+          ) {
             bestFile = f
+            bestIsRoot = isRoot
+            bestDist = dist
           }
-        } else if (bestFile === null) {
+        } else if (bestFile === null || (isRoot && !bestIsRoot)) {
           bestFile = f
+          bestIsRoot = isRoot
         }
       }
       if (bestFile) {

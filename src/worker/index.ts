@@ -24,7 +24,7 @@ import { defaultPreset } from './presets/default'
 import { IndexStore, type IndexRoots } from './store/index-store'
 import { RuntimeTracker } from './store/runtime-tracker'
 
-const VERSION = '0.1.1'
+const VERSION = '0.2.0'
 const REFRESH_INTERVAL_MS = 30_000
 const BINDINGS_STORAGE_KEY = 'bindings:v1'
 const SPACE_HISTORY_STORAGE_KEY = 'spaceHistory:v1'
@@ -61,6 +61,19 @@ function pathFromWorktreeId(rawId: string | null | undefined): string | null {
   return tail.startsWith('/') ? normalizeWorktreePath(tail) : null
 }
 
+function normalizeLangPref(raw: unknown): 'auto' | 'zh' | 'en' {
+  if (typeof raw !== 'string') return 'auto'
+  const v = raw.trim().toLowerCase()
+  if (v === 'zh' || v.startsWith('zh-') || v.startsWith('zh_')) return 'zh'
+  if (v === 'en' || v.startsWith('en-') || v.startsWith('en_')) return 'en'
+  return 'auto'
+}
+
+function resolveLocaleTag(tag: string | null | undefined): 'zh' | 'en' {
+  if (!tag) return 'en'
+  return tag.trim().toLowerCase().startsWith('zh') ? 'zh' : 'en'
+}
+
 interface WorkspaceEntry {
   path: string
   name: string
@@ -82,12 +95,18 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
 
   let historyDays = 14
   let spacePollIntervalSec = DEFAULT_SPACE_POLL_SEC
+  let languagePref: 'auto' | 'zh' | 'en' = 'auto'
+  let hostLocale = process.env.LC_ALL || process.env.LANG || 'en'
   let activeWorkspaceId: string | null = null
   let activeWorkspacePath: string | null = null
   let activeWorkspaceName: string | null = null
   let activeWorkspaceBranch: string | null = null
   let watchedSpacePath: string | null = null
   let lastStatusText = 'Insight'
+
+  function effectiveLang(): 'zh' | 'en' {
+    return languagePref === 'auto' ? resolveLocaleTag(hostLocale) : languagePref
+  }
   let lastContextCheckAt = 0
   let inFlightContextCheck: Promise<boolean> | null = null
 
@@ -130,6 +149,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       if (typeof rawPoll === 'number' && Number.isFinite(rawPoll)) {
         spacePollIntervalSec = Math.max(15, Math.min(3600, Math.round(rawPoll)))
       }
+      languagePref = normalizeLangPref(all.language)
     } catch {
       // Keep safe defaults if settings service is temporarily unavailable
     }
@@ -458,7 +478,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
 
   async function updateStatusBar(): Promise<string> {
     const overview = buildOverview({ scope: activeWorkspacePath ? 'workspace' : 'all' })
-    const summary = formatStatusBarSummary(overview)
+    const summary = formatStatusBarSummary(overview, effectiveLang())
     lastStatusText = summary.text
     if (orca.host.has('statusBar.update')) {
       try {
@@ -594,6 +614,10 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       if (store.lastScanAt === null) {
         await startupReady
       }
+      const prevLang = effectiveLang()
+      if (typeof input?.locale === 'string' && input.locale.trim()) {
+        hostLocale = input.locale.trim()
+      }
       let changed = false
       if (input && 'context' in input) {
         changed = await syncActiveWorkspaceFromContext(input.context ?? null)
@@ -606,9 +630,10 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         }
       }
       lastContextCheckAt = Date.now()
-      if (changed) {
+      const langChanged = effectiveLang() !== prevLang
+      if (changed || langChanged) {
         void updateStatusBar()
-        if (!options?.disableTimer && activeWorkspacePath) {
+        if (changed && !options?.disableTimer && activeWorkspacePath) {
           void sampleWorktreeSpace(activeWorkspacePath, false)
         }
       }

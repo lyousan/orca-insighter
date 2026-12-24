@@ -38,7 +38,7 @@ type NodeSqliteCtor = new (
 let sqliteModeCache: SqliteMode | null = null
 let sqliteModeProbeInFlight: Promise<SqliteMode> | null = null
 let nodeSqliteCtorCache: NodeSqliteCtor | null = null
-const dbSummaryCache = new Map<string, { mtimeMs: number; rows: Map<string, SummaryRow> }>()
+const dbSummaryCache = new Map<string, { versionKey: string; rows: Map<string, SummaryRow> }>()
 const dbSummaryInFlight = new Map<string, Promise<Map<string, SummaryRow> | null>>()
 
 function num(v: unknown): number {
@@ -121,15 +121,22 @@ async function querySummaryRows(dbPath: string, mode: SqliteMode, sql: string): 
 }
 
 async function loadSummariesForDb(dbPath: string): Promise<Map<string, SummaryRow> | null> {
-  let mtimeMs: number
+  let versionKey: string
   try {
     const st = await fs.stat(dbPath)
-    mtimeMs = st.mtimeMs
+    let walPart = '0:0'
+    try {
+      const walSt = await fs.stat(`${dbPath}-wal`)
+      walPart = `${walSt.mtimeMs}:${walSt.size}`
+    } catch {
+      // no WAL sidecar
+    }
+    versionKey = `${st.mtimeMs}:${st.size}:${walPart}`
   } catch {
     return null
   }
   const cached = dbSummaryCache.get(dbPath)
-  if (cached && cached.mtimeMs === mtimeMs) return cached.rows
+  if (cached && cached.versionKey === versionKey) return cached.rows
 
   const pending = dbSummaryInFlight.get(dbPath)
   if (pending) return pending
@@ -161,7 +168,7 @@ async function loadSummariesForDb(dbPath: string): Promise<Map<string, SummaryRo
         map.set(rec.conversation_id, rec)
       }
     }
-    dbSummaryCache.set(dbPath, { mtimeMs, rows: map })
+    dbSummaryCache.set(dbPath, { versionKey, rows: map })
     return map
   })()
 
@@ -268,16 +275,18 @@ export async function parseAgyFile(
       }
 
   // Enrich cwd, parent_conversation_id, and status from conversation_summaries.db when present
+  // (applies to both Orca agy-sessions/<hash>/brain and standalone ~/.gemini/antigravity/brain).
   let dbStatus: SessionStatus | null = null
-  if (agyHash && brainIdx >= 0) {
+  if (brainIdx >= 0) {
     const dbPath = path.join(filePath.slice(0, brainIdx), 'conversation_summaries.db')
     const summaries = await loadSummariesForDb(dbPath)
     const row = summaries?.get(convId)
     if (row) {
       const wsPath = parseWorkspaceUri(row.workspace_uris)
       if (wsPath) session.cwd = wsPath
-      if (typeof row.parent_conversation_id === 'string' && row.parent_conversation_id) {
-        session.parentSessionId = row.parent_conversation_id
+      const parentId = typeof row.parent_conversation_id === 'string' ? row.parent_conversation_id.trim() : ''
+      if (parentId && parentId !== convId) {
+        session.parentSessionId = parentId
       }
       dbStatus = statusFromAgyDb(row.status)
     }

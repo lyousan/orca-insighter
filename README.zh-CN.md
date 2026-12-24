@@ -1,0 +1,180 @@
+<div align="center">
+
+# Insighter for Orca
+
+**面向 Orca 的多 Agent 编排树、时间轴、SpaceSniffer 空间分布图与逐请求用量分析插件**
+
+[English](README.md) · [简体中文](README.zh-CN.md)
+
+![Version](https://img.shields.io/badge/version-0.2.0-3b82f6?style=flat-square)
+![Orca](https://img.shields.io/badge/Orca-%3E%3D1.4.300-14b8a6?style=flat-square)
+![Agents](https://img.shields.io/badge/agents-Codex%20%7C%20Antigravity%20%7C%20Pi-8b5cf6?style=flat-square)
+![Privacy](https://img.shields.io/badge/privacy-local--only-10b981?style=flat-square)
+![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)
+
+<br />
+
+<img src="docs/images/hero-showcase.png" alt="Insighter for Orca 概览、会话上下文 SpaceSniffer 与编排分支图预览" width="100%" />
+
+</div>
+
+---
+
+**Insighter for Orca** 将本机 **Codex**、**Antigravity (`agy`)** 与 **Pi** 的会话日志汇总为 **Orca** 右侧边栏内的统一可观测面板，同时内置零依赖 **MCP 服务** 与独立 **CLI**，方便 Agent 直接查询遥测数据而无需反复解析原始日志。
+
+## 核心功能详解
+
+### 概览（Overview）与响应式工作区空间分布
+
+- **跨 Agent 统一 Token 口径**：归一化为「**未命中输入 / 缓存读 / 缓存写 / 输出**」（含思考 Reasoning 提示）。缓存命中率统一计算为：
+  `缓存读 / (未命中输入 + 缓存读 + 缓存写)`
+- **时间拆分**：展示总耗时（Wall）、工作中（Active，优先取报告耗时或 ≤120s 步间增量）与等待中（Wait，总耗时减工作耗时近似值）。
+- **响应式 SpaceSniffer 目录空间分布**：基于 `du -d 2 -k` 渲染 2 级嵌套矩形树图，结合 Git diff 改动统计（`+新增 / -删除`、改动/未跟踪文件数）与体积变化趋势线。通过 `ResizeObserver` 随 Orca 侧边栏宽度实时重排，支持隐藏 Tab 切回后自动校正，以及窄至 `<220px` 的侧边栏无溢出显示。
+- **多维度排行**：支持按 **Agent**、**模型**、**工作区**、**会话** 切换并点击联动筛选。
+
+<p align="center">
+  <img src="docs/images/feature-overview-space.png" alt="SpaceSniffer 工作区磁盘分布图在 340px 与 520px 侧边栏宽度下的响应式对比" width="100%" />
+</p>
+
+### 会话（Sessions）与上下文构成分析
+
+- **父子嵌套会话树**：Codex 解析 `parent_thread_id`、`source.subagent.thread_spawn.parent_thread_id` 与 `forked_from_id`；Antigravity（`agy`）同时读取 Orca `agy-sessions` 与独立 `~/.gemini/antigravity/brain` 下的 `conversation_summaries.db`（支持 WAL 实时刷新）。
+- **状态与关联度标识**：清晰区分「进行中 / 等待中 / 已结束 / 异常」状态及「精确 / 推测 / 未关联」编排关联置信度。
+- **Context 峰值曲线与 SpaceSniffer 构成图**：按实际模型上报 Context 锚定并做 CJK 加权字符估算，拆分提示词、工具定义（内置与 MCP）、项目规则、已加载 Skills、工具 I/O、对话正文、思考（Reasoning）、压缩次数与 Top 工具占用。
+
+### 编排（Flow）四合一视图与工作流复盘
+
+- **4 个视图共享筛选栏、编排记录选择与复盘卡片**：
+  - **目录树**：可折叠的 IDE 风格树（`编排 -> 任务 -> 执行记录 -> 子代理`）。
+  - **分支图**：左右布局 DAG 拓扑图，支持四向自由拖动、锚定光标捏合缩放，区分「包含 / 返修重试 / 子代理 / 依赖」连线。
+  - **时间流**：纵向时间线，标出空闲间隔与工作/等待拆分。
+  - **甘特图**：支持缩放的泳道图，斜纹表示等待/排队区间，支持捏合 / `Ctrl`+滚轮缩放与拖动平移。
+- **无编排记录兜底**：当前工作区暂无编排记录时，自动展示会话内子代理树。
+- **可选工作流复盘（`auto` / `bodapi` / `off`）**：统计返修与重试次数、全量/增量审查、等待占比、单号与 PR、角色×模型矩阵以及耗时瓶颈。
+- **底部详情抽屉**：支持一键跳转至概览筛选、切换树/时间轴或钻取关联请求明细。
+
+<p align="center">
+  <img src="docs/images/feature-flow-views.png" alt="编排分支拓扑图与复盘卡片并列可缩放甘特图泳道" width="100%" />
+</p>
+
+### 逐请求明细（Requests）、完整双语界面与运行诊断
+
+- **游标分页请求账本**：支持按最新、高消耗、高耗时、Ctx 突增排序，并支持从编排任务或会话钻取筛选。
+- **完整中英文国际化（`跟随 Orca` / `简体中文` / `English`）**：覆盖顶部 Tab 栏（`概览 · 会话 · 编排 · 请求 · 设置` / `Overview · Sessions · Flow · Requests · Settings`）、排行维度 Tab（`Agent · 模型 · 工作区 · 会话`）、提示气泡、详情抽屉与状态栏 Tooltip。
+- **设置（Settings）与诊断**：支持配置历史回溯窗口（`1–365 天`）、工作区轮询间隔（`15–3600 秒`）、复盘模式、显示语言；查看 SQLite 模式、已索引文件/会话/请求、扫描耗时与 Worker 内存；支持重建索引、导出脱敏 JSON 快照以及一键复制 Agent 最佳实践 Prompt。
+
+<p align="center">
+  <img src="docs/images/feature-requests-i18n.png" alt="英文请求明细账本与简体中文概览视图（含完整汉化 Tab 栏）" width="100%" />
+</p>
+
+## 架构与数据关联
+
+<p align="center">
+  <img src="docs/images/architecture.svg" alt="Insighter for Orca 本地优先架构图" width="100%" />
+</p>
+
+- **3 层关联置信度**：
+  - **精确（Exact）**：通过运行 Hook（`agent.launch.before` / `agent.prompt.before`）、`agy_sha256` 哈希或会话标识绑定。
+  - **推测（Inferred）**：按工作区路径与时间窗启发式匹配（优先匹配根会话而非更近的子代理）。
+  - **未关联（Unlinked）**：未挂载到编排记录的独立本地会话。
+- **防重复统计**：任务与编排汇总对共享日志与重叠时间区间进行去重，避免重复累加。
+- **本地只读与隐私保护**：按字节偏移增量流式解析本机 JSONL，不保存原始对话正文，面板无任何外部网络请求；导出快照自动脱敏路径与敏感信息。
+
+## 环境要求
+
+- Orca `>= 1.4.300`
+
+## 安装方式
+
+### 通过 Orca CLI
+
+```bash
+orca plugin install https://github.com/lyousan/orca-insighter.git
+```
+
+由于插件使用 `execution: "trusted-worker"` 读取本机 Agent 日志并调用只读 `orca orchestration` 命令，安装或启用时 Orca 会打印授权指纹（fingerprint）。确认权限后附加 `--approve <fingerprint>` 重新执行即可。
+
+### 通过 Orca 社区市场
+
+在 Orca 插件市场搜索 **Insighter for Orca**（`lyousan/orca-insighter`）。
+
+状态页：<https://onorca.dev/plugins/lyousan/orca-insighter>
+
+## 权限与贡献点
+
+| 项目 | 说明 |
+| --- | --- |
+| **执行层级** | `trusted-worker` |
+| **权限声明** | `workspace:read`、`agent:read`、`storage:own`、`settings:own` |
+| **只读 Hooks** | `agent.launch.before`、`agent.prompt.before`（均配置 `onError: "pass"`） |
+| **监听事件** | `workspace.created`、`workspace.removed`、`workspace.changed`、`agent.status.changed` |
+| **侧边栏面板** | `Insight`（`whenHidden: "keep"`） |
+| **命令** | `Open Insighter for Orca` |
+| **状态栏** | `Insight`（右侧实时 Token 与缓存命中率摘要） |
+| **MCP 服务** | `orca-insighter`（`node bin/orca-insighter-mcp.mjs`） |
+
+## 设置项
+
+| 键名 | 类型 | 默认值 | 可选值 / 范围 | 说明 |
+| --- | --- | --- | --- | --- |
+| `historyDays` | integer | `14` | `1–365` | 默认历史日志回溯窗口（天） |
+| `spacePollIntervalSec` | integer | `60` | `15–3600` | 工作区 Git diff 与磁盘体积轮询间隔（秒） |
+| `language` | string | `"auto"` | `"auto"`、`"zh"`、`"en"` | 面板与状态栏显示语言（`auto` 跟随 Orca 界面语言） |
+
+## MCP 服务（`orca-insighter`）
+
+内置零依赖 stdio JSON-RPC 2.0 MCP 服务（`node bin/orca-insighter-mcp.mjs`），兼容换行分隔 JSON 与 `Content-Length` 两种帧协议，提供 7 个只读工具：
+
+| 工具名 | 功能 | 主要参数 |
+| --- | --- | --- |
+| `insight_overview` | Token/缓存/时间 KPI、维度排行与筛选项 | `scope`、`workspacePath`、`days`、`agents`、`model`、`worktree`、`sessionId` |
+| `insight_sessions` | 会话列表（状态、关联度、峰值 Context 与曲线） | `scope`、`days`、`agents`、`statuses`、`confidences`、`sort`、`limit` |
+| `insight_session_context` | SpaceSniffer 风格 Context 组成分析（不含正文） | `sessionId`（必填）、`provider`、`days` |
+| `insight_runs` | 编排记录列表及精确/推测/未关联统计 | `scope`、`workspacePath`、`limit`、`force` |
+| `insight_run_retro` | 编排复盘、角色×模型矩阵、瓶颈与 Gate | `runId`（必填）、`presetMode`、`confidences`、`includeGraph`、`force` |
+| `insight_requests` | 游标分页的逐请求指标与 Context 增量 | `scope`、`days`、`agents`、`sessionId`、`sessionIds`、`sort`、`cursor`、`limit` |
+| `insight_worktree_space` | Git diff 统计与可选 2 级目录磁盘占用 | `workspacePath`、`includeDisk`、`force` |
+
+## CLI 用法
+
+```bash
+node bin/orca-insighter.mjs help
+node bin/orca-insighter.mjs status --json
+node bin/orca-insighter.mjs overview --scope workspace
+node bin/orca-insighter.mjs sessions --sort context_peak --limit 20
+node bin/orca-insighter.mjs context <sessionId> --provider codex
+node bin/orca-insighter.mjs runs
+node bin/orca-insighter.mjs run <runId> --preset auto        # 加 --full 输出完整 Tree/Timeline
+node bin/orca-insighter.mjs requests --sort tokens_desc --limit 20
+node bin/orca-insighter.mjs space --disk
+node bin/orca-insighter.mjs prompt                           # 输出编排最佳实践 Prompt
+```
+
+常用参数：`--json`、`--scope <workspace|all>`、`--workspace <path>`、`--days <n>`、`--agents <csv>`、`--statuses <csv>`、`--confidences <csv>`、`--model <name>`、`--worktree <path>`、`--session <id>`、`--sort <mode>`、`--limit <n>`、`--cursor <token>`、`--force`。
+
+## 编排最佳实践
+
+为实现 100% 精确关联与高质量 Wave 复盘，推荐在编排调用中遵循以下约定：
+
+- 使用 `orca orchestration run-create --objective "[W<n>][#<issue>] ..."` 创建编排记录，并在所有任务/Worker 上传入 `--run <run_id>`。
+- 显式传递 DAG 与归属参数：`--parent <task_id>`、`--deps '["task_a"]'`、`--from <handle>`、`--task-title`、`--display-name`。
+- 同作者返修/续派使用 `orca orchestration send --to dispatch:<id>`（关联 `followUpOf`）；失败重派使用 `worker-start --task <id> --retry-of <id>`（关联 `retryOf`）。
+- 人工决策/审批阻塞使用 `orca orchestration gate-create`，以便时间轴准确统计等待耗时。
+- 可选标题与 Spec 头部（用于自动复盘归类）：
+  - 标题：`[W<wave>][#<issue>][<Role>(-R<round>)?] <short title>`（角色：`Coordinator | Implementer | Reviewer | Fixer`）
+  - `--spec` 首行：`<!-- meta: {"wave":4,"issue":1160,"ticket":1160,"role":"implementer","round":1,"pr":1208} -->`
+
+执行 `node bin/orca-insighter.mjs prompt`（或在「设置」Tab 点击「复制 Prompt」）即可将精简规则粘贴至 `AGENTS.md` / `CLAUDE.md`。
+
+## 开发与校验
+
+```bash
+npm run validate   # orca plugin validate .
+npm run check      # orca plugin check .
+npm run test       # orca plugin test .
+npm run types      # orca plugin types .
+```
+
+## 开源协议
+
+[MIT](LICENSE)

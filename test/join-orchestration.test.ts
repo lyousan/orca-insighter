@@ -249,3 +249,40 @@ test('join builds 3-layer DAG, agy_sha256 exact match, subagent tree, anti-doubl
   assert.equal(summaries[0].runId, 'run_1')
   assert.deepEqual(summaries[0].workspacePaths, ['/workspace/lineage-child', '/workspace/demo-repo'])
 })
+
+test('heuristic matching prefers root session over closer subagent session', () => {
+  const baseMs = Date.parse('2026-12-24T01:00:00.000Z')
+  const baseIso = '2026-12-24 01:00:00'
+  const rootFile = makeSessionFile({
+    provider: 'codex',
+    sessionId: 'codex_root',
+    session: { startedAt: baseMs + 60_000, endedAt: baseMs + 180_000, cwd: '/workspace/demo-repo' } as ParsedSessionFile['session'],
+  })
+  const childFile = makeSessionFile({
+    provider: 'codex',
+    sessionId: 'codex_sub',
+    session: {
+      parentSessionId: 'codex_root',
+      startedAt: baseMs + 1_000,
+      endedAt: baseMs + 20_000,
+      cwd: '/workspace/demo-repo',
+    } as ParsedSessionFile['session'],
+  })
+  const graph = buildRunGraph(
+    {
+      run: { id: 'run_heur', objective: 'Heuristic Root Preference', created_at: baseIso },
+      tasks: [{ id: 'task_1', run_id: 'run_heur', parent_id: null, deps: '[]', task_title: 'Task 1', status: 'completed', created_at: baseIso }],
+      workers: [{ dispatchId: 'ctx_1', taskId: 'task_1', runId: 'run_heur', projection: { workspace: { id: 'p::/workspace/demo-repo' }, provider: { id: 'codex' } } }],
+      dispatchesByTask: new Map([['task_1', { id: 'ctx_1', task_id: 'task_1', run_id: 'run_heur', dispatched_at: baseIso }]]),
+      workerDetailsByDispatch: new Map(),
+      gates: [],
+      warnings: [],
+    },
+    [childFile, rootFile],
+    new RuntimeTracker().snapshot()
+  )
+  assert.equal(graph.summary.inferredCount, 1)
+  assert.equal(graph.summary.subagentCount, 1)
+  assert.equal(graph.tree.children[0].children[0].sessionId, 'codex_root')
+  assert.equal(graph.tree.children[0].children[0].children[0].sessionId, 'codex_sub')
+})

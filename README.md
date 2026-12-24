@@ -1,19 +1,84 @@
+<div align="center">
+
 # Insighter for Orca
 
-Multi-agent orchestration tree, timeline, and per-request usage insights for **Orca** across **Codex**, **Antigravity (`agy`)**, and **Pi**.
+**Multi-agent orchestration tree, timeline, SpaceSniffer treemaps, and per-request usage insights for Orca**
 
-## Features
+[English](README.md) · [简体中文](README.zh-CN.md)
 
-- **Right-sidebar HTML panel (`Insight`) & status bar entry** with 5 views:
-  - **Overview** — Token, cache hit rate, and time KPIs with agent/model/worktree/session breakdowns.
-  - **Sessions** — Session list with lifecycle status, link confidence (`exact` / `inferred` / `unlinked`), peak context, and SpaceSniffer-style context breakdown.
-  - **Tree** — Orchestration hierarchy (`Run -> Task -> Dispatch`) and subagent relationships.
-  - **Timeline** — Active vs. waiting/blocked timeline visualization.
-  - **Requests** — Cursor-paginated per-request metrics sortable by time, tokens, duration, or context spike.
-- **Worktree space inspection** — Git diff stats and optional 2-level disk usage breakdown (`du -d 2 -k`).
-- **Optional Run retrospective preset** — `auto` / `bodapi` / `off` mode for Wave/Role/Ticket/PR summaries.
-- **Local-first & privacy-conscious** — Streams local JSONL transcripts incrementally without storing raw conversation prose or making external network requests from the panel.
-- **Built-in CLI & MCP server** (`orca-insighter` / `orca-insighter-mcp`) for querying insights from terminals or agents.
+![Version](https://img.shields.io/badge/version-0.2.0-3b82f6?style=flat-square)
+![Orca](https://img.shields.io/badge/Orca-%3E%3D1.4.300-14b8a6?style=flat-square)
+![Agents](https://img.shields.io/badge/agents-Codex%20%7C%20Antigravity%20%7C%20Pi-8b5cf6?style=flat-square)
+![Privacy](https://img.shields.io/badge/privacy-local--only-10b981?style=flat-square)
+![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)
+
+<br />
+
+<img src="docs/images/hero-showcase.png" alt="Insighter for Orca showcasing Overview, Sessions Context SpaceSniffer, and Flow Branch Graph" width="100%" />
+
+</div>
+
+---
+
+Insighter for Orca turns raw local agent logs from **Codex**, **Antigravity (`agy`)**, and **Pi** into a unified, local-first observability sidebar inside **Orca** — plus a zero-dependency **MCP server** and standalone **CLI** so agents can inspect telemetry without re-parsing transcripts.
+
+## Features at a Glance
+
+### Overview & Responsive Workspace Space Treemap
+
+- **Normalized Token Accounting** across Codex, Antigravity, and Pi into **Uncached Input / Cache Read / Cache Write / Output** (with optional reasoning note). Cache hit rate is calculated consistently as:
+  `cacheRead / (uncachedInput + cacheRead + cacheWrite)`
+- **Time Breakdown** splitting **Wall time**, **Active** (reported duration or ≤120s step deltas), and **Wait** (wall minus active approximation).
+- **Responsive SpaceSniffer Disk Treemap** — 2-level nested squarified treemap (`du -d 2 -k`) paired with Git diff stats (`+insertions / -deletions`, changed/untracked files) and a disk size trend sparkline. Uses `ResizeObserver` to reflow smoothly whenever you drag the Orca sidebar narrower or wider — including hidden-tab recovery and narrow sidebars down below `220px`.
+- **Dimension Rankings** across **Agent**, **Model**, **Worktree**, and **Session** with click-to-filter integration.
+
+<p align="center">
+  <img src="docs/images/feature-overview-space.png" alt="Responsive SpaceSniffer workspace disk treemap comparing 340px and 520px sidebars" width="100%" />
+</p>
+
+### Sessions & Context Composition
+
+- **Nested Parent / Subagent Tree** unifying Codex (`parent_thread_id`, `source.subagent.thread_spawn.parent_thread_id`, `forked_from_id`) and Antigravity (`agy-sessions` plus standalone `~/.gemini/antigravity/brain` `conversation_summaries.db` with WAL refresh).
+- **Lifecycle & Linkage Badges** showing `Active` / `Waiting` / `Done` / `Error` status alongside `Exact` / `Inferred` / `Unlinked` orchestration confidence.
+- **Peak Context Curve & SpaceSniffer Context Breakdown** visualizing prompts, tool definitions (built-in vs MCP), project rules, loaded skills, tool I/O, conversation turns, reasoning, compactions, and top tools — proportionally anchored to model-reported context with CJK-weighted token estimation.
+
+### Unified Flow Views & Wave Retrospective
+
+- **4 Synchronized Views** sharing one filter bar, Run picker, and Wave retrospective card:
+  - **Tree** — Collapsible IDE-style hierarchy (`Run -> Task -> Dispatch -> Subagent`).
+  - **Graph** — Left-to-right branching DAG topology with free 4-way pan, cursor-anchored pinch zoom, and distinct `Contains` / `Rework/Retry` / `Subagent` / `Dep` edges.
+  - **Feed** — Vertical chronological timeline highlighting idle gaps and active/wait splits.
+  - **Gantt** — Zoomable swimlanes with striped wait/queued segments and Ctrl/pinch zoom.
+- **Session Subagent Fallback** — When a workspace has no orchestration runs, Flow automatically falls back to showing the workspace's session-level subagent tree.
+- **Optional Workflow Retrospective** (`auto` / `bodapi` / `off`) summarizing rework/retries, full vs incremental reviews, wait ratio, ticket/PR counts, Role×Model matrix, and latency bottlenecks.
+- **Bottom Detail Drawer** with cross-tab jump buttons to filter Overview, switch between Tree/Timeline, or inspect linked Requests.
+
+<p align="center">
+  <img src="docs/images/feature-flow-views.png" alt="Orchestration Flow showing Branch Topology Graph with Retrospective alongside Zoomable Gantt Swimlanes" width="100%" />
+</p>
+
+### Per-Request Ledger, Full Bilingual UI & Diagnostics
+
+- **Cursor-Paginated Requests Tab** sortable by Latest, Tokens, Duration, or Context Spike, with drill-down pills from Flow tasks or Sessions.
+- **Full Bilingual Localization (`English` / `简体中文`)** covering every view, tab bar (`Overview · Sessions · Flow · Requests · Settings` / `概览 · 会话 · 编排 · 请求 · 设置`), ranking dimension tab, tooltip, drawer, and status bar tooltip. Defaults to following Orca's UI locale (`auto`), or pin `zh` / `en` directly in Settings.
+- **Settings & Runtime Diagnostics** exposing history window (`1–365d`), workspace poll interval (`15–3600s`), retrospective mode, live SQLite mode, indexed files/sessions/requests, scan latency, worker RSS, one-click index rebuild, redacted JSON snapshot export, and a copyable Agent Best-Practice Prompt.
+
+<p align="center">
+  <img src="docs/images/feature-requests-i18n.png" alt="Per-request ledger in English beside Overview in Simplified Chinese with fully localized tab bar" width="100%" />
+</p>
+
+## Architecture & Data Linkage
+
+<p align="center">
+  <img src="docs/images/architecture.svg" alt="Insighter for Orca local-first architecture diagram" width="100%" />
+</p>
+
+- **3-Layer Link Confidence**:
+  - **Exact** — Bound via runtime hooks (`agent.launch.before` / `agent.prompt.before`), `agy_sha256` hash, or explicit session metadata.
+  - **Inferred** — Matched heuristically by workspace path and time window (preferring root sessions over closer subagents).
+  - **Unlinked** — Standalone local sessions not tied to an orchestration run.
+- **Anti-Double-Count Rollups** — Aggregate task/run token totals deduplicate shared transcripts and avoid summing overlapping child spans twice.
+- **Local-First & Privacy-Conscious** — Streams local JSONL files incrementally by byte offset without storing raw conversation prose or making outbound network requests from the panel. Snapshot exports automatically redact paths and sensitive metadata.
 
 ## Requirements
 
@@ -27,57 +92,80 @@ Multi-agent orchestration tree, timeline, and per-request usage insights for **O
 orca plugin install https://github.com/lyousan/orca-insighter.git
 ```
 
-Because this plugin uses `execution: "trusted-worker"` to read local agent logs and invoke read-only `orca orchestration` commands, Orca will print an approval fingerprint when installing or enabling it. Review the requested access and re-run with `--approve <fingerprint>`.
+Because this plugin uses `execution: "trusted-worker"` to read local agent logs and invoke read-only `orca orchestration` commands, Orca prints an approval fingerprint when installing or enabling it. Review the requested access and re-run with `--approve <fingerprint>`.
 
 ### From Orca Community Marketplace
 
-Once indexed, search for **Insighter for Orca** (`lyousan/orca-insighter`) in Orca's plugin marketplace.
+Search for **Insighter for Orca** (`lyousan/orca-insighter`) in Orca's plugin marketplace.
 
 Status page: <https://onorca.dev/plugins/lyousan/orca-insighter>
 
 ## Permissions & Contributions
 
-- **Execution tier**: `trusted-worker`
-- **Capabilities**: `workspace:read`, `agent:read`, `storage:own`, `settings:own`
-- **Read-only hooks** (both configured with `onError: "pass"`): `agent.launch.before`, `agent.prompt.before`
-- **Events**: `workspace.created`, `workspace.removed`, `workspace.changed`, `agent.status.changed`
-- **Panel**: `Insight` (`whenHidden: "keep"`)
-- **Command**: `Open Insighter for Orca`
-- **Status bar item**: `Insight`
-- **MCP server**: `orca-insighter` (`node bin/orca-insighter-mcp.mjs`)
+| Item | Details |
+| --- | --- |
+| **Execution tier** | `trusted-worker` |
+| **Capabilities** | `workspace:read`, `agent:read`, `storage:own`, `settings:own` |
+| **Read-only hooks** | `agent.launch.before`, `agent.prompt.before` (both `onError: "pass"`) |
+| **Events** | `workspace.created`, `workspace.removed`, `workspace.changed`, `agent.status.changed` |
+| **Panel** | `Insight` (`whenHidden: "keep"`) |
+| **Command** | `Open Insighter for Orca` |
+| **Status bar item** | `Insight` (right-aligned live token & cache summary) |
+| **MCP server** | `orca-insighter` (`node bin/orca-insighter-mcp.mjs`) |
 
 ## Settings
 
-| Key | Type | Default | Range | Description |
+| Key | Type | Default | Values / Range | Description |
 | --- | --- | --- | --- | --- |
-| `historyDays` | integer | `14` | `1–365` | Default history window in days |
-| `spacePollIntervalSec` | integer | `60` | `15–3600` | Workspace diff & disk poll interval in seconds |
+| `historyDays` | integer | `14` | `1–365` | Default history lookback window in days |
+| `spacePollIntervalSec` | integer | `60` | `15–3600` | Workspace Git diff & disk usage poll interval in seconds |
+| `language` | string | `"auto"` | `"auto"`, `"zh"`, `"en"` | Panel & status bar display language (`auto` follows Orca locale) |
 
-## MCP Tools
+## MCP Server (`orca-insighter`)
 
-The bundled stdio MCP server (`orca-insighter`) exposes:
+The bundled zero-dependency stdio JSON-RPC 2.0 MCP server (`node bin/orca-insighter-mcp.mjs`) supports both newline-delimited JSON and `Content-Length` framing, exposing 7 read-only tools:
 
-- `insight_overview`
-- `insight_sessions`
-- `insight_session_context`
-- `insight_runs`
-- `insight_run_retro`
-- `insight_requests`
-- `insight_worktree_space`
+| Tool | Description | Key Parameters |
+| --- | --- | --- |
+| `insight_overview` | Normalized token/cache/time KPIs, rankings & filter options | `scope`, `workspacePath`, `days`, `agents`, `model`, `worktree`, `sessionId` |
+| `insight_sessions` | Sessions with lifecycle status, confidence, peak Context & curve | `scope`, `days`, `agents`, `statuses`, `confidences`, `sort`, `limit` |
+| `insight_session_context` | SpaceSniffer-style Context breakdown (no raw prose) | `sessionId` (required), `provider`, `days` |
+| `insight_runs` | Orchestration Runs with exact/inferred/unlinked counts | `scope`, `workspacePath`, `limit`, `force` |
+| `insight_run_retro` | Run retrospective, Role×Model matrix, bottlenecks & gates | `runId` (required), `presetMode`, `confidences`, `includeGraph`, `force` |
+| `insight_requests` | Cursor-paginated per-request metrics & context deltas | `scope`, `days`, `agents`, `sessionId`, `sessionIds`, `sort`, `cursor`, `limit` |
+| `insight_worktree_space` | Git diff stats & optional 2-level disk usage breakdown | `workspacePath`, `includeDisk`, `force` |
 
-## CLI Usage
+## CLI Reference
 
 ```bash
 node bin/orca-insighter.mjs help
-node bin/orca-insighter.mjs status
+node bin/orca-insighter.mjs status --json
 node bin/orca-insighter.mjs overview --scope workspace
-node bin/orca-insighter.mjs sessions --limit 20
-node bin/orca-insighter.mjs context <sessionId>
+node bin/orca-insighter.mjs sessions --sort context_peak --limit 20
+node bin/orca-insighter.mjs context <sessionId> --provider codex
 node bin/orca-insighter.mjs runs
-node bin/orca-insighter.mjs run <runId>
+node bin/orca-insighter.mjs run <runId> --preset auto        # add --full for Tree & Timeline
 node bin/orca-insighter.mjs requests --sort tokens_desc --limit 20
 node bin/orca-insighter.mjs space --disk
+node bin/orca-insighter.mjs prompt                           # print coordinator best-practice prompt
 ```
+
+Common flags: `--json`, `--scope <workspace|all>`, `--workspace <path>`, `--days <n>`, `--agents <csv>`, `--statuses <csv>`, `--confidences <csv>`, `--model <name>`, `--worktree <path>`, `--session <id>`, `--sort <mode>`, `--limit <n>`, `--cursor <token>`, `--force`.
+
+## Orchestration Best Practices
+
+To achieve 100% exact linkage and rich Wave retrospectives when orchestrating agents in Orca:
+
+- Create a run with `orca orchestration run-create --objective "[W<n>][#<issue>] ..."` and pass `--run <run_id>` on every task/worker.
+- Wire DAG & attribution flags: `--parent <task_id>`, `--deps '["task_a"]'`, `--from <handle>`, `--task-title`, `--display-name`.
+- Same-author follow-up/rework: `orca orchestration send --to dispatch:<id>` (`followUpOf`).
+- Failed/reassigned retry: `worker-start --task <id> --retry-of <id>` (`retryOf`).
+- Human/decision blockers: `orca orchestration gate-create` so Wait time is attributed accurately.
+- Optional title & spec header for automatic retrospective grouping:
+  - Title: `[W<wave>][#<issue>][<Role>(-R<round>)?] <short title>` (`Coordinator | Implementer | Reviewer | Fixer`)
+  - First line of `--spec`: `<!-- meta: {"wave":4,"issue":1160,"ticket":1160,"role":"implementer","round":1,"pr":1208} -->`
+
+Run `node bin/orca-insighter.mjs prompt` (or click **Copy Prompt** in the **Settings** tab) to copy the full snippet into `AGENTS.md` / `CLAUDE.md`.
 
 ## Development
 
