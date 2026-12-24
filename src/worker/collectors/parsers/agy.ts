@@ -8,73 +8,36 @@
  * - Optional enrichment from `conversation_summaries.db` (tries `node:sqlite`,
  *   falls back to `sqlite3 -readonly -json`, otherwise degrades gracefully).
  */
-import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { promisify } from 'node:util'
 import type { AgentSession, AgyCarryState, ParsedSessionFile, RequestRecord, SessionStatus } from '../../../domain/model'
 import { STEP_DELTA_CAP_MS } from '../../../domain/metrics'
 import { parseTimestampMs, streamCompleteJsonlLines } from './jsonl-stream'
+import {
+  getSqliteMode as getAgySqliteMode,
+  getSqliteVersionKey,
+  probeSqliteMode as probeAgySqliteMode,
+  querySqliteRows,
+  type SqliteMode,
+} from './sqlite-reader'
+import { sanitizeSessionTitle } from './title-utils'
 
-const execFileAsync = promisify(execFile)
-
-export type SqliteMode = 'node:sqlite' | 'sqlite3-cli' | 'none'
+export { getAgySqliteMode, probeAgySqliteMode, type SqliteMode }
 
 interface SummaryRow {
   conversation_id: string
+  title?: string | null
+  preview?: string | null
   workspace_uris?: string | null
   parent_conversation_id?: string | null
   status?: string | null
 }
 
-type NodeSqliteCtor = new (
-  dbPath: string,
-  opts?: { readOnly?: boolean }
-) => {
-  prepare(sql: string): { all(): unknown[] }
-  close(): void
-}
-
-let sqliteModeCache: SqliteMode | null = null
-let sqliteModeProbeInFlight: Promise<SqliteMode> | null = null
-let nodeSqliteCtorCache: NodeSqliteCtor | null = null
 const dbSummaryCache = new Map<string, { versionKey: string; rows: Map<string, SummaryRow> }>()
 const dbSummaryInFlight = new Map<string, Promise<Map<string, SummaryRow> | null>>()
 
 function num(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0
-}
-
-export function getAgySqliteMode(): SqliteMode {
-  return sqliteModeCache ?? 'none'
-}
-
-export async function probeAgySqliteMode(): Promise<SqliteMode> {
-  if (sqliteModeCache !== null) return sqliteModeCache
-  if (sqliteModeProbeInFlight) return sqliteModeProbeInFlight
-  sqliteModeProbeInFlight = (async () => {
-    try {
-      const mod = (await import('node:sqlite')) as { DatabaseSync?: NodeSqliteCtor }
-      if (typeof mod?.DatabaseSync === 'function') {
-        nodeSqliteCtorCache = mod.DatabaseSync
-        sqliteModeCache = 'node:sqlite'
-        return sqliteModeCache
-      }
-    } catch {
-      // Fallback below
-    }
-    try {
-      await execFileAsync('sqlite3', ['--version'], { encoding: 'utf8', timeout: 1500 })
-      sqliteModeCache = 'sqlite3-cli'
-      return sqliteModeCache
-    } catch {
-      sqliteModeCache = 'none'
-      return sqliteModeCache
-    } finally {
-      sqliteModeProbeInFlight = null
-    }
-  })()
-  return sqliteModeProbeInFlight
 }
 
 function parseWorkspaceUri(raw: string | null | undefined): string | null {
@@ -100,41 +63,9 @@ function parseWorkspaceUri(raw: string | null | undefined): string | null {
   return first.startsWith('/') ? first : null
 }
 
-async function querySummaryRows(dbPath: string, mode: SqliteMode, sql: string): Promise<unknown[]> {
-  if (mode === 'node:sqlite' && nodeSqliteCtorCache) {
-    const db = new nodeSqliteCtorCache(dbPath, { readOnly: true })
-    try {
-      return db.prepare(sql).all()
-    } finally {
-      db.close()
-    }
-  }
-  if (mode === 'sqlite3-cli') {
-    const { stdout } = await execFileAsync('sqlite3', ['-readonly', '-json', dbPath, sql], {
-      encoding: 'utf8',
-      timeout: 2000,
-      maxBuffer: 4 * 1024 * 1024,
-    })
-    return stdout.trim() ? (JSON.parse(stdout) as unknown[]) : []
-  }
-  return []
-}
-
 async function loadSummariesForDb(dbPath: string): Promise<Map<string, SummaryRow> | null> {
-  let versionKey: string
-  try {
-    const st = await fs.stat(dbPath)
-    let walPart = '0:0'
-    try {
-      const walSt = await fs.stat(`${dbPath}-wal`)
-      walPart = `${walSt.mtimeMs}:${walSt.size}`
-    } catch {
-      // no WAL sidecar
-    }
-    versionKey = `${st.mtimeMs}:${st.size}:${walPart}`
-  } catch {
-    return null
-  }
+  const versionKey = await getSqliteVersionKey(dbPath)
+  if (!versionKey) return null
   const cached = dbSummaryCache.get(dbPath)
   if (cached && cached.versionKey === versionKey) return cached.rows
 
@@ -145,18 +76,24 @@ async function loadSummariesForDb(dbPath: string): Promise<Map<string, SummaryRo
     const mode = await probeAgySqliteMode()
     if (mode === 'none') return null
 
+    const sqlWithTitle =
+      'SELECT conversation_id, title, preview, workspace_uris, parent_conversation_id, status FROM conversation_summaries'
     const sqlWithStatus =
       'SELECT conversation_id, workspace_uris, parent_conversation_id, status FROM conversation_summaries'
     const sqlFallback =
       'SELECT conversation_id, workspace_uris, parent_conversation_id FROM conversation_summaries'
     let rawRows: unknown[] = []
     try {
-      rawRows = await querySummaryRows(dbPath, mode, sqlWithStatus)
+      rawRows = await querySqliteRows(dbPath, mode, sqlWithTitle)
     } catch {
       try {
-        rawRows = await querySummaryRows(dbPath, mode, sqlFallback)
+        rawRows = await querySqliteRows(dbPath, mode, sqlWithStatus)
       } catch {
-        return null
+        try {
+          rawRows = await querySqliteRows(dbPath, mode, sqlFallback)
+        } catch {
+          return null
+        }
       }
     }
 
@@ -288,6 +225,8 @@ export async function parseAgyFile(
       if (parentId && parentId !== convId) {
         session.parentSessionId = parentId
       }
+      const dbTitle = sanitizeSessionTitle(row.title) ?? sanitizeSessionTitle(row.preview)
+      if (dbTitle) session.title = dbTitle
       dbStatus = statusFromAgyDb(row.status)
     }
   }
@@ -308,6 +247,12 @@ export async function parseAgyFile(
     }
 
     if (o.type !== 'PLANNER_RESPONSE') {
+      if (!session.title && o.type === 'USER_INPUT') {
+        const fallback = sanitizeSessionTitle(
+          typeof o.content === 'string' ? o.content : typeof o.user_input === 'string' ? o.user_input : null
+        )
+        if (fallback) session.title = fallback
+      }
       if (ts !== null) carry.lastTimestampMs = ts
       return
     }

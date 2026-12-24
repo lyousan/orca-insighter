@@ -6,10 +6,170 @@
  * - Use monotonic delta on `total_token_usage` (deduping repeated consecutive events,
  *   resetting baseline on negative drop) to guarantee zero double-count and zero drift.
  */
+import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { AgentSession, CodexCarryState, ParsedSessionFile, RequestRecord } from '../../../domain/model'
 import { STEP_DELTA_CAP_MS } from '../../../domain/metrics'
 import { parseTimestampMs, streamCompleteJsonlLines } from './jsonl-stream'
+import { getSqliteVersionKey, probeSqliteMode, querySqliteRows } from './sqlite-reader'
+import { sanitizeSessionTitle } from './title-utils'
+
+interface CodexThreadRow {
+  id: string
+  name?: string | null
+  title?: string | null
+  first_user_message?: string | null
+  agent_nickname?: string | null
+  agent_role?: string | null
+}
+
+const STATE_FILE_SCAN_TTL_MS = 5_000
+const stateFileCache = new Map<string, { at: number; dbPath: string | null }>()
+const stateRowsCache = new Map<string, { versionKey: string; rows: Map<string, CodexThreadRow> }>()
+const stateRowsInFlight = new Map<string, Promise<Map<string, CodexThreadRow> | null>>()
+const sessionIndexCache = new Map<string, { versionKey: string; rows: Map<string, string> }>()
+const sessionIndexInFlight = new Map<string, Promise<Map<string, string> | null>>()
+
+function findCodexRoot(filePath: string): string {
+  const marker = `${path.sep}sessions${path.sep}`
+  const idx = filePath.lastIndexOf(marker)
+  return idx >= 0 ? filePath.slice(0, idx) : path.dirname(filePath)
+}
+
+async function resolveCodexStateDbPath(codexRoot: string): Promise<string | null> {
+  const now = Date.now()
+  const cached = stateFileCache.get(codexRoot)
+  if (cached && now - cached.at < STATE_FILE_SCAN_TTL_MS) return cached.dbPath
+  let dbPath: string | null = null
+  try {
+    const ents = await fs.readdir(codexRoot)
+    let bestNum = -1
+    let bestName: string | null = null
+    for (const name of ents) {
+      const m = /^state_(\d+)\.sqlite$/.exec(name)
+      if (!m) continue
+      const numVal = Number(m[1])
+      if (numVal > bestNum) {
+        bestNum = numVal
+        bestName = name
+      }
+    }
+    if (bestName) dbPath = path.join(codexRoot, bestName)
+  } catch {
+    dbPath = null
+  }
+  stateFileCache.set(codexRoot, { at: now, dbPath })
+  return dbPath
+}
+
+async function loadCodexStateDb(codexRoot: string): Promise<Map<string, CodexThreadRow> | null> {
+  const dbPath = await resolveCodexStateDbPath(codexRoot)
+  if (!dbPath) return null
+  const versionKey = await getSqliteVersionKey(dbPath)
+  if (!versionKey) return null
+  const cached = stateRowsCache.get(dbPath)
+  if (cached && cached.versionKey === versionKey) return cached.rows
+
+  const pending = stateRowsInFlight.get(dbPath)
+  if (pending) return pending
+
+  const promise = (async () => {
+    const mode = await probeSqliteMode()
+    if (mode === 'none') return null
+
+    const sqlFull =
+      'SELECT id, name, title, first_user_message, agent_nickname, agent_role FROM threads'
+    const sqlFallback = 'SELECT id, title, first_user_message FROM threads'
+    let rawRows: unknown[] = []
+    try {
+      rawRows = await querySqliteRows(dbPath, mode, sqlFull)
+    } catch {
+      try {
+        rawRows = await querySqliteRows(dbPath, mode, sqlFallback)
+      } catch {
+        return null
+      }
+    }
+
+    const map = new Map<string, CodexThreadRow>()
+    for (const r of rawRows) {
+      if (!r || typeof r !== 'object') continue
+      const rec = r as CodexThreadRow
+      if (typeof rec.id === 'string' && rec.id) {
+        map.set(rec.id, rec)
+      }
+    }
+    stateRowsCache.set(dbPath, { versionKey, rows: map })
+    return map
+  })()
+
+  stateRowsInFlight.set(dbPath, promise)
+  try {
+    return await promise
+  } finally {
+    if (stateRowsInFlight.get(dbPath) === promise) stateRowsInFlight.delete(dbPath)
+  }
+}
+
+async function loadCodexSessionIndex(codexRoot: string): Promise<Map<string, string> | null> {
+  const idxPath = path.join(codexRoot, 'session_index.jsonl')
+  let versionKey: string
+  try {
+    const st = await fs.stat(idxPath)
+    versionKey = `${st.mtimeMs}:${st.size}`
+  } catch {
+    return null
+  }
+  const cached = sessionIndexCache.get(idxPath)
+  if (cached && cached.versionKey === versionKey) return cached.rows
+
+  const pending = sessionIndexInFlight.get(idxPath)
+  if (pending) return pending
+
+  const promise = (async () => {
+    try {
+      const content = await fs.readFile(idxPath, 'utf8')
+      const map = new Map<string, string>()
+      for (const line of content.split('\n')) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        try {
+          const obj = JSON.parse(trimmed) as { id?: unknown; thread_name?: unknown }
+          if (typeof obj.id === 'string' && obj.id && typeof obj.thread_name === 'string' && obj.thread_name.trim()) {
+            map.set(obj.id, obj.thread_name)
+          }
+        } catch {
+          // ignore malformed index line
+        }
+      }
+      sessionIndexCache.set(idxPath, { versionKey, rows: map })
+      return map
+    } catch {
+      return null
+    }
+  })()
+
+  sessionIndexInFlight.set(idxPath, promise)
+  try {
+    return await promise
+  } finally {
+    if (sessionIndexInFlight.get(idxPath) === promise) sessionIndexInFlight.delete(idxPath)
+  }
+}
+
+function extractCodexUserTitle(content: unknown): string | null {
+  if (typeof content === 'string') return sanitizeSessionTitle(content)
+  if (!Array.isArray(content)) return null
+  for (const part of content) {
+    if (!part || typeof part !== 'object') continue
+    const rec = part as { type?: unknown; text?: unknown }
+    if ((rec.type === 'input_text' || rec.type === 'text') && typeof rec.text === 'string') {
+      const title = sanitizeSessionTitle(rec.text)
+      if (title) return title
+    }
+  }
+  return null
+}
 
 function num(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0
@@ -34,15 +194,22 @@ const KEEP_TASK_STARTED = Buffer.from('"task_started"')
 const KEEP_TASK_COMPLETE = Buffer.from('"task_complete"')
 const KEEP_TASK_ABORTED = Buffer.from('"task_aborted"')
 const KEEP_TURN_ABORTED = Buffer.from('"turn_aborted"')
+const KEEP_THREAD_NAME_UPDATED = Buffer.from('"thread_name_updated"')
+const KEEP_USER_MESSAGE = Buffer.from('"user_message"')
+const KEEP_ROLE_USER = Buffer.from('"role":"user"')
 
-function shouldSkipCodexLine(lineBuf: Buffer): boolean {
+function shouldSkipCodexLine(lineBuf: Buffer, needUserFallback: boolean): boolean {
   let start = 0
   let end = lineBuf.length - 1
   while (start <= end && lineBuf[start] <= 0x20) start++
   while (end >= start && lineBuf[end] <= 0x20) end--
   if (end <= start || lineBuf[start] !== 0x7b || lineBuf[end] !== 0x7d) return false
+  const isResponseItem = lineBuf.includes(BULKY_RESPONSE_ITEM)
+  if (needUserFallback && isResponseItem && lineBuf.includes(KEEP_ROLE_USER)) {
+    return false
+  }
   const isBulky =
-    lineBuf.includes(BULKY_RESPONSE_ITEM) ||
+    isResponseItem ||
     lineBuf.includes(BULKY_WORLD_STATE) ||
     lineBuf.includes(BULKY_TOKEN_RECORD) ||
     lineBuf.includes(BULKY_ITEM_COMPLETED)
@@ -54,7 +221,9 @@ function shouldSkipCodexLine(lineBuf: Buffer): boolean {
     lineBuf.includes(KEEP_TASK_STARTED) ||
     lineBuf.includes(KEEP_TASK_COMPLETE) ||
     lineBuf.includes(KEEP_TASK_ABORTED) ||
-    lineBuf.includes(KEEP_TURN_ABORTED)
+    lineBuf.includes(KEEP_TURN_ABORTED) ||
+    lineBuf.includes(KEEP_THREAD_NAME_UPDATED) ||
+    lineBuf.includes(KEEP_USER_MESSAGE)
   ) {
     return false
   }
@@ -137,6 +306,17 @@ export async function parseCodexFile(
         if (typeof payload.context_window === 'number' && payload.context_window > 0) {
           session.contextWindow = payload.context_window
         }
+        const metaTitle =
+          sanitizeSessionTitle(typeof payload.title === 'string' ? payload.title : null) ??
+          sanitizeSessionTitle(typeof payload.name === 'string' ? payload.name : null) ??
+          sanitizeSessionTitle(typeof payload.thread_name === 'string' ? payload.thread_name : null)
+        if (metaTitle) carry.explicitTitle = metaTitle
+        if (typeof payload.agent_nickname === 'string' && payload.agent_nickname.trim()) {
+          carry.agentNickname = payload.agent_nickname.trim()
+        }
+        if (typeof payload.agent_role === 'string' && payload.agent_role.trim()) {
+          carry.agentRole = payload.agent_role.trim()
+        }
         const metaTs = parseTimestampMs(payload.timestamp) ?? lineTs
         if (metaTs !== null) {
           session.startedAt = session.startedAt === null ? metaTs : Math.min(session.startedAt, metaTs)
@@ -155,6 +335,30 @@ export async function parseCodexFile(
         carry.currentCwd = payload.cwd
         if (!session.cwd) session.cwd = payload.cwd
       }
+      return
+    }
+
+    if (type === 'response_item' && payload.type === 'message' && payload.role === 'user' && !carry.fallbackTitle) {
+      const candidate = extractCodexUserTitle(payload.content)
+      if (candidate) carry.fallbackTitle = candidate
+      return
+    }
+
+    if (type === 'event_msg' && payload.type === 'thread_name_updated') {
+      const updated = sanitizeSessionTitle(
+        typeof payload.thread_name === 'string'
+          ? payload.thread_name
+          : typeof payload.name === 'string'
+            ? payload.name
+            : null
+      )
+      if (updated) carry.explicitTitle = updated
+      return
+    }
+
+    if (type === 'event_msg' && payload.type === 'user_message' && !carry.fallbackTitle) {
+      const candidate = sanitizeSessionTitle(typeof payload.message === 'string' ? payload.message : null)
+      if (candidate) carry.fallbackTitle = candidate
       return
     }
 
@@ -275,10 +479,38 @@ export async function parseCodexFile(
         summary: 'codex:token_count',
       })
     }
-  }, { skipLine: shouldSkipCodexLine })
+  }, { skipLine: (lineBuf) => shouldSkipCodexLine(lineBuf, !carry.fallbackTitle && !carry.explicitTitle) })
 
   parseErrors += readRes.parseErrors
   session.models = [...modelSet]
+
+  const codexRoot = findCodexRoot(filePath)
+  const [dbRows, indexRows] = await Promise.all([
+    loadCodexStateDb(codexRoot),
+    loadCodexSessionIndex(codexRoot),
+  ])
+  const dbRow = dbRows?.get(session.sessionId)
+  const indexTitle = indexRows?.get(session.sessionId)
+  const baseTitle =
+    sanitizeSessionTitle(dbRow?.name) ??
+    sanitizeSessionTitle(indexTitle) ??
+    carry.explicitTitle ??
+    sanitizeSessionTitle(dbRow?.title) ??
+    sanitizeSessionTitle(dbRow?.first_user_message) ??
+    carry.fallbackTitle ??
+    null
+  const nick = (typeof dbRow?.agent_nickname === 'string' ? dbRow.agent_nickname.trim() : '') || carry.agentNickname || null
+  const role = (typeof dbRow?.agent_role === 'string' ? dbRow.agent_role.trim() : '') || carry.agentRole || null
+  if (baseTitle) {
+    session.title =
+      nick && !baseTitle.toLowerCase().includes(nick.toLowerCase())
+        ? sanitizeSessionTitle(`${nick} · ${baseTitle}`)
+        : baseTitle
+  } else if (nick) {
+    session.title = role && role !== 'default' ? `${nick} (${role})` : nick
+  } else {
+    session.title = null
+  }
   if (carry.lastTaskOutcome === 'aborted') {
     session.lastStatus = 'error'
   } else if ((carry.openTasks ?? 0) > 0) {

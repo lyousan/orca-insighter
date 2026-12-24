@@ -5,6 +5,7 @@ import { assert, test } from 'orca/testing'
 import { parseAgyFile } from '../src/worker/collectors/parsers/agy'
 import { parseCodexFile } from '../src/worker/collectors/parsers/codex'
 import { parsePiFile } from '../src/worker/collectors/parsers/pi'
+import { sanitizeSessionTitle } from '../src/worker/collectors/parsers/title-utils'
 import { IndexStore } from '../src/worker/store/index-store'
 
 const FIXTURES = path.resolve(process.cwd(), 'test/fixtures')
@@ -195,6 +196,179 @@ test('agy parser enriches standalone brain transcripts from conversation_summari
     const reparsed = await parseAgyFile(transcript, statOf(transcript))
     db2.close()
     assert.equal(reparsed.session.parentSessionId, 'conv_parent_v2')
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('sanitizeSessionTitle strips boilerplate wrappers, handles placeholders, and truncates', () => {
+  assert.equal(sanitizeSessionTitle(null), null)
+  assert.equal(sanitizeSessionTitle('[redacted]'), null)
+  assert.equal(sanitizeSessionTitle('  (unknown)  '), null)
+  assert.equal(
+    sanitizeSessionTitle('Pre\n<USER_REQUEST>\n<!-- meta: {"wave":1} -->\n<environment_context>cwd=/x</environment_context>\n# Fix login bug\nmore\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>'),
+    'Fix login bug'
+  )
+  assert.equal(
+    sanitizeSessionTitle('You are working inside Orca.\n---\n=== TASK ===\n- Implement #42 rate display\nDetails'),
+    'Implement #42 rate display'
+  )
+  assert.equal(
+    sanitizeSessionTitle('[Orca: your other chats active in the last 48 h, newest first]\nCheck CI'),
+    'Check CI'
+  )
+  assert.equal(sanitizeSessionTitle('<SYSTEM_MESSAGE>hidden</SYSTEM_MESSAGE>\n<turn_aborted>\n---\nReal title'), 'Real title')
+  const long = 'A'.repeat(90)
+  const cut = sanitizeSessionTitle(long, 20)
+  assert.equal(cut?.length, 20)
+  assert.ok(cut?.endsWith('…'))
+})
+
+test('agy parser resolves title and preview from conversation_summaries.db and falls back to USER_INPUT', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-agy-title-'))
+  try {
+    const dbPath = path.join(tmp, 'conversation_summaries.db')
+    const { DatabaseSync } = (await import('node:sqlite')) as {
+      DatabaseSync: new (p: string) => { exec(sql: string): void; close(): void }
+    }
+    const db = new DatabaseSync(dbPath)
+    db.exec(
+      "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, workspace_uris TEXT, parent_conversation_id TEXT, status TEXT);" +
+        "INSERT INTO conversation_summaries VALUES ('conv_t', 'Fix sidebar width', 'ignored preview', '[\"file:///workspace/demo\"]', '', 'CASCADE_RUN_STATUS_IDLE');" +
+        "INSERT INTO conversation_summaries VALUES ('conv_p', '', 'Preview fallback name', '[\"file:///workspace/demo\"]', '', 'CASCADE_RUN_STATUS_IDLE');"
+    )
+    db.close()
+
+    const mkConv = (id: string, body: string) => {
+      const logs = path.join(tmp, 'brain', id, '.system_generated', 'logs')
+      fs.mkdirSync(logs, { recursive: true })
+      const fp = path.join(logs, 'transcript.jsonl')
+      fs.writeFileSync(fp, body)
+      return fp
+    }
+
+    const fpTitle = mkConv('conv_t', JSON.stringify({ step_index: 0, type: 'USER_INPUT', created_at: '2026-12-23T05:00:00Z', content: 'Raw user text' }) + '\n')
+    const fpPrev = mkConv('conv_p', JSON.stringify({ step_index: 0, type: 'USER_INPUT', created_at: '2026-12-23T05:00:00Z', content: 'Raw user text' }) + '\n')
+    const fpFallback = mkConv('conv_f', JSON.stringify({ step_index: 0, type: 'USER_INPUT', created_at: '2026-12-23T05:00:00Z', content: '<USER_REQUEST>\nFallback from prompt\n</USER_REQUEST>' }) + '\n')
+
+    const pTitle = await parseAgyFile(fpTitle, statOf(fpTitle))
+    const pPrev = await parseAgyFile(fpPrev, statOf(fpPrev))
+    const pFallback = await parseAgyFile(fpFallback, statOf(fpFallback))
+    assert.equal(pTitle.session.title, 'Fix sidebar width')
+    assert.equal(pPrev.session.title, 'Preview fallback name')
+    assert.equal(pFallback.session.title, 'Fallback from prompt')
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('codex parser resolves titles from state sqlite, session_index.jsonl, and JSONL fallbacks in isolation', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-codex-title-'))
+  try {
+    const sessDir = path.join(tmp, 'sessions', '2026', '12', '24')
+    fs.mkdirSync(sessDir, { recursive: true })
+
+    const { DatabaseSync } = (await import('node:sqlite')) as {
+      DatabaseSync: new (p: string) => { exec(sql: string): void; close(): void }
+    }
+    const db = new DatabaseSync(path.join(tmp, 'state_5.sqlite'))
+    db.exec(
+      'CREATE TABLE threads (id TEXT PRIMARY KEY, name TEXT, title TEXT, first_user_message TEXT, agent_nickname TEXT, agent_role TEXT);' +
+        "INSERT INTO threads VALUES ('c_db_name', 'Named Thread', 'Old title', 'Old msg', 'Turing', 'worker');" +
+        "INSERT INTO threads VALUES ('c_db_title', '', 'SQLite Title', 'Old msg', '', 'default');" +
+        "INSERT INTO threads VALUES ('c_nick_only', '', '', '', 'Newton', 'reviewer');"
+    )
+    db.close()
+
+    fs.writeFileSync(
+      path.join(tmp, 'session_index.jsonl'),
+      [
+        JSON.stringify({ id: 'c_idx', thread_name: 'Old Index Name' }),
+        JSON.stringify({ id: 'c_idx', thread_name: 'Latest Index Name' }),
+      ].join('\n') + '\n'
+    )
+
+    const writeRollout = (name: string, lines: Record<string, unknown>[]) => {
+      const fp = path.join(sessDir, name)
+      fs.writeFileSync(fp, lines.map((l) => JSON.stringify(l)).join('\n') + '\n')
+      return fp
+    }
+
+    const fpDbName = writeRollout('r1.jsonl', [
+      { timestamp: '2026-12-24T01:00:00Z', type: 'session_meta', payload: { id: 'c_db_name', cwd: '/w' } },
+    ])
+    const fpIdx = writeRollout('r2.jsonl', [
+      { timestamp: '2026-12-24T01:00:00Z', type: 'session_meta', payload: { id: 'c_idx', cwd: '/w' } },
+    ])
+    const fpDbTitle = writeRollout('r3.jsonl', [
+      { timestamp: '2026-12-24T01:00:00Z', type: 'session_meta', payload: { id: 'c_db_title', cwd: '/w' } },
+    ])
+    const fpNick = writeRollout('r4.jsonl', [
+      { timestamp: '2026-12-24T01:00:00Z', type: 'session_meta', payload: { id: 'c_nick_only', cwd: '/w' } },
+    ])
+    const fpUpdated = writeRollout('r5.jsonl', [
+      { timestamp: '2026-12-24T01:00:00Z', type: 'session_meta', payload: { id: 'c_upd', cwd: '/w' } },
+      { timestamp: '2026-12-24T01:00:01Z', type: 'event_msg', payload: { type: 'user_message', message: 'Initial prompt' } },
+      { timestamp: '2026-12-24T01:00:02Z', type: 'event_msg', payload: { type: 'thread_name_updated', thread_name: 'Renamed Thread' } },
+    ])
+    const fpRespUser = writeRollout('r6.jsonl', [
+      { timestamp: '2026-12-24T01:00:00Z', type: 'session_meta', payload: { id: 'c_resp', cwd: '/w' } },
+      {
+        timestamp: '2026-12-24T01:00:01Z',
+        type: 'response_item',
+        payload: {
+          type: 'message',
+          role: 'user',
+          content: [
+            { type: 'input_text', text: '<environment_context>cwd=/w</environment_context>' },
+            { type: 'input_text', text: 'Audit parser performance' },
+          ],
+        },
+      },
+    ])
+
+    assert.equal((await parseCodexFile(fpDbName, statOf(fpDbName))).session.title, 'Turing · Named Thread')
+    assert.equal((await parseCodexFile(fpIdx, statOf(fpIdx))).session.title, 'Latest Index Name')
+    assert.equal((await parseCodexFile(fpDbTitle, statOf(fpDbTitle))).session.title, 'SQLite Title')
+    assert.equal((await parseCodexFile(fpNick, statOf(fpNick))).session.title, 'Newton (reviewer)')
+    assert.equal((await parseCodexFile(fpUpdated, statOf(fpUpdated))).session.title, 'Renamed Thread')
+    assert.equal((await parseCodexFile(fpRespUser, statOf(fpRespUser))).session.title, 'Audit parser performance')
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('pi parser prefers session_info name over user prompt and extracts Orca TASK block', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-pi-title-'))
+  try {
+    const fpNamed = path.join(tmp, 'pi-named.jsonl')
+    fs.writeFileSync(
+      fpNamed,
+      [
+        { type: 'session', version: 3, id: 'pi_1', cwd: '/w', timestamp: '2026-12-24T01:00:00Z' },
+        { type: 'message', id: 'u1', timestamp: '2026-12-24T01:00:01Z', message: { role: 'user', content: 'First prompt fallback' } },
+        { type: 'session_info', name: 'Explicit Pi Session Name' },
+      ].map((o) => JSON.stringify(o)).join('\n') + '\n'
+    )
+    const fpTask = path.join(tmp, 'pi-task.jsonl')
+    fs.writeFileSync(
+      fpTask,
+      [
+        { type: 'session', version: 3, id: 'pi_2', cwd: '/w', timestamp: '2026-12-24T01:00:00Z' },
+        {
+          type: 'message',
+          id: 'u1',
+          timestamp: '2026-12-24T01:00:01Z',
+          message: {
+            role: 'user',
+            content: [{ type: 'text', text: 'You are working inside Orca.\n---\n=== TASK ===\n#1234 Investigate flaky test' }],
+          },
+        },
+      ].map((o) => JSON.stringify(o)).join('\n') + '\n'
+    )
+
+    assert.equal((await parsePiFile(fpNamed, statOf(fpNamed))).session.title, 'Explicit Pi Session Name')
+    assert.equal((await parsePiFile(fpTask, statOf(fpTask))).session.title, '#1234 Investigate flaky test')
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

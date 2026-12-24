@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "insighter",
   "name": "Insighter for Orca",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Multi-agent observability for Orca across Codex, Antigravity (agy), and Pi: token & time KPIs, responsive SpaceSniffer disk & context treemaps, unified Flow views (Tree/Graph/Feed/Gantt) with Wave retrospectives, bilingual ZH/EN UI, plus a built-in read-only MCP server and CLI.",
   "author": {
     "name": "lyousan",

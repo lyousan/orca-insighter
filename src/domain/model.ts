@@ -64,6 +64,7 @@ export interface AgentSession {
   sessionId: string;
   parentSessionId: string | null;
   orcaSessionId?: string | null;
+  title?: string | null;
   cwd: string | null;
   branch: string | null;
   models: string[];
@@ -126,11 +127,16 @@ export interface CodexCarryState {
   seq: number;
   openTasks?: number;
   lastTaskOutcome?: 'completed' | 'aborted' | null;
+  explicitTitle?: string | null;
+  fallbackTitle?: string | null;
+  agentNickname?: string | null;
+  agentRole?: string | null;
 }
 
 export interface PiCarryState {
   seq: number;
   lastStopReason?: string | null;
+  hasExplicitName?: boolean;
 }
 
 export interface AgyCarryState {

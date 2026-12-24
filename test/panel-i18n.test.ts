@@ -75,7 +75,7 @@ test('SpaceSniffer treemap observes resizes without hard-clamping narrow sidebar
   assert.ok(!body.includes('Math.max(220'), 'Expected renderSpaceSnifferTreemap not to hard-clamp width to 220px')
 })
 
-test('all plugin version declarations match 0.2.0', () => {
+test('all plugin version declarations match 0.3.0', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'orca-plugin.json'), 'utf8'))
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
   const worker = fs.readFileSync(path.join(ROOT, 'src/worker/index.ts'), 'utf8')
@@ -86,11 +86,11 @@ test('all plugin version declarations match 0.2.0', () => {
   const cliMatch = cli.match(/const VERSION = '([^']+)'/)
   const mcpMatch = mcp.match(/serverInfo:\s*\{\s*name:\s*'orca-insighter',\s*version:\s*'([^']+)'\s*\}/)
 
-  assert.equal(manifest.version, '0.2.0')
-  assert.equal(pkg.version, '0.2.0')
-  assert.equal(workerMatch?.[1], '0.2.0')
-  assert.equal(cliMatch?.[1], '0.2.0')
-  assert.equal(mcpMatch?.[1], '0.2.0')
+  assert.equal(manifest.version, '0.3.0')
+  assert.equal(pkg.version, '0.3.0')
+  assert.equal(workerMatch?.[1], '0.3.0')
+  assert.equal(cliMatch?.[1], '0.3.0')
+  assert.equal(mcpMatch?.[1], '0.3.0')
 })
 
 function readPngMeta(filePath: string): { width: number; height: number; bytes: number } {
@@ -134,4 +134,87 @@ test('manifest icon, cover, and screenshots satisfy Orca manifest v2 constraints
   let totalBytes = 0
   for (const rel of seenPaths) totalBytes += fs.statSync(path.join(ROOT, rel)).size
   assert.ok(totalBytes <= 8 * 1024 * 1024, `Expected total images <= 8 MB, got ${totalBytes}`)
+})
+
+test('overview cards default rankings before space with drag handles, persistence, request rate, and collapse animations', () => {
+  const html = fs.readFileSync(PANEL_PATH, 'utf8')
+  const ovStart = html.indexOf('id="overview-cards"')
+  assert.ok(ovStart >= 0, 'Expected #overview-cards container in src/panel/index.html')
+  const ovEnd = html.indexOf('<div class="footer num">', ovStart)
+  const ovSlice = html.slice(ovStart, ovEnd)
+  const cardIds = [...ovSlice.matchAll(/data-card-id="([^"]+)"/g)].map((m) => m[1])
+  assert.deepEqual(cardIds, ['tokens', 'time', 'rankings', 'space'])
+  const handleCount = (ovSlice.match(/class="card-drag-handle"/g) || []).length
+  assert.equal(handleCount, 4)
+  assert.ok(html.includes('ui:overviewCardOrder'), 'Expected overview card order persistence key')
+
+  assert.ok(html.includes('reqLblRate'), 'Expected reqLblRate in request card rendering')
+  assert.ok(html.includes('function fmtTokenRate('), 'Expected fmtTokenRate helper')
+  assert.ok(html.includes('tokensPerSec'), 'Expected tokensPerSec integration')
+
+  assert.ok(html.includes('.collapsible'), 'Expected .collapsible animation CSS')
+  assert.ok(html.includes('grid-template-rows'), 'Expected grid-template-rows collapse transition')
+  assert.ok(html.includes('prefers-reduced-motion'), 'Expected reduced motion media query')
+  assert.ok(html.includes('function setCollapsibleOpen('), 'Expected setCollapsibleOpen helper')
+  assert.ok(html.includes('function toggleRequestCard('), 'Expected toggleRequestCard helper')
+  assert.ok(html.includes('function toggleSessionCard('), 'Expected toggleSessionCard helper')
+})
+
+test('sticky header isolates workspace+tabs, agents use non-semantic logos, and severity tokens are wired', () => {
+  const html = fs.readFileSync(PANEL_PATH, 'utf8')
+
+  const bodyRuleMatch = html.match(/html,\s*body\s*\{[^}]*\}/)
+  assert.ok(bodyRuleMatch, 'Expected html, body CSS rule')
+  assert.ok(bodyRuleMatch![0].includes('overflow-x: clip'), 'Expected html, body to use overflow-x: clip for sticky positioning')
+  assert.ok(!bodyRuleMatch![0].includes('overflow-x: hidden'), 'Expected html, body not to use overflow-x: hidden')
+
+  const headerStart = html.indexOf('<header id="sticky-top"')
+  const headerEnd = html.indexOf('</header>', headerStart)
+  const filterStripStart = html.indexOf('<div id="filter-strip"')
+  const mainStart = html.indexOf('<main class="content">')
+  assert.ok(headerStart >= 0 && headerEnd > headerStart, 'Expected <header id="sticky-top">')
+  assert.ok(filterStripStart > headerEnd && mainStart > filterStripStart, 'Expected #filter-strip between </header> and <main>')
+
+  const headerHtml = html.slice(headerStart, headerEnd)
+  const filterStripHtml = html.slice(filterStripStart, mainStart)
+  assert.ok(headerHtml.includes('id="ws-context-bar"'), 'Expected #ws-context-bar inside #sticky-top')
+  assert.ok(headerHtml.includes('class="tab-header-row"'), 'Expected .tab-header-row inside #sticky-top')
+  for (const id of ['filter-bar', 'sess-filter-bar', 'orch-filter-bar', 'req-filter-bar']) {
+    assert.ok(!headerHtml.includes(`id="${id}"`), `Expected #${id} outside #sticky-top`)
+    assert.ok(filterStripHtml.includes(`id="${id}"`), `Expected #${id} inside #filter-strip`)
+  }
+
+  const piColorMatch = html.match(/--c-pi:\s*([^;]+);/)
+  assert.ok(piColorMatch, 'Expected --c-pi CSS variable')
+  assert.notEqual(piColorMatch![1].trim().toLowerCase(), '#f59e0b', 'Expected --c-pi not to use ambiguous orange #f59e0b')
+  assert.ok(html.includes('--c-subagent:'), 'Expected dedicated --c-subagent CSS variable')
+
+  const iconFnStart = html.indexOf('function agentIconHtml(')
+  assert.ok(iconFnStart >= 0, 'Expected agentIconHtml helper')
+  const iconFnBody = html.slice(iconFnStart, iconFnStart + 1800)
+  for (const provider of ['codex', 'agy', 'pi']) {
+    assert.ok(iconFnBody.includes(`'${provider}'`) && iconFnBody.includes('<svg'), `Expected SVG branch for ${provider} in agentIconHtml`)
+  }
+  const tagFnStart = html.indexOf('function agentTagHtml(')
+  assert.ok(tagFnStart >= 0, 'Expected agentTagHtml helper')
+  assert.ok(html.slice(tagFnStart, tagFnStart + 600).includes('agentIconHtml('), 'Expected agentTagHtml to render agentIconHtml')
+
+  for (const token of ['--lvl-good:', '--lvl-warn:', '--lvl-err:']) {
+    assert.ok(html.includes(token), `Expected CSS variable ${token}`)
+  }
+  for (const fn of [
+    'cacheHitLevel',
+    'requestDurationLevel',
+    'requestRateLevel',
+    'contextUsageLevel',
+    'sessionDurationLevel',
+    'orchDurationLevel',
+    'waitRatioLevel',
+    'activeRatioLevel',
+  ]) {
+    const def = `function ${fn}(`
+    assert.ok(html.includes(def), `Expected severity helper ${def}`)
+    const callCount = (html.match(new RegExp(`\\b${fn}\\(`, 'g')) || []).length
+    assert.ok(callCount >= 2, `Expected severity helper ${fn} to be defined and called`)
+  }
 })

@@ -9,6 +9,21 @@
 import path from 'node:path'
 import type { AgentSession, ParsedSessionFile, PiCarryState, RequestRecord } from '../../../domain/model'
 import { parseTimestampMs, streamCompleteJsonlLines } from './jsonl-stream'
+import { sanitizeSessionTitle } from './title-utils'
+
+function extractPiUserTitle(content: unknown): string | null {
+  if (typeof content === 'string') return sanitizeSessionTitle(content)
+  if (!Array.isArray(content)) return null
+  for (const part of content) {
+    if (!part || typeof part !== 'object') continue
+    const rec = part as { type?: unknown; text?: unknown }
+    if (rec.type === 'text' && typeof rec.text === 'string') {
+      const title = sanitizeSessionTitle(rec.text)
+      if (title) return title
+    }
+  }
+  return null
+}
 
 function num(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0
@@ -70,6 +85,13 @@ export async function parsePiFile(
       if (typeof o.id === 'string' && o.id) session.sessionId = o.id
       if (typeof o.cwd === 'string' && o.cwd) session.cwd = o.cwd
       if (typeof o.parentSession === 'string' && o.parentSession) session.parentSessionId = o.parentSession
+      const explicit =
+        sanitizeSessionTitle(typeof o.name === 'string' ? o.name : null) ??
+        sanitizeSessionTitle(typeof o.title === 'string' ? o.title : null)
+      if (explicit) {
+        session.title = explicit
+        carry.hasExplicitName = true
+      }
       const ts = parseTimestampMs(o.timestamp)
       if (ts !== null) {
         session.startedAt = session.startedAt === null ? ts : Math.min(session.startedAt, ts)
@@ -77,8 +99,24 @@ export async function parsePiFile(
       return
     }
 
+    if (type === 'session_info') {
+      if (typeof o.name === 'string') {
+        const named = sanitizeSessionTitle(o.name)
+        if (named) {
+          session.title = named
+          carry.hasExplicitName = true
+        }
+      }
+      return
+    }
+
     if (type === 'message') {
       const msg = asObj(o.message)
+      if (msg && msg.role === 'user' && !carry.hasExplicitName && !session.title) {
+        const fallback = extractPiUserTitle(msg.content)
+        if (fallback) session.title = fallback
+        return
+      }
       if (!msg || msg.role !== 'assistant') return
       const usage = asObj(msg.usage)
       if (!usage) return

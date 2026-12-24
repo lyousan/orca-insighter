@@ -252,6 +252,7 @@ export function querySessions(
     items.push({
       sessionId: file.session.sessionId,
       provider: file.provider,
+      title: file.session.title?.trim() || null,
       status,
       cwd,
       branch: file.session.branch ?? null,
@@ -360,6 +361,17 @@ export function queryRequests(
           ? Math.min(100, Math.round((curCtx / ctxWin) * 1000) / 10)
           : null
 
+      const effDurMs =
+        typeof r.durationMs === 'number' && r.durationMs > 0
+          ? r.durationKind === 'step_delta'
+            ? Math.min(r.durationMs, STEP_DELTA_CAP_MS)
+            : r.durationMs
+          : null
+      const tokensPerSec =
+        effDurMs !== null && r.outputTokens > 0
+          ? Math.round((r.outputTokens / (effDurMs / 1000)) * 10) / 10
+          : null
+
       rows.push({
         requestId: r.requestId,
         provider: file.provider,
@@ -375,6 +387,7 @@ export function queryRequests(
         cacheHitRate,
         durationMs: r.durationMs ?? null,
         durationKind: r.durationKind,
+        tokensPerSec,
         contextUsed: curCtx,
         contextWindow: ctxWin,
         contextPct,

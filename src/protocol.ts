@@ -374,6 +374,7 @@ export interface RequestRowDto {
   cacheHitRate: number | null
   durationMs: number | null
   durationKind: DurationKind
+  tokensPerSec: number | null
   contextUsed: number | null
   contextWindow: number | null
   contextPct: number | null
@@ -473,6 +474,7 @@ export interface SessionContextPoint {
 export interface SessionSummaryDto {
   sessionId: string
   provider: AgentProvider
+  title: string | null
   status: SessionStatus
   cwd: string | null
   branch: string | null

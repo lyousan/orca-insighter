@@ -211,6 +211,32 @@ test('queryRequests and querySessions paginate, sort, filter by sessionId, and e
 
   const sReq = querySessions(files, { scope: 'all', sort: 'requests_desc' }, meta, now)
   assert.equal(sReq.items[0].requestCount, 80)
+
+  // Verify tokensPerSec calculation (reported, bounded step_delta, null duration, zero output) and session title DTO
+  files[0].session.title = 'Parent title check'
+  const edgeFile: ParsedSessionFile = {
+    ...files[0],
+    filePath: '/tmp/edge.jsonl',
+    session: { ...files[0].session, sessionId: 'sess_edge', title: null },
+    requests: [
+      { ...files[0].requests[0], requestId: 'e_rep', sessionId: 'sess_edge', outputTokens: 250, durationMs: 5000, durationKind: 'reported' },
+      { ...files[0].requests[0], requestId: 'e_cap', sessionId: 'sess_edge', outputTokens: 240, durationMs: 500_000, durationKind: 'step_delta' },
+      { ...files[0].requests[0], requestId: 'e_nodur', sessionId: 'sess_edge', outputTokens: 100, durationMs: null, durationKind: 'wall_clock' },
+      { ...files[0].requests[0], requestId: 'e_noout', sessionId: 'sess_edge', outputTokens: 0, durationMs: 2000, durationKind: 'reported' },
+    ],
+  }
+  const edgeReqs = queryRequests([edgeFile], { scope: 'all', limit: 10 }, meta, now)
+  const byReqId = new Map(edgeReqs.items.map((r) => [r.requestId, r]))
+  assert.equal(byReqId.get('e_rep')?.tokensPerSec, 50)
+  assert.equal(byReqId.get('e_cap')?.tokensPerSec, 2) // 240 / 120s
+  assert.equal(byReqId.get('e_nodur')?.tokensPerSec, null)
+  assert.equal(byReqId.get('e_noout')?.tokensPerSec, null)
+  assertNoUndefined(edgeReqs)
+
+  const titledSessions = querySessions([files[0], edgeFile], { scope: 'all' }, meta, now)
+  assert.equal(titledSessions.items.find((s) => s.sessionId === 'sess_parent')?.title, 'Parent title check')
+  assert.equal(titledSessions.items.find((s) => s.sessionId === 'sess_edge')?.title, null)
+  assertNoUndefined(titledSessions)
 })
 
 test('WorktreeSpaceCollector skips df completely, tracks disk/diff history deltas, dedupes in-flight du, and roundtrips history', async () => {

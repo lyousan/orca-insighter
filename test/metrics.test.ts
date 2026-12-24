@@ -247,3 +247,33 @@ test('overview workspace scope shows only child worktrees/subdirs and scopes mod
   assert.equal(sessOv.kpis.sessionCount, 1)
   assert.equal(sessOv.kpis.inputTokens, 200)
 })
+
+test('overview session rankings and filter options prefer resolved session title and fall back to short id', () => {
+  const now = Date.parse('2026-12-23T06:00:00Z')
+  const titled = makeFile({ id: 'sess_titled_123456', cwd: '/repo/main', inputTokens: 500, ts: now })
+  titled.session.title = 'Refactor overview drag sort'
+  const untitled = makeFile({ id: 'sess_untitled_987654', cwd: '/repo/main', inputTokens: 200, ts: now })
+
+  const ov = computeOverview(
+    [titled, untitled],
+    { scope: 'all' },
+    {
+      historyDays: 14,
+      activeWorkspacePath: null,
+      activeWorkspaceName: null,
+      indexing: { inProgress: false, lastScanAt: now, lastScanMs: 1, fileCount: 2, cacheHits: 0 },
+    },
+    now
+  )
+
+  const rowTitled = ov.rankings.session.find((r) => r.key.endsWith('sess_titled_123456'))
+  const rowUntitled = ov.rankings.session.find((r) => r.key.endsWith('sess_untitled_987654'))
+  assert.equal(rowTitled?.label, 'Refactor overview drag sort')
+  assert.ok(rowTitled?.sublabel?.includes('sess_tit'))
+  assert.equal(rowUntitled?.label, 'sess_untitle')
+
+  const optTitled = ov.filterOptions.sessions.find((s) => s.sessionId === 'sess_titled_123456')
+  const optUntitled = ov.filterOptions.sessions.find((s) => s.sessionId === 'sess_untitled_987654')
+  assert.equal(optTitled?.label, 'Codex · Refactor overview drag sort')
+  assert.ok(optUntitled?.label.includes('sess_unt'))
+})

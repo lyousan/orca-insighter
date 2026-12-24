@@ -30,6 +30,7 @@ interface BucketAcc {
   key: string
   label: string
   sublabel?: string
+  hasPreferredLabel?: boolean
   provider?: AgentProvider
   tokens: number
   requests: number
@@ -105,6 +106,7 @@ function addToBucket(
     provider?: AgentProvider
     tokens: number
     sessionId: string
+    preferLabel?: boolean
   }
 ): void {
   let b = map.get(key)
@@ -113,12 +115,17 @@ function addToBucket(
       key,
       label,
       sublabel: opts.sublabel,
+      hasPreferredLabel: Boolean(opts.preferLabel),
       provider: opts.provider,
       tokens: 0,
       requests: 0,
       sessionIds: new Set<string>(),
     }
     map.set(key, b)
+  } else if (opts.preferLabel && !b.hasPreferredLabel) {
+    b.label = label
+    b.sublabel = opts.sublabel
+    b.hasPreferredLabel = true
   }
   b.tokens += opts.tokens
   b.requests++
@@ -234,7 +241,11 @@ export function computeOverview(
     }
 
     const shortMod = shortModelLabel(file.session.models[0])
-    const optLabel = `${providerShortLabel(file.provider)} · ${file.session.sessionId.slice(0, 8)}${shortMod ? ' · ' + shortMod : ''}`
+    const sessionTitle = file.session.title?.trim() || null
+    const shortSession8 = file.session.sessionId.slice(0, 8)
+    const optLabel = sessionTitle
+      ? `${providerShortLabel(file.provider)} · ${sessionTitle}`
+      : `${providerShortLabel(file.provider)} · ${shortSession8}${shortMod ? ' · ' + shortMod : ''}`
     const prevOpt = sessionOptionMap.get(file.session.sessionId)
     if (!prevOpt || sessionLastTs > prevOpt.ts) {
       sessionOptionMap.set(file.session.sessionId, {
@@ -299,11 +310,14 @@ export function computeOverview(
         tokens: reqTokens,
         sessionId: sessionKey,
       })
-      addToBucket(buckets.session, sessionKey, shortSession, {
-        sublabel: `${providerLabel(file.provider)} · ${worktreeLbl}`,
+      addToBucket(buckets.session, sessionKey, sessionTitle ?? shortSession, {
+        sublabel: sessionTitle
+          ? `${providerLabel(file.provider)} · ${worktreeLbl} · ${shortSession8}`
+          : `${providerLabel(file.provider)} · ${worktreeLbl}`,
         provider: file.provider,
         tokens: reqTokens,
         sessionId: sessionKey,
+        preferLabel: Boolean(sessionTitle),
       })
     }
 

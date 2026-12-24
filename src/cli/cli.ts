@@ -220,8 +220,9 @@ export async function runCli(
           ]
           for (const s of res.items.slice(0, 15)) {
             const ctx = s.peakContextUsed !== null ? `ctx=${formatTokensCompact(s.peakContextUsed)}` : 'ctx=—'
+            const titleSuffix = s.title ? ` "${s.title}"` : ''
             lines.push(
-              `  [${s.status}] ${s.provider} ${s.sessionId.slice(0, 8)} ${s.primaryModel ?? '—'} · ${formatTokensCompact(s.totalTokens)} · ${ctx} · ${s.requestCount}r · ${s.confidence}`
+              `  [${s.status}] ${s.provider} ${s.sessionId.slice(0, 8)} ${s.primaryModel ?? '—'} · ${formatTokensCompact(s.totalTokens)} · ${ctx} · ${s.requestCount}r · ${s.confidence}${titleSuffix}`
             )
           }
           return lines.join('\n')
@@ -320,8 +321,9 @@ export async function runCli(
         return emit(res, () => {
           const lines = [`Requests (${res.items.length} / ${res.totalMatched}, sort=${res.sort}, hasMore=${res.hasMore})`]
           for (const r of res.items.slice(0, 15)) {
+            const rate = r.tokensPerSec !== null ? ` rate=${r.tokensPerSec}t/s` : ''
             lines.push(
-              `  ${r.provider} ${r.sessionId.slice(0, 8)} ${r.model ?? '—'} · tok=${formatTokensCompact(r.totalTokens)} ctx=${r.contextUsed !== null ? formatTokensCompact(r.contextUsed) : '—'} dur=${r.durationMs !== null ? fmtDur(r.durationMs) : '—'}`
+              `  ${r.provider} ${r.sessionId.slice(0, 8)} ${r.model ?? '—'} · tok=${formatTokensCompact(r.totalTokens)} ctx=${r.contextUsed !== null ? formatTokensCompact(r.contextUsed) : '—'} dur=${r.durationMs !== null ? fmtDur(r.durationMs) : '—'}${rate}`
             )
           }
           return lines.join('\n')

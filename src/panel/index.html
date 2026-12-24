@@ -24,9 +24,13 @@
         --c-active: #10b981;
         --c-wait: #8b5cf6;
         --c-disk: #14b8a6;
-        --c-codex: #3b82f6;
-        --c-agy: #14b8a6;
-        --c-pi: #f59e0b;
+        --c-codex: #94a3b8;
+        --c-agy: #38bdf8;
+        --c-pi: #818cf8;
+        --c-subagent: #06b6d4;
+        --lvl-good: #10b981;
+        --lvl-warn: #f59e0b;
+        --lvl-err: #ef4444;
         --c-exact: #10b981;
         --c-inferred: #f59e0b;
         --c-unlinked: color-mix(in srgb, var(--fg) 38%, transparent);
@@ -57,6 +61,13 @@
         --border-strong: color-mix(in srgb, var(--fg) 20%, transparent);
         --muted: color-mix(in srgb, var(--fg) 64%, transparent);
         --subtle: color-mix(in srgb, var(--fg) 44%, transparent);
+        --c-codex: #475569;
+        --c-agy: #0284c7;
+        --c-pi: #4f46e5;
+        --c-subagent: #0891b2;
+        --lvl-good: #059669;
+        --lvl-warn: #d97706;
+        --lvl-err: #dc2626;
         --c-exact: #059669;
         --c-inferred: #d97706;
         --warn-bg: color-mix(in srgb, #d97706 10%, transparent);
@@ -73,7 +84,7 @@
         color: var(--fg);
         font: 12px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
         -webkit-font-smoothing: antialiased;
-        overflow-x: hidden;
+        overflow-x: clip;
       }
 
       .num { font-variant-numeric: tabular-nums; }
@@ -117,22 +128,32 @@
         margin-right: 4px;
       }
 
-      /* Sticky Top Chrome: Workspace strip -> Tab bar -> Context filters */
+      /* Sticky Top Chrome: Workspace strip + Tab bar (filters scroll beneath) */
       .sticky-top {
         position: sticky;
         top: 0;
-        z-index: 25;
-        background: color-mix(in srgb, var(--bg) 95%, transparent);
-        backdrop-filter: blur(8px);
+        z-index: 30;
+        background: color-mix(in srgb, var(--bg) 92%, transparent);
+        -webkit-backdrop-filter: blur(10px);
+        backdrop-filter: blur(10px);
         border-bottom: 1px solid var(--border);
+        padding: 6px 10px 0;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        overflow: visible;
+        transition: box-shadow 150ms ease;
+      }
+      .sticky-top.scrolled { box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22); }
+      html.light .sticky-top.scrolled { box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08); }
+      .filter-strip {
         padding: 6px 10px 7px;
+        border-bottom: 1px solid var(--border);
+        background: var(--bg);
         display: flex;
         flex-direction: column;
         gap: 5px;
-        overflow: visible;
       }
-      .sticky-top.no-filters { padding-bottom: 0; }
-      .sticky-top.no-filters .tab-header-row { border-bottom: 0; }
 
       .top-loader {
         position: absolute;
@@ -161,8 +182,6 @@
         display: flex;
         align-items: center;
         gap: 6px;
-        border-bottom: 1px solid var(--border);
-        padding-bottom: 1px;
         min-width: 0;
       }
 
@@ -183,11 +202,11 @@
         font: inherit;
         font-size: 11px;
         font-weight: 500;
-        padding: 5px 3px 5px;
+        padding: 4px 3px 6px;
         cursor: pointer;
         text-align: center;
         white-space: nowrap;
-        margin-bottom: -2px;
+        margin-bottom: -1px;
         flex: 1 1 auto;
       }
 
@@ -336,6 +355,7 @@
       .ms-trigger:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--border-strong); }
       .ms-trigger.open { border-color: var(--accent); }
       .ms-trigger.has-value { border-color: color-mix(in srgb, var(--accent) 52%, transparent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+      .ms-lead { display: inline-flex; align-items: center; flex: 0 0 auto; }
       .ms-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .ms-label.placeholder { color: var(--muted); }
       .ms-count { flex: 0 0 auto; font-size: 9px; font-weight: 700; padding: 0 4px; border-radius: 999px; background: var(--accent); color: #fff; line-height: 14px; }
@@ -632,9 +652,68 @@
       }
 
       .card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+      .card-head-left { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
       .card-title { font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: 0.02em; white-space: nowrap; }
+      .ov-cards { display: flex; flex-direction: column; gap: 8px; min-width: 0; position: relative; }
+      .ov-cards.is-dragging { user-select: none; }
+      .ov-card { transition: border-color 160ms ease, box-shadow 160ms ease; }
+      .ov-card.ov-dragging {
+        position: relative;
+        z-index: 20;
+        border-color: var(--accent);
+        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+        cursor: grabbing;
+        user-select: none;
+        will-change: transform;
+      }
+      .card-drag-handle {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 14px;
+        height: 18px;
+        margin-left: -3px;
+        border-radius: 4px;
+        color: var(--subtle);
+        opacity: 0.55;
+        cursor: grab;
+        touch-action: none;
+        flex: 0 0 auto;
+        transition: opacity 140ms ease, color 140ms ease, background-color 140ms ease;
+      }
+      .card-drag-handle:hover, .card-drag-handle:focus-visible {
+        opacity: 1;
+        color: var(--fg);
+        background: var(--surface-hover);
+        outline: none;
+      }
+      .ov-card.ov-dragging .card-drag-handle { cursor: grabbing; opacity: 1; color: var(--accent); }
+
+      /* Smooth Expand / Collapse Animation */
+      .collapsible {
+        display: grid;
+        grid-template-rows: 0fr;
+        opacity: 0;
+        transition:
+          grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1),
+          opacity 180ms ease,
+          margin-top 220ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .collapsible.open {
+        grid-template-rows: 1fr;
+        opacity: 1;
+      }
+      .collapsible > .collapsible-inner {
+        overflow: hidden;
+        min-height: 0;
+      }
+      .retro-collapse-inner { padding-top: 6px; }
+      .guide-collapse-inner { padding-top: 6px; }
 
       .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
         font-size: 10px;
         font-weight: 600;
         padding: 1px 6px;
@@ -644,9 +723,9 @@
         background: var(--bg);
         white-space: nowrap;
       }
-      .badge.good { color: var(--c-cache); border-color: color-mix(in srgb, var(--c-cache) 35%, transparent); background: color-mix(in srgb, var(--c-cache) 10%, transparent); }
-      .badge.warn { color: var(--c-inferred); border-color: color-mix(in srgb, var(--c-inferred) 35%, transparent); background: color-mix(in srgb, var(--c-inferred) 10%, transparent); }
-      .badge.err { color: var(--c-err); border-color: color-mix(in srgb, var(--c-err) 35%, transparent); background: color-mix(in srgb, var(--c-err) 10%, transparent); }
+      .badge.good { color: var(--lvl-good); border-color: color-mix(in srgb, var(--lvl-good) 35%, transparent); background: color-mix(in srgb, var(--lvl-good) 10%, transparent); }
+      .badge.warn { color: var(--lvl-warn); border-color: color-mix(in srgb, var(--lvl-warn) 35%, transparent); background: color-mix(in srgb, var(--lvl-warn) 10%, transparent); }
+      .badge.err { color: var(--lvl-err); border-color: color-mix(in srgb, var(--lvl-err) 35%, transparent); background: color-mix(in srgb, var(--lvl-err) 10%, transparent); }
 
       .hero-pair { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
       .hero-value { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.15; }
@@ -679,10 +758,27 @@
       .rank-row.selected { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
       .rank-top { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; min-width: 0; }
       .rank-name { font-size: 11.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+      .rank-name-inner { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; }
+      .rank-name-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
       .rank-meta { font-size: 11px; font-weight: 600; white-space: nowrap; flex: 0 0 auto; }
       .rank-sub { font-size: 10px; color: var(--subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .rank-bar-bg { width: 100%; height: 4px; border-radius: 999px; background: color-mix(in srgb, var(--fg) 8%, transparent); overflow: hidden; }
       .rank-bar-fill { height: 100%; border-radius: 999px; background: var(--accent); }
+
+      .agent-logo {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 auto;
+        width: 12px;
+        height: 12px;
+        color: var(--muted);
+      }
+      .agent-logo svg { display: block; width: 100%; height: 100%; }
+      .agent-logo.codex { color: var(--c-codex); }
+      .agent-logo.agy { color: var(--c-agy); }
+      .agent-logo.pi { color: var(--c-pi); }
+      .branch-node-bot .agent-logo { width: 11px; height: 11px; }
 
       /* Borderless agent · model tag (zero outer border/box!) */
       .agent-tag {
@@ -692,21 +788,14 @@
         font-size: 10px;
         font-weight: 500;
         white-space: nowrap;
-        max-width: 175px;
+        max-width: 185px;
         overflow: hidden;
         text-overflow: ellipsis;
         color: var(--muted);
         flex: 0 1 auto;
         min-width: 0;
       }
-      .agent-tag-dot { width: 5px; height: 5px; border-radius: 999px; flex: 0 0 auto; background: var(--accent); }
-      .agent-tag.codex .agent-tag-dot { background: var(--c-codex); }
-      .agent-tag.agy .agent-tag-dot { background: var(--c-agy); }
-      .agent-tag.pi .agent-tag-dot { background: var(--c-pi); }
-      .agent-tag-name { font-weight: 600; color: var(--fg); }
-      .agent-tag.codex .agent-tag-name { color: var(--c-codex); }
-      .agent-tag.agy .agent-tag-name { color: var(--c-agy); }
-      .agent-tag.pi .agent-tag-name { color: var(--c-pi); }
+      .agent-tag-name { font-weight: 600; color: var(--fg); flex: 0 0 auto; }
       .agent-tag-model { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 
       .conf-dot { display: inline-block; width: 6.5px; height: 6.5px; border-radius: 999px; flex: 0 0 auto; }
@@ -716,6 +805,7 @@
 
       .role-tag { flex: 0 0 auto; font-size: 9.5px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--fg) 9%, transparent); color: var(--fg); white-space: nowrap; }
       .rework-pill { flex: 0 0 auto; font-size: 9.5px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--c-output) 16%, transparent); color: var(--c-output); white-space: nowrap; }
+      .rework-pill.err { background: color-mix(in srgb, var(--lvl-err) 16%, transparent); color: var(--lvl-err); }
       .rel-pill { flex: 0 0 auto; font-size: 9.5px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
       .seq-tag { flex: 0 0 auto; font-size: 9.5px; font-weight: 600; color: var(--subtle); white-space: nowrap; }
 
@@ -794,11 +884,18 @@
         color: var(--subtle);
         flex: 0 0 auto;
         user-select: none;
+        transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
       }
+      .dir-chev.open { transform: rotate(90deg); }
+      .sub-chev {
+        display: inline-block;
+        transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .sub-chev.open { transform: rotate(90deg); }
       .dir-icon { font-size: 10px; line-height: 1; flex: 0 0 auto; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; width: 11px; }
       .dir-icon.run { color: var(--accent); }
       .dir-icon.rework { color: var(--c-output); }
-      .dir-icon.subagent { color: var(--c-agy); }
+      .dir-icon.subagent { color: var(--c-subagent); }
       .dir-title {
         font-size: 11px;
         font-weight: 500;
@@ -860,7 +957,7 @@
       .branch-node.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
       .branch-node.kind-run { border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong)); }
       .branch-node.edge-rework { border-left: 2.5px solid var(--c-output); }
-      .branch-node.edge-subagent { border-left: 2.5px solid var(--c-agy); }
+      .branch-node.edge-subagent { border-left: 2.5px solid var(--c-subagent); }
       .branch-node.edge-dep { border-left: 2.5px solid var(--c-wait); }
       .branch-node-top { display: flex; align-items: center; gap: 4px; min-width: 0; }
       .branch-node-title { font-size: 9.5px; font-weight: 600; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
@@ -920,9 +1017,21 @@
         gap: 3px;
         cursor: pointer;
         min-width: 0;
+        transition: border-color 180ms ease, background-color 140ms ease;
       }
       .sess-card:hover { background: var(--surface-hover); }
       .sess-card.expanded { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+      .sess-card > .collapsible:not(.open) { margin-top: -3px; }
+      .sess-group > .collapsible:not(.open) { margin-top: -4px; }
+      .sess-title {
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--fg);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        line-height: 1.35;
+      }
       .sess-id { font-size: 9.5px; color: var(--subtle); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; flex: 0 0 auto; }
       .sess-row-inline { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; font-size: 9.5px; line-height: 1.3; }
       .sess-group { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -932,7 +1041,7 @@
         gap: 4px;
         margin-left: 10px;
         padding-left: 7px;
-        border-left: 2px solid color-mix(in srgb, var(--c-agy) 45%, transparent);
+        border-left: 2px solid color-mix(in srgb, var(--c-subagent) 45%, transparent);
         min-width: 0;
       }
       .sub-pill {
@@ -945,12 +1054,12 @@
         border-radius: 999px;
         white-space: nowrap;
         flex: 0 0 auto;
-        background: color-mix(in srgb, var(--c-agy) 14%, transparent);
-        color: var(--c-agy);
-        border: 1px solid color-mix(in srgb, var(--c-agy) 28%, transparent);
+        background: color-mix(in srgb, var(--c-subagent) 14%, transparent);
+        color: var(--c-subagent);
+        border: 1px solid color-mix(in srgb, var(--c-subagent) 28%, transparent);
       }
       button.sub-pill { cursor: pointer; font-family: inherit; line-height: 1.4; }
-      button.sub-pill:hover { background: color-mix(in srgb, var(--c-agy) 24%, transparent); }
+      button.sub-pill:hover { background: color-mix(in srgb, var(--c-subagent) 24%, transparent); }
       .sess-ctx-box {
         background: color-mix(in srgb, var(--bg) 60%, transparent);
         border: 1px solid var(--border);
@@ -1015,7 +1124,9 @@
       }
       .ctx-chip.mcp { border-color: color-mix(in srgb, var(--ctx-tooldef) 40%, transparent); color: var(--ctx-tooldef); background: color-mix(in srgb, var(--ctx-tooldef) 10%, transparent); }
       .ctx-chip.skill { border-color: color-mix(in srgb, var(--ctx-skill) 40%, transparent); color: var(--ctx-skill); background: color-mix(in srgb, var(--ctx-skill) 10%, transparent); }
-      .ctx-chip.warn { border-color: color-mix(in srgb, var(--c-output) 40%, transparent); color: var(--c-output); background: color-mix(in srgb, var(--c-output) 10%, transparent); }
+      .ctx-chip.good { border-color: color-mix(in srgb, var(--lvl-good) 40%, transparent); color: var(--lvl-good); background: color-mix(in srgb, var(--lvl-good) 10%, transparent); }
+      .ctx-chip.warn { border-color: color-mix(in srgb, var(--lvl-warn) 40%, transparent); color: var(--lvl-warn); background: color-mix(in srgb, var(--lvl-warn) 10%, transparent); }
+      .ctx-chip.err { border-color: color-mix(in srgb, var(--lvl-err) 40%, transparent); color: var(--lvl-err); background: color-mix(in srgb, var(--lvl-err) 10%, transparent); }
       .ctx-sub-hdr { font-size: 9.5px; font-weight: 600; color: var(--subtle); }
       .orch-shared-head { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
       .retro-row-click { cursor: pointer; }
@@ -1023,7 +1134,7 @@
       .branch-legend { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; font-size: 9.5px; color: var(--subtle); padding-top: 2px; }
       .bl-line { display: inline-block; width: 14px; height: 0; vertical-align: middle; margin-right: 3px; border-top: 1.5px solid var(--border-strong); }
       .bl-line.rework { border-top-style: dashed; border-top-color: var(--c-output); }
-      .bl-line.subagent { border-top-color: var(--c-agy); }
+      .bl-line.subagent { border-top-color: var(--c-subagent); }
       .bl-line.dep { border-top-style: dotted; border-top-color: var(--c-wait); }
 
       /* Timeline Overview & Dual Views */
@@ -1165,20 +1276,33 @@
 
       /* Ultra-Compact Requests Cards (~56px collapsed) */
       .req-list { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-      .req-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 5px 7px; display: flex; flex-direction: column; gap: 2px; cursor: pointer; min-width: 0; }
+      .req-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        padding: 5px 7px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        cursor: pointer;
+        min-width: 0;
+        transition: border-color 180ms ease, background-color 140ms ease;
+      }
       .req-card:hover { background: var(--surface-hover); }
       .req-card.expanded { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+      .req-card > .collapsible:not(.open) { margin-top: -2px; }
       .req-l1 { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
       .req-l1-left { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; overflow: hidden; }
       .req-time { font-size: 9.5px; color: var(--subtle); flex: 0 0 auto; white-space: nowrap; }
       .req-l1-right { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; font-size: 10px; font-weight: 600; color: var(--muted); white-space: nowrap; }
       .req-row-inline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; font-size: 10px; line-height: 1.3; }
-      .req-row-inline-3 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 0.85fr); gap: 3px; font-size: 10px; line-height: 1.3; }
+      .req-row-inline-4 { display: grid; grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.26fr) minmax(0, 0.78fr) minmax(0, 1.04fr); gap: 3px; font-size: 10px; line-height: 1.3; }
       .req-kv { display: inline-flex; align-items: baseline; gap: 2px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .req-k { color: var(--subtle); font-size: 9.5px; flex: 0 0 auto; }
       .req-v { color: var(--fg); font-weight: 600; font-size: 10px; overflow: hidden; text-overflow: ellipsis; }
-      .req-v.good { color: var(--c-cache); }
-      .req-v.warn { color: var(--c-output); }
+      .req-v.good, .val-good { color: var(--lvl-good); font-weight: 600; }
+      .req-v.warn, .val-warn { color: var(--lvl-warn); font-weight: 600; }
+      .req-v.err, .val-err { color: var(--lvl-err); font-weight: 600; }
       .req-detail { border-top: 1px solid var(--border); padding-top: 5px; margin-top: 3px; display: flex; flex-direction: column; gap: 5px; font-size: 10px; color: var(--muted); }
       .req-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 6px; }
       .req-drill-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); background: var(--accent-soft); color: var(--fg); font-size: 10px; font-weight: 500; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1216,7 +1340,7 @@
       .toast { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 60; padding: 5px 11px; border-radius: 999px; background: var(--fg); color: var(--bg); font-size: 11px; font-weight: 600; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3); pointer-events: none; }
 
       /* Wave Retrospective Card */
-      .retro-card { gap: 6px; border-color: color-mix(in srgb, var(--accent) 28%, var(--border)); }
+      .retro-card { gap: 0; border-color: color-mix(in srgb, var(--accent) 28%, var(--border)); }
       .retro-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; user-select: none; min-width: 0; }
       .retro-title-wrap { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }
       .retro-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
@@ -1227,7 +1351,7 @@
       .preset-toggle { margin-left: auto; }
 
       /* Agent Access & Orchestration Best-Practice Card */
-      .guide-card { gap: 6px; border-color: color-mix(in srgb, var(--accent) 22%, var(--border)); }
+      .guide-card { gap: 0; border-color: color-mix(in srgb, var(--accent) 22%, var(--border)); }
       .guide-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; user-select: none; min-width: 0; }
       .guide-title-wrap { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }
       .guide-body { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); padding-top: 6px; }
@@ -1275,6 +1399,12 @@
       .about-list { display: flex; flex-direction: column; gap: 6px; font-size: 10.5px; color: var(--muted); line-height: 1.5; }
       .about-item b { color: var(--fg); font-weight: 600; }
       .about-item code { font-size: 9.5px; padding: 0 3px; border-radius: 3px; background: color-mix(in srgb, var(--fg) 7%, transparent); color: var(--fg); }
+
+      @media (prefers-reduced-motion: reduce) {
+        .collapsible, .dir-chev, .sub-chev, .req-card, .sess-card, .ov-card {
+          transition: none !important;
+        }
+      }
     </style>
   </head>
   <body>
@@ -1320,7 +1450,11 @@
           </div>
         </div>
 
-        <!-- Row 3: Context-specific Unified Filter Bar -->
+        <div id="top-loader" class="top-loader" aria-hidden="true"></div>
+      </header>
+
+      <!-- Per-tab Context Filters (scroll beneath sticky workspace + tab bar) -->
+      <div id="filter-strip" class="filter-strip">
         <div id="filter-bar" class="filter-bar">
           <div class="filter-grid-3">
             <div id="ms-agent-mount" class="ms-wrap"></div>
@@ -1343,7 +1477,7 @@
             <div id="sel-sess-worktree-mount" class="ss-wrap"></div>
           </div>
           <div style="display:flex;flex-direction:column;gap:4px;">
-            <input id="sess-search" class="sess-search" type="text" data-i18n-placeholder="sessSearchPlaceholder" placeholder="搜索会话 ID、模型或分支…" />
+            <input id="sess-search" class="sess-search" type="text" data-i18n-placeholder="sessSearchPlaceholder" placeholder="搜索会话名称、ID、模型或分支…" />
             <div class="dim-tabs" style="width:100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));" role="group" data-i18n-aria="sessSortAria" aria-label="会话排序">
               <button class="dim-btn active" data-sesssort="time_desc" type="button" data-i18n="sortLatest">最新</button>
               <button class="dim-btn" data-sesssort="tokens_desc" type="button" data-i18n="sortTokens">高消耗</button>
@@ -1377,9 +1511,7 @@
             <button id="req-drill-clear" class="req-drill-pill" type="button"></button>
           </div>
         </div>
-
-        <div id="top-loader" class="top-loader" aria-hidden="true"></div>
-      </header>
+      </div>
 
       <main class="content">
         <div id="warn-banner" class="banner hidden"></div>
@@ -1388,110 +1520,148 @@
         <section id="view-overview" style="display:flex;flex-direction:column;gap:8px;min-width:0;">
           <div id="overview-skeleton" style="display:flex;flex-direction:column;gap:8px;"></div>
           <div id="overview-body" class="hidden" style="display:flex;flex-direction:column;gap:8px;min-width:0;">
-            <div class="card">
-              <div class="card-head">
-                <span class="card-title" data-i18n="tokCardTitle">Tokens 消耗</span>
-                <span id="kpi-cache-badge" class="badge num">—</span>
-              </div>
-              <div class="hero-pair">
-                <span id="kpi-total-tokens" class="hero-value num">—</span>
-                <span id="kpi-tok-summary" class="hero-sub num">—</span>
-              </div>
-              <div class="stacked-bar" aria-hidden="true">
-                <div id="bar-input" class="seg" style="background:var(--c-input);width:0%"></div>
-                <div id="bar-cache" class="seg" style="background:var(--c-cache);width:0%"></div>
-                <div id="bar-cache-write" class="seg" style="background:var(--c-cache-write);width:0%"></div>
-                <div id="bar-output" class="seg" style="background:var(--c-output);width:0%"></div>
-              </div>
-              <div class="legend-grid-4">
-                <div class="stat-cell">
-                  <span class="stat-label"><span class="dot" style="background:var(--c-input)"></span><span data-i18n="tokInput">输入</span></span>
-                  <span id="kpi-input" class="stat-val num">—</span>
-                </div>
-                <div class="stat-cell">
-                  <span class="stat-label"><span class="dot" style="background:var(--c-cache)"></span><span data-i18n="tokCacheRead">缓存读</span></span>
-                  <span id="kpi-cache" class="stat-val num">—</span>
-                </div>
-                <div class="stat-cell">
-                  <span class="stat-label"><span class="dot" style="background:var(--c-cache-write)"></span><span data-i18n="tokCacheWrite">缓存写</span></span>
-                  <span id="kpi-cache-write" class="stat-val num">—</span>
-                </div>
-                <div class="stat-cell">
-                  <span class="stat-label"><span class="dot" style="background:var(--c-output)"></span><span data-i18n="tokOutput">输出</span></span>
-                  <span id="kpi-output" class="stat-val num">—</span>
-                </div>
-              </div>
-              <div id="kpi-tok-note" class="note num" data-i18n="tokNoteDefault">输入为未命中缓存部分；缓存率 = 缓存读 / 总输入</div>
-            </div>
-
-            <div class="card">
-              <div class="card-head">
-                <span class="card-title" data-i18n="timeCardTitle">时间拆分</span>
-                <span id="kpi-req-badge" class="badge num">—</span>
-              </div>
-              <div class="legend-grid">
-                <div class="stat-cell">
-                  <span class="stat-label" data-i18n="timeWall">总耗时 (Wall)</span>
-                  <span id="kpi-wall" class="stat-val num">—</span>
-                </div>
-                <div class="stat-cell">
-                  <span class="stat-label"><span class="dot" style="background:var(--c-active)"></span><span data-i18n="timeActive">工作中 (Active)</span></span>
-                  <span id="kpi-active" class="stat-val num">—</span>
-                </div>
-                <div class="stat-cell">
-                  <span class="stat-label"><span class="dot" style="background:var(--c-wait)"></span><span data-i18n="timeWait">等待中 (Wait)</span></span>
-                  <span id="kpi-wait" class="stat-val num">—</span>
-                </div>
-              </div>
-              <div class="stacked-bar" aria-hidden="true">
-                <div id="bar-active" class="seg" style="background:var(--c-active);width:0%"></div>
-                <div id="bar-wait" class="seg" style="background:var(--c-wait);width:0%"></div>
-              </div>
-              <div class="note" data-i18n="timeNote">工作中取报告耗时或 ≤120s 步间增量；等待中为总耗时减工作耗时近似值。</div>
-            </div>
-
-            <div id="space-wt" class="card hidden">
-              <div class="space-wt-head">
-                <span class="card-title" data-i18n="spaceCardTitle">工作区空间与变更</span>
-                <div class="space-wt-actions">
-                  <span id="wt-poll-badge" class="badge num">—</span>
-                  <button id="btn-wt-sample" class="btn-xs" type="button" data-i18n="spaceSampleNow">立即采样</button>
-                </div>
-              </div>
-              <div class="legend-grid-2">
-                <div class="stat-cell">
-                  <span class="stat-label" data-i18n="spaceDiskSize">工作区体积</span>
-                  <span id="wt-disk-val" class="stat-val num">—</span>
-                </div>
-                <div class="stat-cell">
-                  <span class="stat-label" data-i18n="spaceCodeDiff">代码改动</span>
-                  <span id="wt-diff-val" class="stat-val num">—</span>
-                </div>
-              </div>
-              <div id="disk-treemap-wrap" class="tm-wrap hidden">
+            <div id="overview-cards" class="ov-cards">
+              <div class="card ov-card" data-card-id="tokens">
                 <div class="card-head">
-                  <span class="ctx-sub-hdr" data-i18n="spaceTreemapTitle">目录空间分布 (SpaceSniffer · 悬停看详情)</span>
+                  <div class="card-head-left">
+                    <span class="card-drag-handle" role="button" tabindex="0" data-i18n-title="ovCardDragHint" data-i18n-aria="ovCardDragHint" title="拖动调整卡片顺序" aria-label="拖动调整卡片顺序">
+                      <svg width="10" height="12" viewBox="0 0 10 12" fill="currentColor" aria-hidden="true">
+                        <circle cx="3" cy="2.5" r="1"/><circle cx="7" cy="2.5" r="1"/>
+                        <circle cx="3" cy="6" r="1"/><circle cx="7" cy="6" r="1"/>
+                        <circle cx="3" cy="9.5" r="1"/><circle cx="7" cy="9.5" r="1"/>
+                      </svg>
+                    </span>
+                    <span class="card-title" data-i18n="tokCardTitle">Tokens 消耗</span>
+                  </div>
+                  <span id="kpi-cache-badge" class="badge num">—</span>
                 </div>
-                <div id="disk-treemap-mount"></div>
+                <div class="hero-pair">
+                  <span id="kpi-total-tokens" class="hero-value num">—</span>
+                  <span id="kpi-tok-summary" class="hero-sub num">—</span>
+                </div>
+                <div class="stacked-bar" aria-hidden="true">
+                  <div id="bar-input" class="seg" style="background:var(--c-input);width:0%"></div>
+                  <div id="bar-cache" class="seg" style="background:var(--c-cache);width:0%"></div>
+                  <div id="bar-cache-write" class="seg" style="background:var(--c-cache-write);width:0%"></div>
+                  <div id="bar-output" class="seg" style="background:var(--c-output);width:0%"></div>
+                </div>
+                <div class="legend-grid-4">
+                  <div class="stat-cell">
+                    <span class="stat-label"><span class="dot" style="background:var(--c-input)"></span><span data-i18n="tokInput">输入</span></span>
+                    <span id="kpi-input" class="stat-val num">—</span>
+                  </div>
+                  <div class="stat-cell">
+                    <span class="stat-label"><span class="dot" style="background:var(--c-cache)"></span><span data-i18n="tokCacheRead">缓存读</span></span>
+                    <span id="kpi-cache" class="stat-val num">—</span>
+                  </div>
+                  <div class="stat-cell">
+                    <span class="stat-label"><span class="dot" style="background:var(--c-cache-write)"></span><span data-i18n="tokCacheWrite">缓存写</span></span>
+                    <span id="kpi-cache-write" class="stat-val num">—</span>
+                  </div>
+                  <div class="stat-cell">
+                    <span class="stat-label"><span class="dot" style="background:var(--c-output)"></span><span data-i18n="tokOutput">输出</span></span>
+                    <span id="kpi-output" class="stat-val num">—</span>
+                  </div>
+                </div>
+                <div id="kpi-tok-note" class="note num" data-i18n="tokNoteDefault">输入为未命中缓存部分；缓存率 = 缓存读 / 总输入</div>
               </div>
-              <div id="disk-curve-wrap" class="spark-wrap hidden">
-                <svg id="disk-curve-svg" class="spark-svg" viewBox="0 0 300 36" preserveAspectRatio="none"></svg>
-                <div id="disk-curve-note" class="note num"></div>
-              </div>
-              <div id="wt-disk-note" class="note num hidden"></div>
-            </div>
 
-            <div class="card">
-              <div class="card-head">
-                <span class="card-title" data-i18n="rankingsTitle">维度排行</span>
-                <div class="dim-tabs" role="group" data-i18n-aria="rankingsAria" aria-label="排行维度">
-                  <button class="dim-btn active" data-dim="agent" type="button" data-i18n="dimAgent">Agent</button>
-                  <button class="dim-btn" data-dim="model" type="button" data-i18n="dimModel">Model</button>
-                  <button class="dim-btn" data-dim="worktree" type="button" data-i18n="dimWorktree">Worktree</button>
-                  <button class="dim-btn" data-dim="session" type="button" data-i18n="dimSession">Session</button>
+              <div class="card ov-card" data-card-id="time">
+                <div class="card-head">
+                  <div class="card-head-left">
+                    <span class="card-drag-handle" role="button" tabindex="0" data-i18n-title="ovCardDragHint" data-i18n-aria="ovCardDragHint" title="拖动调整卡片顺序" aria-label="拖动调整卡片顺序">
+                      <svg width="10" height="12" viewBox="0 0 10 12" fill="currentColor" aria-hidden="true">
+                        <circle cx="3" cy="2.5" r="1"/><circle cx="7" cy="2.5" r="1"/>
+                        <circle cx="3" cy="6" r="1"/><circle cx="7" cy="6" r="1"/>
+                        <circle cx="3" cy="9.5" r="1"/><circle cx="7" cy="9.5" r="1"/>
+                      </svg>
+                    </span>
+                    <span class="card-title" data-i18n="timeCardTitle">时间拆分</span>
+                  </div>
+                  <span id="kpi-req-badge" class="badge num">—</span>
                 </div>
+                <div class="legend-grid">
+                  <div class="stat-cell">
+                    <span class="stat-label" data-i18n="timeWall">总耗时 (Wall)</span>
+                    <span id="kpi-wall" class="stat-val num">—</span>
+                  </div>
+                  <div class="stat-cell">
+                    <span class="stat-label"><span class="dot" style="background:var(--c-active)"></span><span data-i18n="timeActive">工作中 (Active)</span></span>
+                    <span id="kpi-active" class="stat-val num">—</span>
+                  </div>
+                  <div class="stat-cell">
+                    <span class="stat-label"><span class="dot" style="background:var(--c-wait)"></span><span data-i18n="timeWait">等待中 (Wait)</span></span>
+                    <span id="kpi-wait" class="stat-val num">—</span>
+                  </div>
+                </div>
+                <div class="stacked-bar" aria-hidden="true">
+                  <div id="bar-active" class="seg" style="background:var(--c-active);width:0%"></div>
+                  <div id="bar-wait" class="seg" style="background:var(--c-wait);width:0%"></div>
+                </div>
+                <div class="note" data-i18n="timeNote">工作中取报告耗时或 ≤120s 步间增量；等待中为总耗时减工作耗时近似值。</div>
               </div>
-              <div id="rank-list" class="rank-list"></div>
+
+              <div class="card ov-card" data-card-id="rankings">
+                <div class="card-head">
+                  <div class="card-head-left">
+                    <span class="card-drag-handle" role="button" tabindex="0" data-i18n-title="ovCardDragHint" data-i18n-aria="ovCardDragHint" title="拖动调整卡片顺序" aria-label="拖动调整卡片顺序">
+                      <svg width="10" height="12" viewBox="0 0 10 12" fill="currentColor" aria-hidden="true">
+                        <circle cx="3" cy="2.5" r="1"/><circle cx="7" cy="2.5" r="1"/>
+                        <circle cx="3" cy="6" r="1"/><circle cx="7" cy="6" r="1"/>
+                        <circle cx="3" cy="9.5" r="1"/><circle cx="7" cy="9.5" r="1"/>
+                      </svg>
+                    </span>
+                    <span class="card-title" data-i18n="rankingsTitle">维度排行</span>
+                  </div>
+                  <div class="dim-tabs" role="group" data-i18n-aria="rankingsAria" aria-label="排行维度">
+                    <button class="dim-btn active" data-dim="agent" type="button" data-i18n="dimAgent">Agent</button>
+                    <button class="dim-btn" data-dim="model" type="button" data-i18n="dimModel">Model</button>
+                    <button class="dim-btn" data-dim="worktree" type="button" data-i18n="dimWorktree">Worktree</button>
+                    <button class="dim-btn" data-dim="session" type="button" data-i18n="dimSession">Session</button>
+                  </div>
+                </div>
+                <div id="rank-list" class="rank-list"></div>
+              </div>
+
+              <div id="space-wt" class="card ov-card hidden" data-card-id="space">
+                <div class="space-wt-head">
+                  <div class="card-head-left">
+                    <span class="card-drag-handle" role="button" tabindex="0" data-i18n-title="ovCardDragHint" data-i18n-aria="ovCardDragHint" title="拖动调整卡片顺序" aria-label="拖动调整卡片顺序">
+                      <svg width="10" height="12" viewBox="0 0 10 12" fill="currentColor" aria-hidden="true">
+                        <circle cx="3" cy="2.5" r="1"/><circle cx="7" cy="2.5" r="1"/>
+                        <circle cx="3" cy="6" r="1"/><circle cx="7" cy="6" r="1"/>
+                        <circle cx="3" cy="9.5" r="1"/><circle cx="7" cy="9.5" r="1"/>
+                      </svg>
+                    </span>
+                    <span class="card-title" data-i18n="spaceCardTitle">工作区空间与变更</span>
+                  </div>
+                  <div class="space-wt-actions">
+                    <span id="wt-poll-badge" class="badge num">—</span>
+                    <button id="btn-wt-sample" class="btn-xs" type="button" data-i18n="spaceSampleNow">立即采样</button>
+                  </div>
+                </div>
+                <div class="legend-grid-2">
+                  <div class="stat-cell">
+                    <span class="stat-label" data-i18n="spaceDiskSize">工作区体积</span>
+                    <span id="wt-disk-val" class="stat-val num">—</span>
+                  </div>
+                  <div class="stat-cell">
+                    <span class="stat-label" data-i18n="spaceCodeDiff">代码改动</span>
+                    <span id="wt-diff-val" class="stat-val num">—</span>
+                  </div>
+                </div>
+                <div id="disk-treemap-wrap" class="tm-wrap hidden">
+                  <div class="card-head">
+                    <span class="ctx-sub-hdr" data-i18n="spaceTreemapTitle">目录空间分布 (SpaceSniffer · 悬停看详情)</span>
+                  </div>
+                  <div id="disk-treemap-mount"></div>
+                </div>
+                <div id="disk-curve-wrap" class="spark-wrap hidden">
+                  <svg id="disk-curve-svg" class="spark-svg" viewBox="0 0 300 36" preserveAspectRatio="none"></svg>
+                  <div id="disk-curve-note" class="note num"></div>
+                </div>
+                <div id="wt-disk-note" class="note num hidden"></div>
+              </div>
             </div>
 
             <div class="footer num">
@@ -1519,18 +1689,22 @@
               </div>
               <span id="retro-match-badge" class="badge good num"></span>
             </div>
-            <div id="retro-body" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
-              <div id="retro-grid" class="retro-grid num"></div>
-              <div class="card-head">
-                <span class="note" data-i18n="retroDistLabel">消耗与轮次分布</span>
-                <div class="dim-tabs" role="group" data-i18n-aria="retroDimAria" aria-label="复盘维度">
-                  <button class="dim-btn active" data-retrotab="matrix" type="button" data-i18n="retroTabMatrix">角色×模型</button>
-                  <button class="dim-btn" data-retrotab="role" type="button" data-i18n="retroTabRole">按角色</button>
-                  <button class="dim-btn" data-retrotab="ticket" type="button" data-i18n="retroTabTicket">按单号</button>
-                  <button class="dim-btn" data-retrotab="bottleneck" type="button" data-i18n="retroTabBottleneck">耗时瓶颈</button>
+            <div id="retro-collapse" class="collapsible" aria-hidden="true" inert>
+              <div class="collapsible-inner retro-collapse-inner">
+                <div id="retro-body" style="display:flex;flex-direction:column;gap:6px;">
+                  <div id="retro-grid" class="retro-grid num"></div>
+                  <div class="card-head">
+                    <span class="note" data-i18n="retroDistLabel">消耗与轮次分布</span>
+                    <div class="dim-tabs" role="group" data-i18n-aria="retroDimAria" aria-label="复盘维度">
+                      <button class="dim-btn active" data-retrotab="matrix" type="button" data-i18n="retroTabMatrix">角色×模型</button>
+                      <button class="dim-btn" data-retrotab="role" type="button" data-i18n="retroTabRole">按角色</button>
+                      <button class="dim-btn" data-retrotab="ticket" type="button" data-i18n="retroTabTicket">按单号</button>
+                      <button class="dim-btn" data-retrotab="bottleneck" type="button" data-i18n="retroTabBottleneck">耗时瓶颈</button>
+                    </div>
+                  </div>
+                  <div id="retro-list" class="rank-list"></div>
                 </div>
               </div>
-              <div id="retro-list" class="rank-list"></div>
             </div>
           </div>
         </div>
@@ -1698,19 +1872,23 @@
           <div id="guide-card" class="card guide-card">
             <div id="guide-head" class="guide-head">
               <div class="guide-title-wrap">
-                <span id="guide-chev" class="dir-chev">▾</span>
+                <span id="guide-chev" class="dir-chev open">▸</span>
                 <span class="card-title" data-i18n="guideTitle">Agent 接入与编排最佳实践</span>
                 <span class="badge">MCP · CLI</span>
               </div>
               <button id="btn-copy-prompt" class="btn-xs primary" type="button" data-i18n="btnCopyPrompt">复制 Prompt</button>
             </div>
-            <div id="guide-body" class="guide-body">
-              <div class="guide-meta-list">
-                <span data-i18n-html="guideMcpHtml">MCP 服务：<code style="font-size:9.5px;">orca-insighter</code>（7 个只读工具，启动 Agent 自动挂载）</span>
-                <span data-i18n-html="guideCliHtml">本地 CLI：<code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;overview|sessions|context|runs|run|requests|space&gt; --json</code></span>
+            <div id="guide-collapse" class="collapsible open" aria-hidden="false">
+              <div class="collapsible-inner guide-collapse-inner">
+                <div id="guide-body" class="guide-body">
+                  <div class="guide-meta-list">
+                    <span data-i18n-html="guideMcpHtml">MCP 服务：<code style="font-size:9.5px;">orca-insighter</code>（7 个只读工具，启动 Agent 自动挂载）</span>
+                    <span data-i18n-html="guideCliHtml">本地 CLI：<code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;overview|sessions|context|runs|run|requests|space&gt; --json</code></span>
+                  </div>
+                  <pre id="guide-prompt-pre" class="guide-prompt-pre"></pre>
+                  <div class="note" data-i18n="guideNote">可粘贴至 AGENTS.md / CLAUDE.md 或编排协调者 Prompt，避免 Agent 重复解析日志并提升精确关联率。</div>
+                </div>
               </div>
-              <pre id="guide-prompt-pre" class="guide-prompt-pre"></pre>
-              <div class="note" data-i18n="guideNote">可粘贴至 AGENTS.md / CLAUDE.md 或编排协调者 Prompt，避免 Agent 重复解析日志并提升精确关联率。</div>
             </div>
           </div>
         </section>
@@ -1785,7 +1963,7 @@
           exportSnapshotAria: '导出脱敏快照',
           refreshData: '刷新当前工作区数据',
           refreshDataAria: '刷新数据',
-          sessSearchPlaceholder: '搜索会话 ID、模型或分支…',
+          sessSearchPlaceholder: '搜索会话名称、ID、模型或分支…',
           sessSortAria: '会话排序',
           reqSortAria: '排序方式',
           sortLatest: '最新',
@@ -1943,6 +2121,11 @@
           reqLblCacheRate: '缓存率',
           reqLblCtx: '上下文',
           reqLblDur: '耗时',
+          reqLblRate: '速率',
+          reqOutRate: '输出速率',
+          reqRateTitle: '输出速率：{val} tok/s（输出 Tokens / 请求耗时）',
+          reqRateEmptyTitle: '暂无速率数据（缺少耗时或输出 Tokens）',
+          ovCardDragHint: '拖动调整卡片顺序',
           reqSummary: '摘要',
           reqSessionId: '会话 ID',
           reqLinkSource: '关联来源',
@@ -2183,7 +2366,7 @@
           exportSnapshotAria: 'Export redacted snapshot',
           refreshData: 'Refresh current workspace data',
           refreshDataAria: 'Refresh data',
-          sessSearchPlaceholder: 'Search session ID, model, or branch…',
+          sessSearchPlaceholder: 'Search session name, ID, model, or branch…',
           sessSortAria: 'Sort sessions',
           reqSortAria: 'Sort requests',
           sortLatest: 'Latest',
@@ -2339,8 +2522,13 @@
           reqLblCacheRead: 'C-Rd',
           reqLblCacheWrite: 'C-Wr',
           reqLblCacheRate: 'Cache',
-          reqLblCtx: 'Context',
+          reqLblCtx: 'Ctx',
           reqLblDur: 'Dur',
+          reqLblRate: 'Rate',
+          reqOutRate: 'Output rate',
+          reqRateTitle: 'Output rate: {val} tok/s (output tokens / duration)',
+          reqRateEmptyTitle: 'Rate unavailable (missing duration or output tokens)',
+          ovCardDragHint: 'Drag to reorder card',
           reqSummary: 'Summary',
           reqSessionId: 'Session ID',
           reqLinkSource: 'Link source',
@@ -2575,6 +2763,7 @@
         worktreeOptions: [],
         worktreeMode: 'children',
         dim: 'agent',
+        overviewCardOrder: ['tokens', 'time', 'rankings', 'space'],
         showWarn: false,
         activeWorkspacePath: null,
         activeWorkspaceName: null,
@@ -2900,6 +3089,164 @@
         return fmtDuration(ms)
       }
 
+      function computeRequestTokensPerSec(item) {
+        if (!item) return null
+        if (typeof item.tokensPerSec === 'number' && Number.isFinite(item.tokensPerSec) && item.tokensPerSec > 0) {
+          return item.tokensPerSec
+        }
+        const durMs =
+          typeof item.durationMs === 'number' && item.durationMs > 0
+            ? item.durationKind === 'step_delta'
+              ? Math.min(item.durationMs, 120000)
+              : item.durationMs
+            : null
+        if (durMs !== null && Number.isFinite(item.outputTokens) && item.outputTokens > 0) {
+          return Math.round((item.outputTokens / (durMs / 1000)) * 10) / 10
+        }
+        return null
+      }
+
+      function fmtTokenRate(tps) {
+        if (!Number.isFinite(tps) || tps <= 0) return '—'
+        if (tps >= 1000) return (tps / 1000).toFixed(1) + 'K/s'
+        if (tps >= 100) return Math.round(tps) + ' t/s'
+        return tps.toFixed(1) + ' t/s'
+      }
+
+      // ---------- Numerical Severity Classifiers ('good' | 'warn' | 'err' | '') ----------
+      function lvlCls(level, prefix = '') {
+        return level ? ' ' + prefix + level : ''
+      }
+
+      function cacheHitLevel(rate) {
+        if (typeof rate !== 'number' || !Number.isFinite(rate)) return ''
+        if (rate >= 0.6) return 'good'
+        if (rate < 0.25) return 'warn'
+        return ''
+      }
+
+      function requestDurationLevel(ms) {
+        if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return ''
+        if (ms <= 5000) return 'good'
+        if (ms >= 60000) return 'err'
+        if (ms >= 20000) return 'warn'
+        return ''
+      }
+
+      function requestRateLevel(tps) {
+        if (typeof tps !== 'number' || !Number.isFinite(tps) || tps <= 0) return ''
+        if (tps >= 60) return 'good'
+        if (tps < 10) return 'err'
+        if (tps < 20) return 'warn'
+        return ''
+      }
+
+      function contextUsageLevel(pct, usedTokens) {
+        if (typeof pct === 'number' && Number.isFinite(pct)) {
+          if (pct >= 85) return 'err'
+          if (pct >= 65) return 'warn'
+          if (pct < 40) return 'good'
+          return ''
+        }
+        if (typeof usedTokens === 'number' && Number.isFinite(usedTokens) && usedTokens > 0) {
+          if (usedTokens >= 150000) return 'err'
+          if (usedTokens >= 100000) return 'warn'
+          if (usedTokens < 40000) return 'good'
+        }
+        return ''
+      }
+
+      function sessionDurationLevel(ms) {
+        if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return ''
+        if (ms <= 180000) return 'good'
+        if (ms >= 3600000) return 'err'
+        if (ms >= 1200000) return 'warn'
+        return ''
+      }
+
+      function orchDurationLevel(ms) {
+        if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return ''
+        if (ms <= 60000) return 'good'
+        if (ms >= 1800000) return 'err'
+        if (ms >= 600000) return 'warn'
+        return ''
+      }
+
+      function waitRatioLevel(waitPct) {
+        if (typeof waitPct !== 'number' || !Number.isFinite(waitPct)) return ''
+        if (waitPct <= 20) return 'good'
+        if (waitPct >= 70) return 'err'
+        if (waitPct >= 45) return 'warn'
+        return ''
+      }
+
+      function activeRatioLevel(activePct) {
+        if (typeof activePct !== 'number' || !Number.isFinite(activePct)) return ''
+        if (activePct >= 70) return 'good'
+        if (activePct < 20) return 'err'
+        if (activePct < 40) return 'warn'
+        return ''
+      }
+
+      const collapsiblePendingClose = new WeakMap()
+      const REDUCED_MOTION_MQ = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
+
+      function prefersReducedMotion() {
+        return Boolean(REDUCED_MOTION_MQ && REDUCED_MOTION_MQ.matches)
+      }
+
+      function cancelCollapsibleClose(el) {
+        const pending = collapsiblePendingClose.get(el)
+        if (!pending) return
+        if (pending.timer) clearTimeout(pending.timer)
+        if (pending.onEnd) el.removeEventListener('transitionend', pending.onEnd)
+        collapsiblePendingClose.delete(el)
+      }
+
+      function setCollapsibleOpen(el, open, onClosed) {
+        if (!el) return
+        cancelCollapsibleClose(el)
+        if (open) {
+          el.setAttribute('aria-hidden', 'false')
+          el.removeAttribute('inert')
+          el.classList.add('open')
+          return
+        }
+        el.setAttribute('aria-hidden', 'true')
+        el.setAttribute('inert', '')
+        el.classList.remove('open')
+        if (!onClosed) return
+        if (prefersReducedMotion()) {
+          onClosed()
+          return
+        }
+        let done = false
+        const finish = () => {
+          if (done) return
+          done = true
+          cancelCollapsibleClose(el)
+          onClosed()
+        }
+        const onEnd = (e) => {
+          if (e.target === el && e.propertyName === 'grid-template-rows') finish()
+        }
+        const timer = setTimeout(finish, 260)
+        el.addEventListener('transitionend', onEnd)
+        collapsiblePendingClose.set(el, { timer, onEnd })
+      }
+
+      function wrapCollapsible(contentEl, open, extraInnerClass) {
+        const outer = document.createElement('div')
+        outer.className = 'collapsible' + (open ? ' open' : '')
+        outer.setAttribute('aria-hidden', open ? 'false' : 'true')
+        if (!open) outer.setAttribute('inert', '')
+        const inner = document.createElement('div')
+        inner.className = 'collapsible-inner' + (extraInnerClass ? ' ' + extraInnerClass : '')
+        inner.appendChild(contentEl)
+        outer.appendChild(inner)
+        return outer
+      }
+
       function fmtTimeShort(ms) {
         if (!Number.isFinite(ms)) return '—'
         return new Date(ms).toLocaleTimeString(dateLocale(), { hour12: false, hour: '2-digit', minute: '2-digit' })
@@ -2960,6 +3307,22 @@
         return 'var(--accent)'
       }
 
+      function agentIconHtml(provider, size = 12) {
+        const pCls = provider === 'codex' || provider === 'agy' || provider === 'pi' ? ' ' + provider : ''
+        const sizeStyle = size !== 12 ? ` style="width:${size}px;height:${size}px"` : ''
+        let svg
+        if (provider === 'codex') {
+          svg = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13.21 14.1L15.98 9.3A4.6 4.6 0 1 0 7.9 4.91"/><path d="M13.21 14.1L15.98 9.3A4.6 4.6 0 1 0 7.9 4.91" transform="rotate(60 12 12)"/><path d="M13.21 14.1L15.98 9.3A4.6 4.6 0 1 0 7.9 4.91" transform="rotate(120 12 12)"/><path d="M13.21 14.1L15.98 9.3A4.6 4.6 0 1 0 7.9 4.91" transform="rotate(180 12 12)"/><path d="M13.21 14.1L15.98 9.3A4.6 4.6 0 1 0 7.9 4.91" transform="rotate(240 12 12)"/><path d="M13.21 14.1L15.98 9.3A4.6 4.6 0 1 0 7.9 4.91" transform="rotate(300 12 12)"/></svg>`
+        } else if (provider === 'agy') {
+          svg = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3.4c-1.4 0-2.5 1-3.3 2.8L4.2 18.1c-.5 1.3.7 2.5 2 1.9 2.2-1 3.9-4.1 5.8-4.1s3.6 3.1 5.8 4.1c1.3.6 2.5-.6 2-1.9L15.3 6.2C14.5 4.4 13.4 3.4 12 3.4z"/></svg>`
+        } else if (provider === 'pi') {
+          svg = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 7.5h15"/><path d="M9 7.5c0 4.5-.6 8.3-2.1 11.5"/><path d="M15 7.5v8.6c0 1.7.8 2.7 2.1 2.7.7 0 1.3-.2 1.8-.7"/></svg>`
+        } else {
+          svg = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6z"/></svg>`
+        }
+        return `<span class="agent-logo${pCls}" aria-hidden="true"${sizeStyle}>${svg}</span>`
+      }
+
       // Clean borderless agent · model inline tag HTML
       function agentTagHtml(provider, model, showModel = true) {
         if (!provider) return ''
@@ -2967,7 +3330,7 @@
         const pCls = provider === 'codex' || provider === 'agy' || provider === 'pi' ? ' ' + provider : ''
         return (
           `<span class="agent-tag${pCls}" title="${escHtml(providerLabel(provider) + (model ? ' · ' + model : ''))}">` +
-          `<span class="agent-tag-dot"></span>` +
+          agentIconHtml(provider, 12) +
           `<span class="agent-tag-name">${escHtml(providerLabel(provider))}</span>` +
           (mShort ? `<span class="agent-tag-model">· ${escHtml(mShort)}</span>` : '') +
           `</span>`
@@ -3360,6 +3723,8 @@
         const trigger = document.createElement('button')
         trigger.type = 'button'
         trigger.className = 'ms-trigger'
+        const leadSpan = document.createElement('span')
+        leadSpan.className = 'ms-lead hidden'
         const lblSpan = document.createElement('span')
         lblSpan.className = 'ms-label placeholder'
         const cntBadge = document.createElement('span')
@@ -3371,7 +3736,7 @@
         const chev = document.createElement('span')
         chev.className = 'ss-chev'
         chev.textContent = '▾'
-        trigger.append(lblSpan, cntBadge, clearBtn, chev)
+        trigger.append(leadSpan, lblSpan, cntBadge, clearBtn, chev)
 
         const popover = document.createElement('div')
         popover.className = 'ms-popover hidden' + (opts.alignRight ? ' align-right' : '')
@@ -3408,16 +3773,27 @@
           trigger.classList.toggle('has-value', selected.length > 0)
           clearBtn.classList.toggle('hidden', selected.length === 0)
           if (selected.length === 0) {
+            leadSpan.classList.add('hidden')
+            leadSpan.innerHTML = ''
             lblSpan.textContent = placeholder
             lblSpan.classList.add('placeholder')
             cntBadge.classList.add('hidden')
             trigger.title = placeholder
           } else if (selected.length === 1) {
+            if (selected[0].iconHtml) {
+              leadSpan.innerHTML = selected[0].iconHtml
+              leadSpan.classList.remove('hidden')
+            } else {
+              leadSpan.classList.add('hidden')
+              leadSpan.innerHTML = ''
+            }
             lblSpan.textContent = selected[0].shortLabel || selected[0].label
             lblSpan.classList.remove('placeholder')
             cntBadge.classList.add('hidden')
             trigger.title = selected[0].label
           } else {
+            leadSpan.classList.add('hidden')
+            leadSpan.innerHTML = ''
             lblSpan.textContent = opts.shortTitle || placeholder
             lblSpan.classList.remove('placeholder')
             cntBadge.textContent = String(selected.length)
@@ -3433,11 +3809,13 @@
             const btn = document.createElement('button')
             btn.type = 'button'
             btn.className = 'ms-opt' + (checked ? ' checked' : '')
-            const dotHtml = it.dotColor
-              ? `<span class="dot" style="background:${it.dotColor}"></span>`
-              : it.dotClass
-                ? `<span class="${it.dotClass}"></span>`
-                : ''
+            const dotHtml = it.iconHtml
+              ? it.iconHtml
+              : it.dotColor
+                ? `<span class="dot" style="background:${it.dotColor}"></span>`
+                : it.dotClass
+                  ? `<span class="${it.dotClass}"></span>`
+                  : ''
             btn.innerHTML =
               `<span class="ms-check">✓</span>` +
               dotHtml +
@@ -3858,9 +4236,9 @@
 
       function agentMultiItems() {
         return [
-          { value: 'codex', label: 'Codex', shortLabel: 'Codex', dotColor: 'var(--c-codex)' },
-          { value: 'agy', label: 'Antigravity (Agy)', shortLabel: 'Agy', dotColor: 'var(--c-agy)' },
-          { value: 'pi', label: 'Pi', shortLabel: 'Pi', dotColor: 'var(--c-pi)' },
+          { value: 'codex', label: 'Codex', shortLabel: 'Codex', iconHtml: agentIconHtml('codex', 12) },
+          { value: 'agy', label: 'Antigravity (Agy)', shortLabel: 'Agy', iconHtml: agentIconHtml('agy', 12) },
+          { value: 'pi', label: 'Pi', shortLabel: 'Pi', iconHtml: agentIconHtml('pi', 12) },
         ]
       }
 
@@ -4246,6 +4624,276 @@
         }
       }
 
+      // ---------- Overview Card Drag-and-Drop Reorder ----------
+      const DEFAULT_OVERVIEW_CARD_ORDER = ['tokens', 'time', 'rankings', 'space']
+      const OV_ORDER_STORAGE_KEY = 'ui:overviewCardOrder'
+      const OV_ORDER_LS_KEY = 'insighter:overviewCardOrder:v1'
+      let overviewDragState = null
+
+      function normalizeOverviewCardOrder(raw) {
+        const valid = new Set(DEFAULT_OVERVIEW_CARD_ORDER)
+        const out = []
+        if (Array.isArray(raw)) {
+          for (const id of raw) {
+            if (typeof id === 'string' && valid.has(id) && !out.includes(id)) out.push(id)
+          }
+        }
+        for (const id of DEFAULT_OVERVIEW_CARD_ORDER) {
+          if (!out.includes(id)) out.push(id)
+        }
+        return out
+      }
+
+      function readOverviewCardOrder(container) {
+        if (!container) return [...DEFAULT_OVERVIEW_CARD_ORDER]
+        return normalizeOverviewCardOrder(
+          [...container.children].map((el) => el.dataset.cardId).filter(Boolean)
+        )
+      }
+
+      function applyOverviewCardOrder(order) {
+        const norm = normalizeOverviewCardOrder(order)
+        state.overviewCardOrder = norm
+        const container = $('overview-cards')
+        if (!container) return norm
+        const byId = new Map()
+        for (const el of [...container.children]) {
+          if (el.dataset.cardId) byId.set(el.dataset.cardId, el)
+        }
+        for (const id of norm) {
+          const el = byId.get(id)
+          if (el) container.appendChild(el)
+        }
+        return norm
+      }
+
+      function persistOverviewCardOrder(order) {
+        const norm = normalizeOverviewCardOrder(order)
+        state.overviewCardOrder = norm
+        try {
+          if (window.localStorage) localStorage.setItem(OV_ORDER_LS_KEY, JSON.stringify(norm))
+        } catch {
+          // ignore storage quota / sandbox errors
+        }
+        if (window.orca && orca.storage && typeof orca.storage.set === 'function') {
+          void orca.storage.set(OV_ORDER_STORAGE_KEY, norm).catch(() => {})
+        }
+      }
+
+      function flipAnimateSiblings(container, beforeTops, skipEl) {
+        if (prefersReducedMotion()) return
+        for (const el of [...container.children]) {
+          if (el === skipEl || el.classList.contains('hidden')) continue
+          const prevTop = beforeTops.get(el)
+          if (prevTop === undefined) continue
+          const nextTop = el.getBoundingClientRect().top
+          const dy = prevTop - nextTop
+          if (Math.abs(dy) < 0.5) continue
+          el.style.transition = 'none'
+          el.style.transform = `translate3d(0, ${dy.toFixed(1)}px, 0)`
+          void el.offsetHeight
+          el.style.transition = 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)'
+          el.style.transform = ''
+          setTimeout(() => {
+            if (!el.classList.contains('ov-dragging')) {
+              el.style.transition = ''
+              el.style.transform = ''
+            }
+          }, 210)
+        }
+      }
+
+      function adjacentVisibleCard(card, dir) {
+        let cur = dir < 0 ? card.previousElementSibling : card.nextElementSibling
+        while (cur) {
+          if (cur.classList.contains('ov-card') && !cur.classList.contains('hidden')) return cur
+          cur = dir < 0 ? cur.previousElementSibling : cur.nextElementSibling
+        }
+        return null
+      }
+
+      function cancelOverviewCardDrag() {
+        if (!overviewDragState) return false
+        overviewDragState.finish(true)
+        return true
+      }
+
+      function initOverviewCardReorder() {
+        const container = $('overview-cards')
+        if (!container) return
+
+        try {
+          const raw = window.localStorage ? localStorage.getItem(OV_ORDER_LS_KEY) : null
+          if (raw) {
+            const parsed = JSON.parse(raw)
+            if (Array.isArray(parsed)) applyOverviewCardOrder(parsed)
+          }
+        } catch {
+          // ignore
+        }
+
+        const startDrag = (e) => {
+          if (e.button !== 0 || overviewDragState) return
+          const handle = e.target.closest('.card-drag-handle')
+          const head = e.target.closest('.ov-card > .card-head, .ov-card > .space-wt-head')
+          if (!handle && !head) return
+          if (!handle && e.target.closest('button, input, a, .dim-tabs, .badge')) return
+          const card = e.target.closest('.ov-card')
+          if (!card || card.parentElement !== container) return
+
+          const startRect = card.getBoundingClientRect()
+          const drag = {
+            pointerId: e.pointerId,
+            card,
+            startY: e.clientY,
+            grabOffsetY: e.clientY - startRect.top,
+            cardHeight: startRect.height,
+            activated: false,
+            initialOrder: readOverviewCardOrder(container),
+            finish: null,
+          }
+
+          const activate = () => {
+            drag.activated = true
+            hideTmTooltip()
+            container.style.minHeight = container.getBoundingClientRect().height + 'px'
+            container.classList.add('is-dragging')
+            card.classList.add('ov-dragging')
+            card.style.transition = 'none'
+            try {
+              container.setPointerCapture(e.pointerId)
+            } catch {
+              // ignore
+            }
+          }
+
+          const onMove = (ev) => {
+            if (ev.pointerId !== drag.pointerId) return
+            if (!drag.activated) {
+              if (Math.abs(ev.clientY - drag.startY) < 4) return
+              activate()
+            }
+            ev.preventDefault()
+
+            const desiredTop = ev.clientY - drag.grabOffsetY
+            const dragCenterY = desiredTop + drag.cardHeight / 2
+
+            let swapped = true
+            let guard = 0
+            while (swapped && guard++ < 8) {
+              swapped = false
+              const prev = adjacentVisibleCard(card, -1)
+              if (prev) {
+                const pr = prev.getBoundingClientRect()
+                if (dragCenterY < pr.top + pr.height * 0.48) {
+                  const beforeTops = new Map()
+                  for (const el of [...container.children]) {
+                    if (el !== card && !el.classList.contains('hidden')) {
+                      beforeTops.set(el, el.getBoundingClientRect().top)
+                    }
+                  }
+                  container.insertBefore(card, prev)
+                  flipAnimateSiblings(container, beforeTops, card)
+                  swapped = true
+                  continue
+                }
+              }
+              const next = adjacentVisibleCard(card, 1)
+              if (next) {
+                const nr = next.getBoundingClientRect()
+                if (dragCenterY > nr.top + nr.height * 0.52) {
+                  const beforeTops = new Map()
+                  for (const el of [...container.children]) {
+                    if (el !== card && !el.classList.contains('hidden')) {
+                      beforeTops.set(el, el.getBoundingClientRect().top)
+                    }
+                  }
+                  container.insertBefore(card, next.nextSibling)
+                  flipAnimateSiblings(container, beforeTops, card)
+                  swapped = true
+                }
+              }
+            }
+
+            card.style.transform = ''
+            const newBaseTop = card.getBoundingClientRect().top
+            const dy = desiredTop - newBaseTop
+            card.style.transform = `translate3d(0, ${dy.toFixed(1)}px, 0) scale(1.01)`
+          }
+
+          const finish = (cancelled) => {
+            window.removeEventListener('pointermove', onMove)
+            window.removeEventListener('pointerup', onUp)
+            window.removeEventListener('pointercancel', onCancel)
+            try {
+              if (drag.activated && container.hasPointerCapture(drag.pointerId)) {
+                container.releasePointerCapture(drag.pointerId)
+              }
+            } catch {
+              // ignore
+            }
+            overviewDragState = null
+
+            if (!drag.activated) return
+            if (cancelled) applyOverviewCardOrder(drag.initialOrder)
+
+            const finalOrder = readOverviewCardOrder(container)
+            const cleanup = () => {
+              card.classList.remove('ov-dragging')
+              card.style.transition = ''
+              card.style.transform = ''
+              container.classList.remove('is-dragging')
+              container.style.minHeight = ''
+            }
+            if (prefersReducedMotion()) {
+              cleanup()
+            } else {
+              card.style.transition = 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms ease'
+              card.style.transform = 'translate3d(0, 0, 0) scale(1)'
+              setTimeout(cleanup, 175)
+            }
+            if (!cancelled && finalOrder.join('|') !== drag.initialOrder.join('|')) {
+              persistOverviewCardOrder(finalOrder)
+            }
+          }
+
+          const onUp = (ev) => {
+            if (ev.pointerId === drag.pointerId) finish(false)
+          }
+          const onCancel = (ev) => {
+            if (ev.pointerId === drag.pointerId) finish(true)
+          }
+
+          drag.finish = finish
+          overviewDragState = drag
+          window.addEventListener('pointermove', onMove, { passive: false })
+          window.addEventListener('pointerup', onUp)
+          window.addEventListener('pointercancel', onCancel)
+        }
+
+        container.addEventListener('pointerdown', startDrag)
+        container.addEventListener('keydown', (e) => {
+          const handle = e.target.closest('.card-drag-handle')
+          if (!handle) return
+          if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+          e.preventDefault()
+          const card = handle.closest('.ov-card')
+          if (!card || card.parentElement !== container) return
+          const dir = e.key === 'ArrowUp' ? -1 : 1
+          const sibling = adjacentVisibleCard(card, dir)
+          if (!sibling) return
+          const beforeTops = new Map()
+          for (const el of [...container.children]) {
+            if (!el.classList.contains('hidden')) beforeTops.set(el, el.getBoundingClientRect().top)
+          }
+          if (dir < 0) container.insertBefore(card, sibling)
+          else container.insertBefore(card, sibling.nextSibling)
+          flipAnimateSiblings(container, beforeTops, null)
+          handle.focus()
+          persistOverviewCardOrder(readOverviewCardOrder(container))
+        })
+      }
+
       // ---------- Overview ----------
       function renderRankings(data) {
         const list = $('rank-list')
@@ -4270,15 +4918,24 @@
 
           const el = document.createElement('div')
           el.className = 'rank-row' + (isClickable ? ' clickable' : '') + (isSelected ? ' selected' : '')
-          if (row.sublabel) el.title = row.sublabel
+          if (state.dim === 'session') {
+            el.title = row.label + (row.sublabel ? '\n' + row.sublabel : '')
+          } else if (row.sublabel) {
+            el.title = row.sublabel
+          }
 
           const top = document.createElement('div')
           top.className = 'rank-top'
           const name = document.createElement('span')
           name.className = 'rank-name'
-          name.textContent = row.key === '(unknown)'
+          const displayName = row.key === '(unknown)'
             ? (state.dim === 'worktree' ? t('unknownWorktree') : t('unknownModel'))
             : localizeUnknownLabel(row.label, state.dim)
+          if (row.provider) {
+            name.innerHTML = `<span class="rank-name-inner">${agentIconHtml(row.provider, 12)}<span class="rank-name-txt">${escHtml(displayName)}</span></span>`
+          } else {
+            name.textContent = displayName
+          }
           const meta = document.createElement('span')
           meta.className = 'rank-meta num'
           meta.textContent = fmtTokens(row.tokens)
@@ -4311,7 +4968,7 @@
                 state.sessionLabel = ''
               } else {
                 state.sessionId = rowSessionId
-                state.sessionLabel = `${providerLabel(row.provider)} · ${rowSessionId.slice(0, 8)}`
+                state.sessionLabel = row.label.length > 24 ? row.label.slice(0, 23) + '…' : row.label
               }
             }
             void loadOverview(false)
@@ -4504,9 +5161,13 @@
           sessions: kpis.sessionCount.toLocaleString('en-US'),
           requests: kpis.requestCount.toLocaleString('en-US'),
         })
-        $('kpi-cache-badge').textContent =
+        const cacheBadge = $('kpi-cache-badge')
+        const cacheLvl = cacheHitLevel(kpis.cacheHitRate)
+        cacheBadge.textContent =
           kpis.cacheHitRate === null ? t('cacheRateEmpty') : t('cacheRateVal', { pct: (kpis.cacheHitRate * 100).toFixed(1) })
-        $('kpi-cache-badge').classList.toggle('good', kpis.cacheHitRate !== null && kpis.cacheHitRate >= 0.6)
+        cacheBadge.classList.toggle('good', cacheLvl === 'good')
+        cacheBadge.classList.toggle('warn', cacheLvl === 'warn')
+        cacheBadge.classList.toggle('err', cacheLvl === 'err')
 
         $('kpi-input').textContent = fmtTokens(kpis.inputTokens)
         $('kpi-cache').textContent = fmtTokens(kpis.cacheReadTokens)
@@ -4883,6 +5544,41 @@
       }
 
       // ---------- Tree View 1: IDE Directory Tree ----------
+      function buildDirChildrenCollapsible(node, open) {
+        const wrap = document.createElement('div')
+        wrap.className = 'dir-children'
+        for (const ch of node.children) renderDirNode(ch, wrap)
+        return wrapCollapsible(wrap, open)
+      }
+
+      function toggleDirNode(node, itemEl, chevEl, forceOpen) {
+        const hasChildren = Array.isArray(node.children) && node.children.length > 0
+        if (!hasChildren) return
+        const nextOpen = typeof forceOpen === 'boolean' ? forceOpen : !state.dirExpanded.has(node.id)
+        if (nextOpen) state.dirExpanded.add(node.id)
+        else state.dirExpanded.delete(node.id)
+        chevEl.classList.toggle('open', nextOpen)
+        let col = null
+        for (const ch of itemEl.children) {
+          if (ch.classList.contains('collapsible')) {
+            col = ch
+            break
+          }
+        }
+        if (nextOpen) {
+          if (!col) {
+            col = buildDirChildrenCollapsible(node, false)
+            itemEl.appendChild(col)
+            void col.offsetHeight
+          }
+          setCollapsibleOpen(col, true)
+        } else if (col) {
+          setCollapsibleOpen(col, false, () => {
+            if (!state.dirExpanded.has(node.id) && col.parentElement === itemEl) col.remove()
+          })
+        }
+      }
+
       function renderDirNode(node, container) {
         const hasChildren = Array.isArray(node.children) && node.children.length > 0
         const isExpanded = state.dirExpanded.has(node.id)
@@ -4903,14 +5599,12 @@
         l1.className = 'dir-l1'
 
         const chev = document.createElement('span')
-        chev.className = 'dir-chev'
-        chev.textContent = hasChildren ? (isExpanded ? '▾' : '▸') : ''
+        chev.className = 'dir-chev' + (hasChildren && isExpanded ? ' open' : '')
+        chev.textContent = hasChildren ? '▸' : ''
         if (hasChildren) {
           chev.addEventListener('click', (e) => {
             e.stopPropagation()
-            if (state.dirExpanded.has(node.id)) state.dirExpanded.delete(node.id)
-            else state.dirExpanded.add(node.id)
-            renderTreeView()
+            toggleDirNode(node, item, chev)
           })
         }
 
@@ -4974,30 +5668,28 @@
           ? agentTagHtml(node.provider, node.model, true)
           : `<span>${hasChildren ? t('childCount', { count: node.children.length }) : statusLabel(node.status)}</span>`
         const metricParts = []
-        if (node.wallMs > 0) metricParts.push(fmtDuration(node.wallMs))
-        if (node.tokens > 0) metricParts.push(fmtTokens(node.tokens))
+        if (node.wallMs > 0) {
+          const dCls = lvlCls(node.kind === 'run' ? '' : orchDurationLevel(node.wallMs), 'val-').trim()
+          metricParts.push(dCls ? `<span class="${dCls}">${escHtml(fmtDuration(node.wallMs))}</span>` : escHtml(fmtDuration(node.wallMs)))
+        }
+        if (node.tokens > 0) metricParts.push(escHtml(fmtTokens(node.tokens)))
         l2.innerHTML =
           `<div style="display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden;">${leftHtml}</div>` +
-          `<div class="dir-r"><span>${escHtml(metricParts.join(' · ') || '—')}</span><span class="conf-dot ${node.confidence}" title="${escHtml(linkSourceLabel(node.linkSource))}"></span></div>`
+          `<div class="dir-r"><span>${metricParts.join(' · ') || '—'}</span><span class="conf-dot ${node.confidence}" title="${escHtml(linkSourceLabel(node.linkSource))}"></span></div>`
 
         row.append(l1, l2)
         row.addEventListener('click', () => {
           state.selectedNodeId = node.id
-          if (hasChildren && !isExpanded && node.kind !== 'run') {
-            state.dirExpanded.add(node.id)
-            renderTreeView()
-          } else {
-            updateTreeSelectionInPlace()
+          if (hasChildren && !state.dirExpanded.has(node.id) && node.kind !== 'run') {
+            toggleDirNode(node, item, chev, true)
           }
+          updateTreeSelectionInPlace()
           openDrawer(node)
         })
         item.appendChild(row)
 
         if (hasChildren && isExpanded) {
-          const wrap = document.createElement('div')
-          wrap.className = 'dir-children'
-          for (const ch of node.children) renderDirNode(ch, wrap)
-          item.appendChild(wrap)
+          item.appendChild(buildDirChildrenCollapsible(node, true))
         }
         container.appendChild(item)
       }
@@ -5216,7 +5908,7 @@
             stroke = 'var(--c-output)'
             dash = '4 3'
           } else if (e.kind === 'subagent') {
-            stroke = 'var(--c-agy)'
+            stroke = 'var(--c-subagent)'
           } else if (e.kind === 'dep') {
             stroke = 'var(--c-wait)'
             dash = '2 2'
@@ -5287,9 +5979,15 @@
           const bot = document.createElement('div')
           bot.className = 'branch-node-bot num'
           const agentHtml = n.provider ? agentTagHtml(n.provider, '', false) : `<span>${escHtml(n.kind === 'run' ? t('branchRootLabel') : statusLabel(n.status))}</span>`
+          const rightValHtml = n.tokens > 0
+            ? escHtml(fmtTokens(n.tokens))
+            : (() => {
+                const dCls = lvlCls(n.kind === 'run' ? '' : orchDurationLevel(n.wallMs), 'val-').trim()
+                return dCls ? `<span class="${dCls}">${escHtml(fmtDuration(n.wallMs))}</span>` : escHtml(fmtDuration(n.wallMs))
+              })()
           bot.innerHTML =
             `<span style="display:inline-flex;align-items:center;min-width:0;overflow:hidden">${agentHtml}</span>` +
-            `<span style="display:inline-flex;align-items:center;gap:3px;flex:0 0 auto">${n.tokens > 0 ? escHtml(fmtTokens(n.tokens)) : escHtml(fmtDuration(n.wallMs))}<span class="conf-dot ${n.confidence}"></span></span>`
+            `<span style="display:inline-flex;align-items:center;gap:3px;flex:0 0 auto">${rightValHtml}<span class="conf-dot ${n.confidence}"></span></span>`
 
           el.append(top, bot)
           el.addEventListener('click', (e) => {
@@ -5543,9 +6241,10 @@
         ov.classList.remove('hidden')
         const { peak, bins } = computeConcurrencyMetrics(lanes, minMs, maxMs)
         const activePct = wallMs > 0 ? Math.min(100, Math.round((activeMs / wallMs) * 100)) : 0
+        const activeCls = lvlCls(activeRatioLevel(activePct), 'val-').trim()
         $('tl-ov-stats').innerHTML =
           `<span>${escHtml(t('tlOvSpan', { val: fmtDuration(wallMs) }))}</span>` +
-          `<span>${escHtml(t('tlOvActive', { val: fmtDuration(activeMs), pct: activePct }))}</span>` +
+          `<span${activeCls ? ` class="${activeCls}"` : ''}>${escHtml(t('tlOvActive', { val: fmtDuration(activeMs), pct: activePct }))}</span>` +
           `<span>${escHtml(t('tlOvPeak', { val: peak || 1 }))}</span>`
 
         const maxBin = Math.max(1, ...bins)
@@ -5682,9 +6381,11 @@
               : lane.wallMs > 0
                 ? t('feedDurWall', { wall: fmtDuration(lane.wallMs) })
                 : '—'
+          const durCls = lvlCls(orchDurationLevel(lane.wallMs), 'val-').trim()
+          const durHtml = durCls ? `<span class="${durCls}">${escHtml(durTxt)}</span>` : escHtml(durTxt)
           meta.innerHTML =
             `<span style="display:inline-flex;align-items:center;gap:4px;min-width:0;overflow:hidden">${agentTagHtml(lane.provider, lane.model, true)}</span>` +
-            `<span style="display:inline-flex;align-items:center;gap:4px;flex:0 0 auto">${escHtml(durTxt)}${lane.tokens > 0 ? ' · ' + escHtml(fmtTokens(lane.tokens)) : ''}<span class="conf-dot ${lane.confidence}" title="${escHtml(confLabel(lane.confidence))}"></span></span>`
+            `<span style="display:inline-flex;align-items:center;gap:4px;flex:0 0 auto">${durHtml}${lane.tokens > 0 ? ' · ' + escHtml(fmtTokens(lane.tokens)) : ''}<span class="conf-dot ${lane.confidence}" title="${escHtml(confLabel(lane.confidence))}"></span></span>`
 
           const barBg = document.createElement('div')
           barBg.className = 'feed-bar-bg'
@@ -5842,14 +6543,18 @@
             gRoleHtml +
             agentTagHtml(lane.provider, '', false) +
             `<span style="overflow:hidden;text-overflow:ellipsis">${escHtml(localizeJoinTitle(lane.title))}</span>`
-          const rightParts = []
-          if (lane.wallMs > 0) rightParts.push(fmtDuration(lane.wallMs))
-          if (lane.tokens > 0) rightParts.push(fmtTokens(lane.tokens))
+          const rightPartsHtml = []
+          if (lane.wallMs > 0) {
+            const dCls = lvlCls(orchDurationLevel(lane.wallMs), 'val-').trim()
+            rightPartsHtml.push(dCls ? `<span class="${dCls}">${escHtml(fmtDuration(lane.wallMs))}</span>` : escHtml(fmtDuration(lane.wallMs)))
+          }
+          if (lane.tokens > 0) rightPartsHtml.push(escHtml(fmtTokens(lane.tokens)))
+          const rightJoined = rightPartsHtml.join(' · ')
           const stat = document.createElement('span')
           stat.className = 'tl-lane-sub num'
-          if (isUp) stat.innerHTML = `<span class="rel-pill">${escHtml(t('tagUpstream'))}</span> ${escHtml(rightParts.join(' · '))}`
-          else if (isDown) stat.innerHTML = `<span class="rel-pill">${escHtml(t('tagDownstream'))}</span> ${escHtml(rightParts.join(' · '))}`
-          else stat.textContent = rightParts.join(' · ')
+          if (isUp) stat.innerHTML = `<span class="rel-pill">${escHtml(t('tagUpstream'))}</span> ${rightJoined}`
+          else if (isDown) stat.innerHTML = `<span class="rel-pill">${escHtml(t('tagDownstream'))}</span> ${rightJoined}`
+          else stat.innerHTML = rightJoined
           top.append(title, stat)
 
           const track = document.createElement('div')
@@ -6127,8 +6832,9 @@
           return
         }
         card.classList.remove('hidden')
-        $('retro-chev').textContent = state.retroCollapsed ? '▸' : '▾'
-        $('retro-body').classList.toggle('hidden', state.retroCollapsed)
+        $('retro-chev').textContent = '▸'
+        $('retro-chev').classList.toggle('open', !state.retroCollapsed)
+        setCollapsibleOpen($('retro-collapse'), !state.retroCollapsed)
 
         const scopeParts = []
         if (r.waves.length) scopeParts.push(`W${r.waves.slice(0, 2).join(',')}`)
@@ -6138,10 +6844,13 @@
         $('retro-match-badge').textContent = r.matchedTasks > 0 ? `${r.matchedTasks}/${r.totalTasks}` : t('retroMetricsGeneric')
 
         const waitText = r.waitRatioPct === null ? '—' : `${r.waitRatioPct.toFixed(1)}%`
+        const waitCls = lvlCls(waitRatioLevel(r.waitRatioPct), 'val-')
+        const reworkSum = r.fixerTaskCount + r.followUpCount + r.retryCount
+        const reworkCls = reworkSum === 0 ? ' val-good' : reworkSum >= 4 ? ' val-err' : reworkSum >= 2 ? ' val-warn' : ''
         $('retro-grid').innerHTML =
-          `<div class="retro-kpi"><span class="retro-kpi-k">${escHtml(t('retroReworkTitle'))}</span><span class="retro-kpi-v">${escHtml(t('retroReworkVal', { fixer: r.fixerTaskCount, follow: r.followUpCount }))}</span><span class="retro-kpi-s">${escHtml(t('retroReworkSub', { retry: r.retryCount }) + (r.maxRound > 0 ? t('retroMaxRound', { round: r.maxRound }) : ''))}</span></div>` +
+          `<div class="retro-kpi"><span class="retro-kpi-k">${escHtml(t('retroReworkTitle'))}</span><span class="retro-kpi-v${reworkCls}">${escHtml(t('retroReworkVal', { fixer: r.fixerTaskCount, follow: r.followUpCount }))}</span><span class="retro-kpi-s">${escHtml(t('retroReworkSub', { retry: r.retryCount }) + (r.maxRound > 0 ? t('retroMaxRound', { round: r.maxRound }) : ''))}</span></div>` +
           `<div class="retro-kpi"><span class="retro-kpi-k">${escHtml(t('retroReviewTitle'))}</span><span class="retro-kpi-v">${escHtml(t('retroReviewVal', { full: r.fullReviewCount, inc: r.incrementalReviewCount }))}</span><span class="retro-kpi-s">${escHtml(t('retroReviewSub', { total: r.fullReviewCount + r.incrementalReviewCount }))}</span></div>` +
-          `<div class="retro-kpi"><span class="retro-kpi-k">${escHtml(t('retroWaitTitle'))}</span><span class="retro-kpi-v">${waitText}</span><span class="retro-kpi-s">${escHtml(t('retroWaitSub', { active: fmtDuration(graph.summary.activeMs), wall: fmtDuration(graph.summary.wallMs) }))}</span></div>` +
+          `<div class="retro-kpi"><span class="retro-kpi-k">${escHtml(t('retroWaitTitle'))}</span><span class="retro-kpi-v${waitCls}">${waitText}</span><span class="retro-kpi-s">${escHtml(t('retroWaitSub', { active: fmtDuration(graph.summary.activeMs), wall: fmtDuration(graph.summary.wallMs) }))}</span></div>` +
           `<div class="retro-kpi"><span class="retro-kpi-k">${escHtml(t('retroTicketTitle'))}</span><span class="retro-kpi-v">${escHtml(t('retroTicketVal', { tickets: r.tickets.length, markers: r.bodapiMarkerCount }))}</span><span class="retro-kpi-s">${escHtml(r.prs.length ? t('retroPrCount', { count: r.prs.length }) : t('retroNoPr'))}</span></div>`
 
         document.querySelectorAll('.dim-btn[data-retrotab]').forEach((b) => {
@@ -6176,6 +6885,7 @@
             tokens: x.tokens,
             barVal: Math.max(x.wallMs, x.activeMs, 1),
             metaText: fmtDuration(x.wallMs),
+            metaCls: lvlCls(orchDurationLevel(x.wallMs), 'val-'),
             nodeId: x.nodeId,
             sub: t('retroBottleneckSub', { active: fmtDuration(x.activeMs), wait: fmtDuration(x.waitMs) }) + (x.tokens > 0 ? ' · ' + fmtTokens(x.tokens) : ''),
           }))
@@ -6197,8 +6907,11 @@
         for (const row of rows.slice(0, 10)) {
           const el = document.createElement('div')
           el.className = 'rank-row' + (row.nodeId ? ' retro-row-click' : '')
+          const nameHtml = row.provider
+            ? `<span class="rank-name-inner">${agentIconHtml(row.provider, 11)}<span class="rank-name-txt">${escHtml(row.label)}</span></span>`
+            : escHtml(row.label)
           el.innerHTML =
-            `<div class="rank-top"><span class="rank-name">${escHtml(row.label)}</span><span class="rank-meta num">${escHtml(row.metaText)}</span></div>` +
+            `<div class="rank-top"><span class="rank-name">${nameHtml}</span><span class="rank-meta num${row.metaCls || ''}">${escHtml(row.metaText)}</span></div>` +
             `<div class="rank-bar-bg"><div class="rank-bar-fill" style="width:${Math.max(2, Math.round(((row.barVal || 0) / maxVal) * 100))}%;background:${providerColor(row.provider)}"></div></div>` +
             `<div class="rank-sub num">${escHtml(row.sub)}</div>`
           if (row.nodeId) {
@@ -6311,7 +7024,12 @@
         badges.appendChild(mkBadge(kindTxt))
         badges.appendChild(mkBadge(statusLabel(node.status), statusClass(node.status) === 'completed' ? 'good' : statusClass(node.status) === 'failed' ? 'err' : ''))
         badges.appendChild(mkBadge(confLabel(node.confidence), node.confidence === 'exact' ? 'good' : node.confidence === 'inferred' ? 'warn' : ''))
-        if (node.provider) badges.appendChild(mkBadge(providerLabel(node.provider) + (node.model ? ` · ${node.model}` : '')))
+        if (node.provider) {
+          const ab = document.createElement('span')
+          ab.className = 'badge'
+          ab.innerHTML = `${agentIconHtml(node.provider, 11)}<span>${escHtml(providerLabel(node.provider) + (node.model ? ` · ${node.model}` : ''))}</span>`
+          badges.appendChild(ab)
+        }
         if (node.reworkCount > 0) badges.appendChild(mkBadge(t('drawerReworkBadge', { count: node.reworkCount }), 'warn'))
         if (node.isRetry) badges.appendChild(mkBadge(t('tagRetry'), 'warn'))
         if (node.presetMeta) {
@@ -6323,20 +7041,21 @@
           if (pm.round !== undefined) badges.appendChild(mkBadge(t('drawerRoundBadge', { round: pm.round }), 'warn'))
         }
 
+        const nodeWaitPct = node.wallMs > 0 ? (node.waitMs / node.wallMs) * 100 : null
         const kv = [
           [t('reqLinkSource'), linkSourceLabel(node.linkSource)],
           ['Tokens / Req', t('drawerTokReqs', { tokens: fmtTokens(node.tokens), count: node.requestCount })],
           [t('drawerStartedAt'), fmtDateTime(node.startedAt)],
           [t('drawerEndedAt'), fmtDateTime(node.endedAt)],
-          [t('drawerWallActive'), `${fmtDuration(node.wallMs)} / ${fmtDuration(node.activeMs)}`],
-          [t('drawerWait'), fmtDuration(node.waitMs)],
+          [t('drawerWallActive'), `${fmtDuration(node.wallMs)} / ${fmtDuration(node.activeMs)}`, lvlCls(node.kind === 'run' ? '' : orchDurationLevel(node.wallMs), 'val-')],
+          [t('drawerWait'), fmtDuration(node.waitMs), lvlCls(waitRatioLevel(nodeWaitPct), 'val-')],
         ]
         if (node.sessionId) kv.push([t('reqSessionId'), node.sessionId.slice(0, 20)])
         if (node.workspacePath) kv.push([t('reqWorkspace'), shortPath(node.workspacePath)])
         if (node.subtitle) kv.push([t('drawerSubtitle'), localizeJoinSubtitle(node.subtitle)])
 
         $('drawer-grid').innerHTML = kv
-          .map(([k, v]) => `<div class="drawer-kv"><span class="drawer-k">${escHtml(k)}</span><span class="drawer-v">${escHtml(v)}</span></div>`)
+          .map(([k, v, cls]) => `<div class="drawer-kv"><span class="drawer-k">${escHtml(k)}</span><span class="drawer-v${cls || ''}">${escHtml(v)}</span></div>`)
           .join('')
 
         const extra = []
@@ -6421,6 +7140,13 @@
         return `${item.provider}:${item.sessionId}:${item.endedAt || 0}`
       }
 
+      function cleanupTreemapsInside(rootEl) {
+        if (!rootEl) return
+        cleanupSpaceSnifferTreemap(rootEl)
+        rootEl.querySelectorAll('[data-tm-mount]').forEach((el) => cleanupSpaceSnifferTreemap(el))
+        pruneDetachedTreemaps()
+      }
+
       async function ensureSessionContextLoaded(item) {
         const key = sessionContextCacheKey(item)
         if (state.sessContextCache.has(key) || state.sessContextLoading.has(key)) return
@@ -6443,7 +7169,18 @@
         } finally {
           state.sessContextLoading.delete(key)
           if (state.tab === 'sessions' && state.sessExpandedId === item.sessionId) {
-            renderSessions()
+            const cards = document.querySelectorAll('#sess-list .sess-card[data-sess-id]')
+            for (const c of cards) {
+              if (c.dataset.sessId === item.sessionId) {
+                const slot = c.querySelector('[data-sess-ctx-slot]')
+                if (slot) {
+                  cleanupTreemapsInside(slot)
+                  slot.innerHTML = ''
+                  slot.appendChild(renderSessionContextBreakdown(item))
+                }
+                break
+              }
+            }
           }
         }
       }
@@ -6481,12 +7218,13 @@
           `<span class="req-k" style="flex:1 1 auto;min-width:0;">${escHtml(t('sessCtxDistTitle'))}</span>` +
           `<span style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;flex:0 0 auto;margin-left:auto;">` +
           (cached.compactionCount > 0 ? `<span class="badge warn num">${escHtml(t('sessCtxCompaction', { count: cached.compactionCount }))}</span>` : '') +
-          `<span class="req-v num">${escHtml(refTxt + winTxt + pctTxt)}</span></span>`
+          `<span class="req-v num${lvlCls(contextUsageLevel(cached.usedPct, cached.referenceContextUsed ?? cached.totalEstimatedTokens))}">${escHtml(refTxt + winTxt + pctTxt)}</span></span>`
         box.appendChild(head)
 
         const cats = Array.isArray(cached.categories) ? cached.categories : []
         if (cats.length > 0) {
           const tmMount = document.createElement('div')
+          tmMount.setAttribute('data-tm-mount', '1')
           box.appendChild(tmMount)
           renderSpaceSnifferTreemap(tmMount, {
             height: 178,
@@ -6522,16 +7260,19 @@
 
         const diag = []
         if (cached.initialOverheadPct !== null) {
-          diag.push(`<span class="ctx-chip${cached.initialOverheadPct >= 35 ? ' warn' : ''}">${escHtml(t('sessCtxInitOverhead', { pct: cached.initialOverheadPct }))}</span>`)
+          const initCls = cached.initialOverheadPct >= 50 ? ' err' : cached.initialOverheadPct >= 35 ? ' warn' : cached.initialOverheadPct < 20 ? ' good' : ''
+          diag.push(`<span class="ctx-chip${initCls}">${escHtml(t('sessCtxInitOverhead', { pct: cached.initialOverheadPct }))}</span>`)
         }
         if (cached.toolOutputSharePct !== null) {
-          diag.push(`<span class="ctx-chip${cached.toolOutputSharePct >= 65 ? ' warn' : ''}">${escHtml(t('sessCtxToolShare', { pct: cached.toolOutputSharePct }))}</span>`)
+          const toolCls = cached.toolOutputSharePct >= 80 ? ' err' : cached.toolOutputSharePct >= 65 ? ' warn' : ''
+          diag.push(`<span class="ctx-chip${toolCls}">${escHtml(t('sessCtxToolShare', { pct: cached.toolOutputSharePct }))}</span>`)
         }
         if (cached.cacheHitRate !== null) {
-          diag.push(`<span class="ctx-chip">${escHtml(t('sessCtxCacheHit', { pct: (cached.cacheHitRate * 100).toFixed(0) }))}</span>`)
+          diag.push(`<span class="ctx-chip${lvlCls(cacheHitLevel(cached.cacheHitRate))}">${escHtml(t('sessCtxCacheHit', { pct: (cached.cacheHitRate * 100).toFixed(0) }))}</span>`)
         }
         if (cached.compactionCount > 0) {
-          diag.push(`<span class="ctx-chip warn">${escHtml(t('sessCtxCompactCount', { count: cached.compactionCount }))}</span>`)
+          const compCls = cached.compactionCount >= 3 ? ' err' : ' warn'
+          diag.push(`<span class="ctx-chip${compCls}">${escHtml(t('sessCtxCompactCount', { count: cached.compactionCount }))}</span>`)
         }
         if (diag.length > 0) {
           const dRow = document.createElement('div')
@@ -6592,6 +7333,7 @@
           ? state.sessItems.filter(
               (s) =>
                 s.sessionId.toLowerCase().includes(q) ||
+                (s.title || '').toLowerCase().includes(q) ||
                 (s.primaryModel || '').toLowerCase().includes(q) ||
                 (s.branch || '').toLowerCase().includes(q) ||
                 providerLabel(s.provider).toLowerCase().includes(q)
@@ -6658,6 +7400,164 @@
           return
         }
 
+        function buildSessionDetailEl(item) {
+          const st = item.status || 'completed'
+          const ctxLvl = contextUsageLevel(item.peakContextPct, item.peakContextUsed)
+          const ctxCls = lvlCls(ctxLvl)
+          const ctxBarColor = ctxLvl === 'err' ? 'var(--lvl-err)' : ctxLvl === 'warn' ? 'var(--lvl-warn)' : ctxLvl === 'good' ? 'var(--lvl-good)' : 'var(--accent)'
+          const det = document.createElement('div')
+          det.className = 'req-detail num'
+
+          if (item.peakContextUsed !== null) {
+            const ctxBox = document.createElement('div')
+            ctxBox.className = 'sess-ctx-box'
+            const ctxHead = document.createElement('div')
+            ctxHead.className = 'card-head'
+            ctxHead.innerHTML =
+              `<span class="req-k">${escHtml(t('sessCtxPeak'))}</span>` +
+              `<span class="req-v${ctxCls}">${escHtml(fmtTokens(item.peakContextUsed))}${item.contextWindow ? ' / ' + escHtml(fmtTokens(item.contextWindow)) : ''}${item.peakContextPct !== null ? ' (' + item.peakContextPct + '%)' : ''}</span>`
+            ctxBox.appendChild(ctxHead)
+            if (item.peakContextPct !== null) {
+              const barWrap = document.createElement('div')
+              barWrap.className = 'stacked-bar'
+              barWrap.innerHTML = `<div class="seg" style="width:${Math.min(100, item.peakContextPct)}%;background:${ctxBarColor}"></div>`
+              ctxBox.appendChild(barWrap)
+            }
+            const curvePts = Array.isArray(item.contextCurve) ? item.contextCurve : []
+            if (curvePts.length >= 1) {
+              const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+              svg.setAttribute('class', 'spark-svg')
+              svg.setAttribute('viewBox', '0 0 300 36')
+              svg.setAttribute('preserveAspectRatio', 'none')
+              renderSparkline(svg, curvePts.map((p) => p.contextUsed), 'var(--accent)', 0)
+              ctxBox.appendChild(svg)
+              const cNote = document.createElement('div')
+              cNote.className = 'note'
+              cNote.textContent = t('sessCtxCurveNote', {
+                provider: providerLabel(item.provider),
+                id: item.sessionId.slice(0, 8),
+                count: curvePts.length,
+              })
+              ctxBox.appendChild(cNote)
+            }
+            det.appendChild(ctxBox)
+          }
+
+          const ctxSlot = document.createElement('div')
+          ctxSlot.setAttribute('data-sess-ctx-slot', '1')
+          ctxSlot.appendChild(renderSessionContextBreakdown(item))
+          det.appendChild(ctxSlot)
+
+          const kvs = [
+            [t('sessDetailStatus'), sessionStatusLabel(st)],
+            [t('sessDetailRange'), `${fmtDateShort(item.startedAt)} → ${fmtTimeShort(item.endedAt)}`],
+            [t('sessDetailDur'), `${fmtDuration(item.activeMs)} / ${fmtDuration(item.wallMs)}`, lvlCls(sessionDurationLevel(item.wallMs), 'val-')],
+            [t('sessDetailCache'), `${fmtTokens(item.cacheReadTokens)} / ${fmtTokens(item.cacheWriteTokens)}`],
+            [t('reqLinkSource'), linkSourceLabel(item.linkSource)],
+          ]
+          if (item.reasoningTokens > 0) kvs.push(['Reasoning', fmtTokens(item.reasoningTokens)])
+          if (item.branch || item.cwd) {
+            kvs.push([t('sessDetailBranchWs'), [item.branch, item.cwd ? shortPath(item.cwd) : ''].filter(Boolean).join(' · ')])
+          }
+          if (item.parentSessionId) kvs.push([t('reqParentSess'), item.parentSessionId.slice(0, 12)])
+          if (item.childSessionIds.length > 0) kvs.push([t('reqChildSess'), t('reqChildCount', { count: item.childSessionIds.length })])
+          const gridWrap = document.createElement('div')
+          gridWrap.innerHTML =
+            `<div class="req-detail-grid">` +
+            kvs.map(([k, v, cls]) => `<div class="drawer-kv"><span class="drawer-k">${escHtml(k)}</span><span class="drawer-v${cls || ''}">${escHtml(v)}</span></div>`).join('') +
+            `</div>`
+          det.appendChild(gridWrap)
+
+          const act = document.createElement('div')
+          act.className = 'drawer-actions'
+          const shortTitle = item.title
+            ? (item.title.length > 24 ? item.title.slice(0, 23) + '…' : item.title)
+            : `${providerLabel(item.provider)} · ${item.sessionId.slice(0, 8)}`
+          const btnReqs = document.createElement('button')
+          btnReqs.className = 'btn-xs'
+          btnReqs.type = 'button'
+          btnReqs.textContent = t('sessViewReqs')
+          btnReqs.addEventListener('click', (e) => {
+            e.stopPropagation()
+            state.reqSessionIds = [item.sessionId]
+            state.reqSourceLabel = shortTitle
+            state.reqLoaded = false
+            switchTab('requests')
+            void loadRequests(false)
+          })
+          const btnOv = document.createElement('button')
+          btnOv.className = 'btn-xs'
+          btnOv.type = 'button'
+          btnOv.textContent = t('sessViewOv')
+          btnOv.addEventListener('click', (e) => {
+            e.stopPropagation()
+            state.sessionId = item.sessionId
+            state.sessionLabel = shortTitle
+            switchTab('overview')
+            void loadOverview(false)
+          })
+          act.append(btnReqs, btnOv)
+          if (item.runId) {
+            const btnTree = document.createElement('button')
+            btnTree.className = 'btn-xs'
+            btnTree.type = 'button'
+            btnTree.textContent = t('reqLocateTree')
+            btnTree.addEventListener('click', (e) => {
+              e.stopPropagation()
+              void locateInTreeFromRequest(item)
+            })
+            act.appendChild(btnTree)
+          }
+          det.appendChild(act)
+          return det
+        }
+
+        function collapseCardCollapsible(cardEl, cleanTreemaps) {
+          cardEl.classList.remove('expanded')
+          let col = null
+          for (const ch of cardEl.children) {
+            if (ch.classList.contains('collapsible')) {
+              col = ch
+              break
+            }
+          }
+          if (!col) return
+          setCollapsibleOpen(col, false, () => {
+            if (!cardEl.classList.contains('expanded') && col.parentElement === cardEl) {
+              if (cleanTreemaps) cleanupTreemapsInside(col)
+              col.remove()
+              if (cleanTreemaps) pruneDetachedTreemaps()
+            }
+          })
+        }
+
+        function toggleSessionCard(card, item) {
+          const isSame = state.sessExpandedId === item.sessionId
+          if (isSame) {
+            state.sessExpandedId = null
+            collapseCardCollapsible(card, true)
+            return
+          }
+          document.querySelectorAll('#sess-list .sess-card.expanded').forEach((other) => {
+            if (other !== card) collapseCardCollapsible(other, true)
+          })
+          state.sessExpandedId = item.sessionId
+          card.classList.add('expanded')
+          let col = null
+          for (const ch of card.children) {
+            if (ch.classList.contains('collapsible')) {
+              col = ch
+              break
+            }
+          }
+          if (!col) {
+            col = wrapCollapsible(buildSessionDetailEl(item), false)
+            card.appendChild(col)
+            void col.offsetHeight
+          }
+          setCollapsibleOpen(col, true)
+        }
+
         const renderedIds = new Set()
         function renderSessionNode(item, targetEl, isChild) {
           if (renderedIds.has(item.sessionId)) return
@@ -6669,11 +7569,12 @@
           const card = document.createElement('div')
           const isExp = state.sessExpandedId === item.sessionId
           card.className = 'sess-card' + (isExp ? ' expanded' : '')
+          card.dataset.sessId = item.sessionId
           const st = item.status || 'completed'
 
           const relPill =
             kids.length > 0
-              ? `<button class="sub-pill" type="button" data-subtoggle="${escHtml(item.sessionId)}" title="${escHtml(t('sessSubToggleTitle'))}">${isCollapsed ? '▸' : '▾'} ${escHtml(t('sessSubCount', { count: kids.length }))}</button>`
+              ? `<button class="sub-pill" type="button" data-subtoggle="${escHtml(item.sessionId)}" title="${escHtml(t('sessSubToggleTitle'))}"><span class="sub-chev${isCollapsed ? '' : ' open'}">▸</span> ${escHtml(t('sessSubCount', { count: kids.length }))}</button>`
               : isChild
                 ? `<span class="sub-pill">${escHtml(t('sessSubBadge'))}</span>`
                 : isOrphanChild
@@ -6686,23 +7587,14 @@
             `<div class="req-l1-left"><span class="status-pill ${st}"><span class="status-dot ${st}"></span>${escHtml(sessionStatusLabel(st))}</span>${agentTagHtml(item.provider, item.primaryModel || '', true)}<span class="sess-id">${escHtml(item.sessionId.slice(0, 8))}</span>${relPill}<span class="req-time num">${escHtml(item.endedAt ? fmtDateShort(item.endedAt) : '—')}</span></div>` +
             `<div class="req-l1-right num"><span>${escHtml(fmtTokens(item.totalTokens))}</span><span class="req-k">${item.requestCount}r</span><span class="conf-dot ${item.confidence}" title="${escHtml(linkSourceLabel(item.linkSource))}"></span><span class="req-k" style="font-size:9px;">${escHtml(confShortLabel(item.confidence))}</span></div>`
 
-          const toggleBtn = l1.querySelector('[data-subtoggle]')
-          if (toggleBtn) {
-            toggleBtn.addEventListener('click', (e) => {
-              e.stopPropagation()
-              if (state.sessCollapsedParents.has(item.sessionId)) state.sessCollapsedParents.delete(item.sessionId)
-              else state.sessCollapsedParents.add(item.sessionId)
-              renderSessions()
-            })
-          }
-
           const cachePctStr = item.cacheHitRate !== null ? `${(item.cacheHitRate * 100).toFixed(0)}%` : '—'
-          const cacheCls = item.cacheHitRate !== null && item.cacheHitRate >= 0.6 ? ' good' : ''
+          const cacheCls = lvlCls(cacheHitLevel(item.cacheHitRate))
           const ctxStr =
             item.peakContextUsed !== null
               ? fmtTokens(item.peakContextUsed) + (item.peakContextPct !== null ? ` (${Math.round(item.peakContextPct)}%)` : '')
               : '—'
-          const ctxCls = item.peakContextPct !== null && item.peakContextPct >= 80 ? ' warn' : ''
+          const ctxCls = lvlCls(contextUsageLevel(item.peakContextPct, item.peakContextUsed))
+          const durCls = lvlCls(sessionDurationLevel(item.wallMs))
 
           const l2 = document.createElement('div')
           l2.className = 'sess-row-inline num'
@@ -6711,127 +7603,47 @@
             `<span class="req-kv"><span class="req-k">${escHtml(t('sessShortOut'))}</span><span class="req-v">${escHtml(fmtTokens(item.outputTokens))}</span></span>` +
             `<span class="req-kv"><span class="req-k">${escHtml(t('sessShortCache'))}</span><span class="req-v${cacheCls}">${escHtml(cachePctStr)}</span></span>` +
             `<span class="req-kv"><span class="req-k">Ctx</span><span class="req-v${ctxCls}">${escHtml(ctxStr)}</span></span>` +
-            `<span class="req-kv"><span class="req-k">${escHtml(t('sessShortDur'))}</span><span class="req-v">${escHtml(fmtDuration(item.wallMs))}</span></span>`
+            `<span class="req-kv"><span class="req-k">${escHtml(t('sessShortDur'))}</span><span class="req-v${durCls}">${escHtml(fmtDuration(item.wallMs))}</span></span>`
 
-          card.append(l1, l2)
+          card.append(l1)
+          if (item.title) {
+            const titleEl = document.createElement('div')
+            titleEl.className = 'sess-title'
+            titleEl.title = item.title
+            titleEl.textContent = item.title
+            card.append(titleEl)
+          }
+          card.append(l2)
 
           if (isExp) {
-            const det = document.createElement('div')
-            det.className = 'req-detail num'
-
-            if (item.peakContextUsed !== null) {
-              const ctxBox = document.createElement('div')
-              ctxBox.className = 'sess-ctx-box'
-              const ctxHead = document.createElement('div')
-              ctxHead.className = 'card-head'
-              ctxHead.innerHTML =
-                `<span class="req-k">${escHtml(t('sessCtxPeak'))}</span>` +
-                `<span class="req-v${ctxCls}">${escHtml(fmtTokens(item.peakContextUsed))}${item.contextWindow ? ' / ' + escHtml(fmtTokens(item.contextWindow)) : ''}${item.peakContextPct !== null ? ' (' + item.peakContextPct + '%)' : ''}</span>`
-              ctxBox.appendChild(ctxHead)
-              if (item.peakContextPct !== null) {
-                const barWrap = document.createElement('div')
-                barWrap.className = 'stacked-bar'
-                barWrap.innerHTML = `<div class="seg" style="width:${Math.min(100, item.peakContextPct)}%;background:${item.peakContextPct >= 80 ? 'var(--c-output)' : 'var(--accent)'}"></div>`
-                ctxBox.appendChild(barWrap)
-              }
-              const curvePts = Array.isArray(item.contextCurve) ? item.contextCurve : []
-              if (curvePts.length >= 1) {
-                const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-                svg.setAttribute('class', 'spark-svg')
-                svg.setAttribute('viewBox', '0 0 300 36')
-                svg.setAttribute('preserveAspectRatio', 'none')
-                renderSparkline(svg, curvePts.map((p) => p.contextUsed), 'var(--accent)', 0)
-                ctxBox.appendChild(svg)
-                const cNote = document.createElement('div')
-                cNote.className = 'note'
-                cNote.textContent = t('sessCtxCurveNote', {
-                  provider: providerLabel(item.provider),
-                  id: item.sessionId.slice(0, 8),
-                  count: curvePts.length,
-                })
-                ctxBox.appendChild(cNote)
-              }
-              det.appendChild(ctxBox)
-            }
-
-            // Magpie-style Context Composition & Breakdown
-            det.appendChild(renderSessionContextBreakdown(item))
-
-            const kvs = [
-              [t('sessDetailStatus'), sessionStatusLabel(st)],
-              [t('sessDetailRange'), `${fmtDateShort(item.startedAt)} → ${fmtTimeShort(item.endedAt)}`],
-              [t('sessDetailDur'), `${fmtDuration(item.activeMs)} / ${fmtDuration(item.wallMs)}`],
-              [t('sessDetailCache'), `${fmtTokens(item.cacheReadTokens)} / ${fmtTokens(item.cacheWriteTokens)}`],
-              [t('reqLinkSource'), linkSourceLabel(item.linkSource)],
-            ]
-            if (item.reasoningTokens > 0) kvs.push(['Reasoning', fmtTokens(item.reasoningTokens)])
-            if (item.branch || item.cwd) {
-              kvs.push([t('sessDetailBranchWs'), [item.branch, item.cwd ? shortPath(item.cwd) : ''].filter(Boolean).join(' · ')])
-            }
-            if (item.parentSessionId) kvs.push([t('reqParentSess'), item.parentSessionId.slice(0, 12)])
-            if (item.childSessionIds.length > 0) kvs.push([t('reqChildSess'), t('reqChildCount', { count: item.childSessionIds.length })])
-            const gridHtml =
-              `<div class="req-detail-grid">` +
-              kvs.map(([k, v]) => `<div class="drawer-kv"><span class="drawer-k">${escHtml(k)}</span><span class="drawer-v">${escHtml(v)}</span></div>`).join('') +
-              `</div>`
-            const gridWrap = document.createElement('div')
-            gridWrap.innerHTML = gridHtml
-            det.appendChild(gridWrap)
-
-            const act = document.createElement('div')
-            act.className = 'drawer-actions'
-            const btnReqs = document.createElement('button')
-            btnReqs.className = 'btn-xs'
-            btnReqs.type = 'button'
-            btnReqs.textContent = t('sessViewReqs')
-            btnReqs.addEventListener('click', (e) => {
-              e.stopPropagation()
-              state.reqSessionIds = [item.sessionId]
-              state.reqSourceLabel = `${providerLabel(item.provider)} · ${item.sessionId.slice(0, 8)}`
-              state.reqLoaded = false
-              switchTab('requests')
-              void loadRequests(false)
-            })
-            const btnOv = document.createElement('button')
-            btnOv.className = 'btn-xs'
-            btnOv.type = 'button'
-            btnOv.textContent = t('sessViewOv')
-            btnOv.addEventListener('click', (e) => {
-              e.stopPropagation()
-              state.sessionId = item.sessionId
-              state.sessionLabel = `${providerLabel(item.provider)} · ${item.sessionId.slice(0, 8)}`
-              switchTab('overview')
-              void loadOverview(false)
-            })
-            act.append(btnReqs, btnOv)
-            if (item.runId) {
-              const btnTree = document.createElement('button')
-              btnTree.className = 'btn-xs'
-              btnTree.type = 'button'
-              btnTree.textContent = t('reqLocateTree')
-              btnTree.addEventListener('click', (e) => {
-                e.stopPropagation()
-                void locateInTreeFromRequest(item)
-              })
-              act.appendChild(btnTree)
-            }
-            det.appendChild(act)
-            card.appendChild(det)
+            card.appendChild(wrapCollapsible(buildSessionDetailEl(item), true))
           }
 
           card.addEventListener('click', () => {
-            state.sessExpandedId = isExp ? null : item.sessionId
-            renderSessions()
+            toggleSessionCard(card, item)
           })
+
           if (kids.length > 0) {
             const grp = document.createElement('div')
             grp.className = 'sess-group'
             grp.appendChild(card)
-            if (!isCollapsed) {
-              const wrap = document.createElement('div')
-              wrap.className = 'sess-children'
-              for (const k of kids) renderSessionNode(k, wrap, true)
-              grp.appendChild(wrap)
+            const wrap = document.createElement('div')
+            wrap.className = 'sess-children'
+            for (const k of kids) renderSessionNode(k, wrap, true)
+            const kidsCol = wrapCollapsible(wrap, !isCollapsed)
+            grp.appendChild(kidsCol)
+
+            const toggleBtn = l1.querySelector('[data-subtoggle]')
+            if (toggleBtn) {
+              const chevSpan = toggleBtn.querySelector('.sub-chev')
+              toggleBtn.addEventListener('click', (e) => {
+                e.stopPropagation()
+                const nowOpen = state.sessCollapsedParents.has(item.sessionId)
+                if (nowOpen) state.sessCollapsedParents.delete(item.sessionId)
+                else state.sessCollapsedParents.add(item.sessionId)
+                if (chevSpan) chevSpan.classList.toggle('open', nowOpen)
+                setCollapsibleOpen(kidsCol, nowOpen)
+              })
             }
             targetEl.appendChild(grp)
           } else {
@@ -6839,6 +7651,7 @@
           }
         }
         for (const r of roots) renderSessionNode(r, list, false)
+        pruneDetachedTreemaps()
       }
 
       async function loadSessions() {
@@ -6872,6 +7685,85 @@
       }
 
       // ---------- Ultra-Compact Requests Cards ----------
+      function buildRequestDetailEl(item) {
+        const tps = computeRequestTokensPerSec(item)
+        const det = document.createElement('div')
+        det.className = 'req-detail num'
+        const kvs = [
+          [t('reqSummary'), item.summary],
+          [t('reqSessionId'), item.sessionId.slice(0, 20)],
+          [t('reqLinkSource'), linkSourceLabel(item.linkSource)],
+        ]
+        if (tps !== null) kvs.push([t('reqOutRate'), `${tps.toFixed(1)} tok/s`, lvlCls(requestRateLevel(tps), 'val-')])
+        if (item.reasoningTokens > 0) kvs.push(['Reasoning', fmtTokens(item.reasoningTokens)])
+        if (item.contextDelta !== null) {
+          const deltaCls = item.contextDelta >= 40000 ? ' val-err' : item.contextDelta >= 20000 ? ' val-warn' : ''
+          kvs.push([t('reqCtxDelta'), (item.contextDelta >= 0 ? '+' : '') + fmtTokens(item.contextDelta), deltaCls])
+        }
+        if (item.contextWindow) kvs.push([t('reqCtxWindow'), fmtTokens(item.contextWindow)])
+        if (item.cwd) kvs.push([t('reqWorkspace'), shortPath(item.cwd)])
+        if (item.parentSessionId) kvs.push([t('reqParentSess'), item.parentSessionId.slice(0, 12)])
+        if (item.childSessionIds.length > 0) kvs.push([t('reqChildSess'), t('reqChildCount', { count: item.childSessionIds.length })])
+        det.innerHTML =
+          `<div class="req-detail-grid">` +
+          kvs.map(([k, v, cls]) => `<div class="drawer-kv"><span class="drawer-k">${escHtml(k)}</span><span class="drawer-v${cls || ''}">${escHtml(v)}</span></div>`).join('') +
+          `</div>`
+        const act = document.createElement('div')
+        act.className = 'drawer-actions'
+        const btnTree = document.createElement('button')
+        btnTree.className = 'btn-xs'
+        btnTree.type = 'button'
+        btnTree.textContent = item.runId ? t('reqLocateTree') : t('reqTryLocateTree')
+        btnTree.addEventListener('click', (e) => {
+          e.stopPropagation()
+          void locateInTreeFromRequest(item)
+        })
+        act.appendChild(btnTree)
+        det.appendChild(act)
+        return det
+      }
+
+      function toggleRequestCard(card, item) {
+        const isSame = state.reqExpandedId === item.requestId
+        const collapseOne = (el) => {
+          el.classList.remove('expanded')
+          let col = null
+          for (const ch of el.children) {
+            if (ch.classList.contains('collapsible')) {
+              col = ch
+              break
+            }
+          }
+          if (!col) return
+          setCollapsibleOpen(col, false, () => {
+            if (!el.classList.contains('expanded') && col.parentElement === el) col.remove()
+          })
+        }
+        if (isSame) {
+          state.reqExpandedId = null
+          collapseOne(card)
+          return
+        }
+        document.querySelectorAll('#req-list .req-card.expanded').forEach((other) => {
+          if (other !== card) collapseOne(other)
+        })
+        state.reqExpandedId = item.requestId
+        card.classList.add('expanded')
+        let col = null
+        for (const ch of card.children) {
+          if (ch.classList.contains('collapsible')) {
+            col = ch
+            break
+          }
+        }
+        if (!col) {
+          col = wrapCollapsible(buildRequestDetailEl(item), false)
+          card.appendChild(col)
+          void col.offsetHeight
+        }
+        setCollapsibleOpen(col, true)
+      }
+
       function renderRequests() {
         const list = $('req-list')
         const pager = $('req-pager')
@@ -6895,6 +7787,7 @@
           const card = document.createElement('div')
           const isExp = state.reqExpandedId === item.requestId
           card.className = 'req-card' + (isExp ? ' expanded' : '')
+          card.dataset.reqId = item.requestId
 
           const l1 = document.createElement('div')
           l1.className = 'req-l1'
@@ -6902,7 +7795,7 @@
             `<div class="req-l1-left">${agentTagHtml(item.provider, item.model || t('unknownModel'), true)}${item.parentSessionId ? `<span class="sub-pill">${escHtml(t('sessSubBadge'))}</span>` : ''}<span class="req-time num">${escHtml(fmtTimeSec(item.timestamp))}</span></div>` +
             `<div class="req-l1-right num">` +
             (item.contextDelta !== null && item.contextDelta >= 20000
-              ? `<span class="rework-pill">+${escHtml(fmtTokens(item.contextDelta))}</span>`
+              ? `<span class="rework-pill${item.contextDelta >= 50000 ? ' err' : ''}">+${escHtml(fmtTokens(item.contextDelta))}</span>`
               : '') +
             `<span>${escHtml(fmtTokens(item.totalTokens))}</span>` +
             `<span class="conf-dot ${item.confidence}" title="${escHtml(linkSourceLabel(item.linkSource))}"></span>` +
@@ -6917,59 +7810,35 @@
             `<span class="req-kv"><span class="req-k">${escHtml(t('reqLblCacheWrite'))}</span><span class="req-v">${escHtml(fmtTokens(item.cacheWriteTokens))}</span></span>`
 
           const cachePctStr = item.cacheHitRate !== null ? `${(item.cacheHitRate * 100).toFixed(1)}%` : '—'
-          const cacheCls = item.cacheHitRate !== null && item.cacheHitRate >= 0.6 ? ' good' : ''
+          const cacheCls = lvlCls(cacheHitLevel(item.cacheHitRate))
           const ctxStr =
             item.contextUsed !== null
               ? fmtTokens(item.contextUsed) + (item.contextPct !== null ? ` (${item.contextPct}%)` : '')
               : '—'
-          const ctxCls = item.contextPct !== null && item.contextPct >= 80 ? ' warn' : ''
+          const ctxCls = lvlCls(contextUsageLevel(item.contextPct, item.contextUsed))
           const durStr = fmtDurationPrecise(item.durationMs)
+          const durCls = lvlCls(requestDurationLevel(item.durationMs))
+          const tps = computeRequestTokensPerSec(item)
+          const rateStr = fmtTokenRate(tps)
+          const rateCls = lvlCls(requestRateLevel(tps))
+          const rateTitle = tps !== null ? t('reqRateTitle', { val: tps.toFixed(1) }) : t('reqRateEmptyTitle')
 
           const l3 = document.createElement('div')
-          l3.className = 'req-row-inline-3 num'
+          l3.className = 'req-row-inline-4 num'
           l3.innerHTML =
             `<span class="req-kv"><span class="req-k">${escHtml(t('reqLblCacheRate'))}</span><span class="req-v${cacheCls}">${escHtml(cachePctStr)}</span></span>` +
             `<span class="req-kv"><span class="req-k">${escHtml(t('reqLblCtx'))}</span><span class="req-v${ctxCls}">${escHtml(ctxStr)}</span></span>` +
-            `<span class="req-kv"><span class="req-k">${escHtml(t('reqLblDur'))}</span><span class="req-v">${escHtml(durStr)}</span></span>`
+            `<span class="req-kv"><span class="req-k">${escHtml(t('reqLblDur'))}</span><span class="req-v${durCls}">${escHtml(durStr)}</span></span>` +
+            `<span class="req-kv" title="${escHtml(rateTitle)}"><span class="req-k">${escHtml(t('reqLblRate'))}</span><span class="req-v${rateCls}">${escHtml(rateStr)}</span></span>`
 
           card.append(l1, l2, l3)
 
           if (isExp) {
-            const det = document.createElement('div')
-            det.className = 'req-detail num'
-            const kvs = [
-              [t('reqSummary'), item.summary],
-              [t('reqSessionId'), item.sessionId.slice(0, 20)],
-              [t('reqLinkSource'), linkSourceLabel(item.linkSource)],
-            ]
-            if (item.reasoningTokens > 0) kvs.push(['Reasoning', fmtTokens(item.reasoningTokens)])
-            if (item.contextDelta !== null) kvs.push([t('reqCtxDelta'), (item.contextDelta >= 0 ? '+' : '') + fmtTokens(item.contextDelta)])
-            if (item.contextWindow) kvs.push([t('reqCtxWindow'), fmtTokens(item.contextWindow)])
-            if (item.cwd) kvs.push([t('reqWorkspace'), shortPath(item.cwd)])
-            if (item.parentSessionId) kvs.push([t('reqParentSess'), item.parentSessionId.slice(0, 12)])
-            if (item.childSessionIds.length > 0) kvs.push([t('reqChildSess'), t('reqChildCount', { count: item.childSessionIds.length })])
-            det.innerHTML =
-              `<div class="req-detail-grid">` +
-              kvs.map(([k, v]) => `<div class="drawer-kv"><span class="drawer-k">${escHtml(k)}</span><span class="drawer-v">${escHtml(v)}</span></div>`).join('') +
-              `</div>`
-            const act = document.createElement('div')
-            act.className = 'drawer-actions'
-            const btnTree = document.createElement('button')
-            btnTree.className = 'btn-xs'
-            btnTree.type = 'button'
-            btnTree.textContent = item.runId ? t('reqLocateTree') : t('reqTryLocateTree')
-            btnTree.addEventListener('click', (e) => {
-              e.stopPropagation()
-              void locateInTreeFromRequest(item)
-            })
-            act.appendChild(btnTree)
-            det.appendChild(act)
-            card.appendChild(det)
+            card.appendChild(wrapCollapsible(buildRequestDetailEl(item), true))
           }
 
           card.addEventListener('click', () => {
-            state.reqExpandedId = isExp ? null : item.requestId
-            renderRequests()
+            toggleRequestCard(card, item)
           })
           list.appendChild(card)
         }
@@ -7208,7 +8077,7 @@
         const isOrch = nextTab === 'flow'
         const isReq = nextTab === 'requests'
         const isSet = nextTab === 'settings'
-        $('sticky-top').classList.toggle('no-filters', isSet)
+        $('filter-strip').classList.toggle('hidden', isSet)
         $('filter-bar').classList.toggle('hidden', !isOv && !isReq)
         $('sess-filter-bar').classList.toggle('hidden', !isSess)
         $('orch-filter-bar').classList.toggle('hidden', !isOrch)
@@ -7315,7 +8184,9 @@
       })
       $('retro-head').addEventListener('click', () => {
         state.retroCollapsed = !state.retroCollapsed
-        if (state.lastGraph) renderRetrospective(state.lastGraph)
+        $('retro-chev').textContent = '▸'
+        $('retro-chev').classList.toggle('open', !state.retroCollapsed)
+        setCollapsibleOpen($('retro-collapse'), !state.retroCollapsed)
       })
       document.querySelectorAll('.dim-btn[data-retrotab]').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -7478,6 +8349,7 @@
       })
       document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
+          if (cancelOverviewCardDrag()) return
           if (openSelects.size > 0) {
             for (const s of [...openSelects]) s.close()
           } else {
@@ -7569,6 +8441,12 @@
               state.presetMode = v
               syncPresetButtons()
             }
+          })
+          .catch(() => {})
+        orca.storage
+          .get(OV_ORDER_STORAGE_KEY)
+          .then((v) => {
+            if (Array.isArray(v) && v.length > 0) applyOverviewCardOrder(v)
           })
           .catch(() => {})
       }
@@ -7745,8 +8623,9 @@
 
       $('guide-head').addEventListener('click', () => {
         guideCollapsed = !guideCollapsed
-        $('guide-chev').textContent = guideCollapsed ? '▸' : '▾'
-        $('guide-body').classList.toggle('hidden', guideCollapsed)
+        $('guide-chev').textContent = '▸'
+        $('guide-chev').classList.toggle('open', !guideCollapsed)
+        setCollapsibleOpen($('guide-collapse'), !guideCollapsed)
       })
       $('btn-copy-prompt').addEventListener('click', (e) => {
         e.stopPropagation()
@@ -7766,12 +8645,21 @@
         })
       })
 
+      const stickyTopEl = $('sticky-top')
+      const syncStickyScrolled = () => {
+        const y = window.scrollY || document.documentElement.scrollTop || 0
+        stickyTopEl.classList.toggle('scrolled', y > 2)
+      }
+      window.addEventListener('scroll', syncStickyScrolled, { passive: true })
+      syncStickyScrolled()
+
       applyStaticI18n()
       syncLangButtons()
       syncPresetButtons()
       syncAllFilterControls()
       renderWorkspaceBar()
       renderOverviewSkeleton()
+      initOverviewCardReorder()
       void initLanguagePreference()
       void loadOverview(true)
     </script>
