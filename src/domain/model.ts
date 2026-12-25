@@ -77,6 +77,15 @@ export interface AgentSession {
   lastStatus?: SessionStatus;
 }
 
+export interface TurnTimingRecord {
+  startedAt: number;
+  endedAt: number;
+  llmMs: number;
+  toolMs: number;
+  inTurnWaitMs: number;
+  models: string[];
+}
+
 export interface RequestRecord {
   requestId: string;
   provider: AgentProvider;
@@ -89,6 +98,8 @@ export interface RequestRecord {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   reasoningTokens: number;
+  /** Native provider-reported cost in USD (e.g. Pi usage.cost.total), informational only. */
+  reportedCostUsd?: number | null;
   durationMs: number | null;
   durationKind: DurationKind;
   contextUsed: number | null;
@@ -119,6 +130,16 @@ export interface CodexTokenBaseline {
   total: number;
 }
 
+export interface CodexOpenTurnCarry {
+  startedAt: number;
+  lastEventTs: number;
+  lastPhaseTs: number;
+  llmIntervals: Array<{ startMs: number; endMs: number }>;
+  toolIntervals: Array<{ startMs: number; endMs: number }>;
+  pendingCalls: Record<string, number>;
+  models: string[];
+}
+
 export interface CodexCarryState {
   currentModel: string | null;
   currentCwd: string | null;
@@ -131,18 +152,41 @@ export interface CodexCarryState {
   fallbackTitle?: string | null;
   agentNickname?: string | null;
   agentRole?: string | null;
+  openTurn?: CodexOpenTurnCarry | null;
+}
+
+export interface PiOpenTurnCarry {
+  startedAt: number;
+  lastEventTs: number;
+  llmIntervals: Array<{ startMs: number; endMs: number }>;
+  toolIntervals: Array<{ startMs: number; endMs: number }>;
+  models: string[];
 }
 
 export interface PiCarryState {
   seq: number;
   lastStopReason?: string | null;
   hasExplicitName?: boolean;
+  openTurn?: PiOpenTurnCarry | null;
+  lastAssistantTs?: number | null;
+}
+
+export interface AgyOpenTurnCarry {
+  startedAt: number;
+  lastStepTs: number;
+  phaseStartTs: number;
+  pendingPhase: 'llm' | 'tool' | 'wait' | null;
+  llmMs: number;
+  toolMs: number;
+  inTurnWaitMs: number;
+  models: string[];
 }
 
 export interface AgyCarryState {
   lastTimestampMs: number | null;
   seq: number;
   lastStepStatus?: string | null;
+  openTurn?: AgyOpenTurnCarry | null;
 }
 
 export interface ParsedSessionFile {
@@ -153,6 +197,7 @@ export interface ParsedSessionFile {
   byteOffset: number;
   session: AgentSession;
   requests: RequestRecord[];
+  turns?: TurnTimingRecord[];
   parseErrors: number;
   codexCarry?: CodexCarryState;
   piCarry?: PiCarryState;

@@ -1,5 +1,6 @@
 import { assert, test } from 'orca/testing'
 import { computeOverview, formatStatusBarSummary, SELF_WORKTREE_SENTINEL, STEP_DELTA_CAP_MS } from '../src/domain/metrics'
+import { computeParallelism } from '../src/domain/time-utils'
 import type { ParsedSessionFile } from '../src/domain/model'
 
 function makeFile(overrides: {
@@ -57,7 +58,7 @@ function makeFile(overrides: {
   }
 }
 
-test('metrics handles zero cache denominator, caps step_delta at 120s, caps rankings at 30, removes cost fields, and bounds status bar text', () => {
+test('metrics handles zero cache denominator, caps step_delta at 120s, caps rankings at 30, computes cost/turns/parallelism, and bounds status bar text', () => {
   const now = Date.parse('2026-12-23T06:00:00Z')
   const zeroCacheFile: ParsedSessionFile = {
     filePath: '/tmp/zero.jsonl',
@@ -136,14 +137,20 @@ test('metrics handles zero cache denominator, caps step_delta at 120s, caps rank
   )
   assert.equal(zeroOverview.kpis.cacheHitRate, null)
   assert.equal(zeroOverview.kpis.activeMs, STEP_DELTA_CAP_MS + 30_000)
-  assert.equal(zeroOverview.kpis.wallMs, 600_000)
-  assert.equal(zeroOverview.kpis.waitMs, 600_000 - (STEP_DELTA_CAP_MS + 30_000))
+  // Two requests separated by 600s (>300s idle split) form 2 distinct turns with 450s idle excluded
+  assert.equal(zeroOverview.kpis.turnCount, 2)
+  assert.equal(zeroOverview.kpis.turnTotalMs, STEP_DELTA_CAP_MS + 30_000)
+  assert.equal(zeroOverview.kpis.wallMs, STEP_DELTA_CAP_MS + 30_000)
+  assert.equal(zeroOverview.kpis.inTurnWaitMs, 0)
+  assert.equal(zeroOverview.kpis.waitMs, 0)
+  assert.equal(zeroOverview.kpis.idleMs, 450_000)
   assert.equal('peakContextUsed' in zeroOverview.kpis, false)
   assert.equal('transcriptBytes' in zeroOverview.kpis, false)
   assert.equal('artifactsBytes' in zeroOverview.kpis, false)
   assert.equal('contextCurve' in zeroOverview, false)
-  assert.equal('totalCostUsd' in zeroOverview.kpis, false)
-  assert.equal('costUsd' in zeroOverview.rankings.agent[0], false)
+  assert.ok(typeof zeroOverview.kpis.estimatedCostUsd === 'number' && zeroOverview.kpis.estimatedCostUsd > 0)
+  assert.ok(typeof zeroOverview.rankings.agent[0].estimatedCostUsd === 'number')
+  assert.equal(zeroOverview.kpis.parallelismRatio, 1)
 
   const capped = computeOverview(
     manyModels,
@@ -161,13 +168,45 @@ test('metrics handles zero cache denominator, caps step_delta at 120s, caps rank
   const sb = formatStatusBarSummary(zeroOverview)
   assert.ok(sb.text.length <= 64, `status bar text exceeded 64 chars: ${sb.text.length}`)
   assert.ok(sb.tooltip.length <= 256, `status bar tooltip exceeded 256 chars: ${sb.tooltip.length}`)
-  assert.equal(sb.text.includes('$'), false)
-  assert.equal(sb.tooltip.includes('费用'), false)
+  assert.ok(sb.text.includes('$'), `expected cost in status bar text: ${sb.text}`)
+  assert.ok(sb.tooltip.includes('API 估算费用'), `expected ZH cost tooltip: ${sb.tooltip}`)
 
   const sbEn = formatStatusBarSummary(zeroOverview, 'en')
+  assert.ok(sbEn.tooltip.includes('Est. API cost:'), `expected EN cost tooltip: ${sbEn.tooltip}`)
   assert.ok(sbEn.tooltip.includes('Cache hit rate:'), `expected English tooltip: ${sbEn.tooltip}`)
   assert.ok(sbEn.tooltip.includes('sessions ·'), `expected English counts: ${sbEn.tooltip}`)
   assert.equal(/[\u4e00-\u9fff]/.test(sbEn.tooltip), false)
+})
+
+test('computeParallelism computes exact sweep-line union, speedup ratio, time saved, and peak concurrency', () => {
+  assert.deepEqual(computeParallelism([]), {
+    agentWorkMs: 0,
+    effectiveWallMs: 0,
+    parallelismRatio: null,
+    timeSavedMs: 0,
+    maxConcurrency: 0,
+  })
+  // Touching intervals: [0, 100], [100, 200] -> concurrency 1, ratio 1
+  const seq = computeParallelism([
+    { startMs: 0, endMs: 100 },
+    { startMs: 100, endMs: 200 },
+  ])
+  assert.equal(seq.agentWorkMs, 200)
+  assert.equal(seq.effectiveWallMs, 200)
+  assert.equal(seq.parallelismRatio, 1)
+  assert.equal(seq.maxConcurrency, 1)
+
+  // Overlapping: [0, 100], [50, 150], [60, 90] -> work 230, wall 150, saved 80, peak 3
+  const ov = computeParallelism([
+    { startMs: 0, endMs: 100 },
+    { startMs: 50, endMs: 150 },
+    { startMs: 60, endMs: 90 },
+  ])
+  assert.equal(ov.agentWorkMs, 230)
+  assert.equal(ov.effectiveWallMs, 150)
+  assert.equal(ov.timeSavedMs, 80)
+  assert.equal(ov.maxConcurrency, 3)
+  assert.equal(ov.parallelismRatio, 1.53)
 })
 
 test('overview workspace scope shows only child worktrees/subdirs and scopes model options', () => {
@@ -276,4 +315,59 @@ test('overview session rankings and filter options prefer resolved session title
   const optUntitled = ov.filterOptions.sessions.find((s) => s.sessionId === 'sess_untitled_987654')
   assert.equal(optTitled?.label, 'Codex · Refactor overview drag sort')
   assert.ok(optUntitled?.label.includes('sess_unt'))
+})
+
+test('overview filterOptions.sessions pins active then waiting then completed sorted by lastActivityAt desc with no undefined fields', () => {
+  const now = Date.parse('2026-12-23T06:00:00Z')
+  const doneNewest = makeFile({ id: 'sess_done_new', cwd: '/repo/main', model: 'm-done', ts: now - 10_000 })
+  doneNewest.session.lastStatus = 'completed'
+  const waitOld = makeFile({ id: 'sess_wait_old', cwd: '/repo/main', model: 'm-wait', ts: now - 900_000 })
+  waitOld.session.branch = 'feat/wait'
+  const waitNew = makeFile({ id: 'sess_wait_new', cwd: '/repo/main', model: 'm-wait2', ts: now - 600_000 })
+  const activeOld = makeFile({ id: 'sess_active_old', cwd: '/repo/main', model: 'm-act', ts: now - 1_200_000 })
+  activeOld.session.branch = 'feat/active'
+  const activeNew = makeFile({ id: 'sess_active_new', cwd: '/repo/main', model: 'm-act2', ts: now - 300_000 })
+  const errNew = makeFile({ id: 'sess_err_new', cwd: '/repo/main', model: 'm-err', ts: now - 5_000 })
+  errNew.session.lastStatus = 'error'
+
+  const liveStatuses = new Map<string, { state: string; updatedAt: number }>([
+    ['sess_wait_old', { state: 'waiting', updatedAt: now - 5_000 }],
+    ['sess_wait_new', { state: 'blocked', updatedAt: now - 5_000 }],
+    ['sess_active_old', { state: 'working', updatedAt: now - 5_000 }],
+    ['sess_active_new', { state: 'working', updatedAt: now - 5_000 }],
+  ])
+
+  const ov = computeOverview(
+    [doneNewest, waitOld, waitNew, activeOld, activeNew, errNew],
+    { scope: 'all' },
+    {
+      historyDays: 14,
+      activeWorkspacePath: null,
+      activeWorkspaceName: null,
+      sessionLiveStatuses: liveStatuses,
+      indexing: { inProgress: false, lastScanAt: now, lastScanMs: 1, fileCount: 6, cacheHits: 0 },
+    },
+    now
+  )
+
+  assert.deepEqual(
+    ov.filterOptions.sessions.map((s) => [s.sessionId, s.status]),
+    [
+      ['sess_active_new', 'active'],
+      ['sess_active_old', 'active'],
+      ['sess_wait_new', 'waiting'],
+      ['sess_wait_old', 'waiting'],
+      ['sess_err_new', 'error'],
+      ['sess_done_new', 'completed'],
+    ]
+  )
+
+  for (const s of ov.filterOptions.sessions) {
+    assert.notEqual(s.status, undefined)
+    assert.notEqual(s.lastActivityAt, undefined)
+    assert.notEqual(s.model, undefined)
+    assert.notEqual(s.branch, undefined)
+  }
+  assert.equal(ov.filterOptions.sessions[1].branch, 'feat/active')
+  assert.equal(ov.filterOptions.sessions[0].lastActivityAt, now - 300_000)
 })

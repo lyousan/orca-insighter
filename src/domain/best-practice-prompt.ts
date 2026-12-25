@@ -5,14 +5,18 @@
 export const BEST_PRACTICE_PROMPT = `## Orca Insighter Usage & Orchestration Rules
 
 ### 1. Query Telemetry (Never Re-parse Raw Logs Manually)
-- Prefer the read-only MCP server \`orca-insighter\` (or CLI \`node bin/orca-insighter.mjs <cmd> --json\`):
-  - \`insight_overview\` / \`overview\`: KPIs (uncached input, cache read/write, output, hit rate, wall/active/wait time) & rankings
-  - \`insight_sessions\` / \`sessions\`: sessions with lifecycle status, link confidence, peak Context & curve
+- Prefer the read-only MCP server \`orca-insighter\` (10 read-only tools) or CLI \`node bin/orca-insighter.mjs <cmd> --json\`.
+- Scope & window flags/params: \`scope\` (\`workspace | project | all\`), \`projectId\` / \`--project\`, and \`dateRange\` / \`--range\` (\`today | 24h | yesterday | 7d | 30d | all\`, plus \`tzOffsetMin\` / \`--tz-offset\`).
+  - \`insight_catalog\` / \`catalog\`: discover Orca projects & workspaces (global registry + live worktrees + sessions)
+  - \`insight_overview\` / \`overview\`: KPIs (tokens, cache hit rate, est. API cost, idle-excluded LLM/tool/wait turns, multi-agent parallelism), rankings & activity summary
+  - \`insight_activity\` / \`activity\`: recent token activity heatmap & stacked bar buckets (\`--range today|24h|yesterday|7d|30d|all\`)
+  - \`insight_sessions\` / \`sessions\`: sessions with title, status, link confidence, est. cost, turn timing, peak Context & curve (\`sort: cost_desc | context_peak | ...\`)
   - \`insight_session_context\` / \`context <sessionId>\`: SpaceSniffer/Magpie Context breakdown (prompts, tool defs, rules, skills, tool I/O, reasoning, compactions)
-  - \`insight_runs\` / \`runs\`: orchestration Runs with exact/inferred/unlinked counts
+  - \`insight_runs\` / \`runs\`: Orca orchestration & standalone session subagent runs (\`source: 'session'\`) with link counts
   - \`insight_run_retro\` / \`run <runId>\`: Run summary, role/ticket retrospective, top latency bottlenecks & gates
-  - \`insight_requests\` / \`requests\`: cursor-paginated per-request metrics
-  - \`insight_worktree_space\` / \`space --disk\`: Git diff face, disk size & 2-level directory breakdown
+  - \`insight_requests\` / \`requests\`: cursor-paginated per-request metrics (tokens, est. cost, \`tokensPerSec\`, duration, context delta)
+  - \`insight_worktree_space\` / \`space --disk\`: Git diff stats, \`source\`/\`test\`/\`doc\` change distribution, disk size & 2-level directory breakdown
+  - \`insight_storage\` / \`storage\`: read-only global archive size & missing-workspace diagnostics (CLI supports \`--clean <mode>\`)
 - Before writing a Wave retrospective, call \`insight_run_retro\` once and call \`insight_session_context\` on the highest-Context session(s).
 
 ### 2. Orchestration Caller Best Practices (For 100% Exact Linkage & Retro)

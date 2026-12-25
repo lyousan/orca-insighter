@@ -1,18 +1,47 @@
 /**
- * Standalone read-only Orca Insighter query service shared by the MCP server and CLI.
+ * Standalone Orca Insighter query service shared by the MCP server and CLI.
  * Reuses the exact domain engines and collectors used by the trusted worker.
+ * All query methods are strictly read-only; only CLI-only `cleanupStorage` mutates the archive.
  */
-import { buildRunGraph, buildRunSummaries } from '../domain/join'
-import { computeOverview, matchesWorkspaceScope, normalizeWorktreePath } from '../domain/metrics'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import {
+  computeTokenActivity,
+  normalizeDateRangePreset,
+  resolveDateRangeWindow,
+  UNASSIGNED_PROJECT_ID,
+} from '../domain/activity'
+import {
+  buildRunGraph,
+  buildRunSummaries,
+  buildSessionRunSummaries,
+  buildSessionSubagentGraph,
+  collectOrcaBoundSessionIds,
+  extractSessionIdFromRunId,
+  isSessionRunId,
+  mergeRunSummaries,
+} from '../domain/join'
+import {
+  computeOverview,
+  matchesPathOrSubdir,
+  matchesScopeSelection,
+  normalizeWorktreePath,
+  type ScopeSelection,
+} from '../domain/metrics'
 import type { AgentProvider, LinkConfidence, PresetMeta } from '../domain/model'
+import { parsePricingOverrides, type PricingOverrideRule } from '../domain/pricing'
 import { queryRequests, querySessions, type SessionLinkMeta } from '../domain/requests'
 import { analyzeSessionContext } from '../domain/session-context'
 import type {
+  CatalogResponse,
+  DateRangePreset,
   GateDto,
   OverviewQuery,
   OverviewResponse,
+  OverviewScope,
   PresetId,
   PresetMode,
+  ProjectOptionDto,
   RequestsPageResponse,
   RequestsQuery,
   RunGraphResponse,
@@ -21,30 +50,43 @@ import type {
   SessionsListResponse,
   SessionsQuery,
   StatusResponse,
+  StorageCleanupMode,
+  StorageCleanupResult,
+  StorageStatsResponse,
+  TokenActivityQuery,
+  TokenActivityResponse,
   TreeNodeDto,
   WaveRetrospectiveDto,
+  WorkspaceCatalogItemDto,
   WorktreeSpaceResponse,
 } from '../protocol'
 import { OrcaCliCollector, type RawWorktreeInfo } from '../worker/collectors/orca-cli'
 import { getAgySqliteMode, probeAgySqliteMode } from '../worker/collectors/parsers/agy'
+import { defaultPricingDiskCachePath, PricingCatalogManager } from '../worker/collectors/pricing-catalog'
 import { WorktreeSpaceCollector } from '../worker/collectors/worktree-space'
 import { bodapiPreset } from '../worker/presets/bodapi'
 import { defaultPreset } from '../worker/presets/default'
+import { defaultGlobalDataDir, GlobalArchiveStore } from '../worker/store/global-store'
 import { IndexStore, type IndexRoots } from '../worker/store/index-store'
 import { RuntimeTracker } from '../worker/store/runtime-tracker'
 
-const VERSION = '0.3.0'
+const VERSION = '0.4.0'
 const DEFAULT_HISTORY_DAYS = 14
 const DEFAULT_REFRESH_TTL_MS = 15_000
 const MAX_CTX_CACHE = 20
+const MAX_ALL_HISTORY_FILES = 5_000
 
 export interface InsighterServiceOptions {
   roots?: IndexRoots
   cli?: OrcaCliCollector
   worktreeSpace?: WorktreeSpaceCollector
+  pricingCatalog?: PricingCatalogManager
+  pricingOverridesJson?: string
   defaultWorkspacePath?: string | null
   defaultHistoryDays?: number
   refreshTtlMs?: number
+  globalDataDir?: string | null
+  globalStorageEnabled?: boolean
 }
 
 export interface CompactRunRetroResponse {
@@ -71,19 +113,63 @@ function pathFromWorktreeId(rawId: string | null | undefined): string | null {
   return tail.startsWith('/') ? normalizeWorktreePath(tail) : null
 }
 
+async function safeStatMtime(filePath: string | null): Promise<number> {
+  if (!filePath) return 0
+  try {
+    const st = await fs.stat(filePath)
+    return st.isFile() ? st.mtimeMs : 0
+  } catch {
+    return 0
+  }
+}
+
+async function safeStatSize(filePath: string | null): Promise<number> {
+  if (!filePath) return 0
+  try {
+    const st = await fs.stat(filePath)
+    return st.isFile() ? st.size : 0
+  } catch {
+    return 0
+  }
+}
+
+function resolveInitialGlobalDataDir(options?: InsighterServiceOptions): string | null {
+  if (options && 'globalDataDir' in options) {
+    return options.globalDataDir ?? null
+  }
+  if (options?.roots) {
+    return null
+  }
+  const envDir = process.env.ORCA_INSIGHTER_GLOBAL_DATA_DIR?.trim()
+  if (envDir) {
+    return envDir === 'none' ? null : envDir
+  }
+  return defaultGlobalDataDir()
+}
+
 export class InsighterService {
   private readonly store: IndexStore
   private readonly cli: OrcaCliCollector
   private readonly worktreeSpace: WorktreeSpaceCollector
+  private readonly pricingCatalog: PricingCatalogManager
+  private readonly pricingOverrides: PricingOverrideRule[]
+  private pricingCacheLoaded = false
   private readonly tracker = new RuntimeTracker()
   private readonly defaultWorkspacePath: string | null
   private readonly defaultHistoryDays: number
   private readonly refreshTtlMs: number
+  private readonly globalDataDir: string | null
+  private readonly globalStorageEnabled: boolean
+  private globalArchive: GlobalArchiveStore
+  private archiveLoaded = false
+  private archiveMtimeMs = 0
+  private registryMtimeMs = 0
   private readonly sessionLinks = new Map<string, SessionLinkMeta>()
   private readonly sessionCtxCache = new Map<string, SessionContextBreakdownResponse>()
   private readonly workspaceLabels = new Map<string, string>()
   private readonly worktreeChildrenByPath = new Map<string, Array<{ path: string; label: string }>>()
   private readonly lineageRunWorkspaces = new Map<string, string[]>()
+  private liveWorktrees: RawWorktreeInfo[] = []
   private worktreeHierarchyLoadedAt = 0
   private lastHistoryDays = DEFAULT_HISTORY_DAYS
 
@@ -91,6 +177,10 @@ export class InsighterService {
     this.store = new IndexStore(options?.roots)
     this.cli = options?.cli ?? new OrcaCliCollector()
     this.worktreeSpace = options?.worktreeSpace ?? new WorktreeSpaceCollector()
+    this.pricingCatalog =
+      options?.pricingCatalog ?? new PricingCatalogManager({ diskCachePath: defaultPricingDiskCachePath() })
+    const rawOv = options?.pricingOverridesJson ?? process.env.ORCA_INSIGHTER_PRICING_OVERRIDES
+    this.pricingOverrides = parsePricingOverrides(rawOv).rules
     this.defaultWorkspacePath =
       options && 'defaultWorkspacePath' in options
         ? normalizeWorktreePath(options.defaultWorkspacePath)
@@ -101,6 +191,9 @@ export class InsighterService {
     )
     this.lastHistoryDays = this.defaultHistoryDays
     this.refreshTtlMs = Math.max(0, options?.refreshTtlMs ?? DEFAULT_REFRESH_TTL_MS)
+    this.globalDataDir = resolveInitialGlobalDataDir(options)
+    this.globalStorageEnabled = options?.globalStorageEnabled ?? this.globalDataDir !== null
+    this.globalArchive = new GlobalArchiveStore(this.globalDataDir, { persistDebounceMs: 0 })
   }
 
   private resolveWorkspacePath(explicit?: string | null): string | null {
@@ -115,6 +208,194 @@ export class InsighterService {
       return Math.max(1, Math.min(365, Math.round(days)))
     }
     return this.defaultHistoryDays
+  }
+
+  private resolveTargetDays(days?: number, dateRange?: DateRangePreset | null, tzOffsetMin?: number): number {
+    const normRange = normalizeDateRangePreset(dateRange)
+    if (normRange) {
+      const win = resolveDateRangeWindow({
+        dateRange: normRange,
+        historyDays: this.defaultHistoryDays,
+        tzOffsetMin,
+      })
+      return typeof days === 'number' && Number.isFinite(days)
+        ? Math.max(this.resolveDays(days), win.requiredDays)
+        : win.requiredDays
+    }
+    return this.resolveDays(days)
+  }
+
+  private async ensureArchiveLoaded(force = false): Promise<void> {
+    if (!this.globalDataDir) return
+    const archivePath = path.join(this.globalDataDir, 'archive.v1.json.gz')
+    const registryPath = path.join(this.globalDataDir, 'registry.v1.json')
+    const [aMtime, rMtime] = await Promise.all([safeStatMtime(archivePath), safeStatMtime(registryPath)])
+    if (!this.archiveLoaded || force || aMtime !== this.archiveMtimeMs || rMtime !== this.registryMtimeMs) {
+      const next = new GlobalArchiveStore(this.globalDataDir, { persistDebounceMs: 0 })
+      await next.load()
+      this.globalArchive = next
+      this.archiveLoaded = true
+      this.archiveMtimeMs = aMtime
+      this.registryMtimeMs = rMtime
+    }
+  }
+
+  private getEffectiveFiles() {
+    return this.globalStorageEnabled
+      ? this.globalArchive.getMergedFiles(this.store.getFiles(), true)
+      : this.store.getFiles()
+  }
+
+  private getLiveWorkspacePathsSet(): Set<string> {
+    const out = new Set<string>()
+    for (const wt of this.liveWorktrees) {
+      const norm = normalizeWorktreePath(wt.path)
+      if (norm) out.add(norm)
+    }
+    return out
+  }
+
+  private findProjectIdByLongestPath(normPath: string | null): string | null {
+    if (!normPath) return null
+    let bestId: string | null = null
+    let bestLen = -1
+    for (const proj of this.globalArchive.getRegisteredProjects()) {
+      if (!proj.path) continue
+      if (matchesPathOrSubdir(normPath, proj.path) && proj.path.length > bestLen) {
+        bestId = proj.id
+        bestLen = proj.path.length
+      }
+    }
+    return bestId
+  }
+
+  private resolveProjectId(rawProjectId?: string | null): string | null {
+    const trimmed = rawProjectId?.trim() || ''
+    if (!trimmed) return null
+    if (trimmed === UNASSIGNED_PROJECT_ID) return UNASSIGNED_PROJECT_ID
+
+    const regProjects = this.globalArchive.getRegisteredProjects()
+    const regWorkspaces = this.globalArchive.getRegisteredWorkspaces()
+
+    if (regProjects.some((p) => p.id === trimmed)) return trimmed
+    if (regWorkspaces.some((w) => w.projectId === trimmed)) return trimmed
+    if (this.liveWorktrees.some((wt) => wt.projectId === trimmed || wt.repoId === trimmed)) return trimmed
+
+    const lower = trimmed.toLowerCase()
+    const byProjName = regProjects.find((p) => p.name.toLowerCase() === lower)
+    if (byProjName) return byProjName.id
+    const byWsProjName = regWorkspaces.find((w) => w.projectName.toLowerCase() === lower)
+    if (byWsProjName) return byWsProjName.projectId
+
+    return trimmed
+  }
+
+  private inferProjectIdForWorkspace(wsPath: string | null): string | null {
+    if (!wsPath) return null
+    const regWs = this.globalArchive.getRegisteredWorkspaces().find((w) => w.path === wsPath)
+    if (regWs?.projectId) return regWs.projectId
+    const byProjPath = this.findProjectIdByLongestPath(wsPath)
+    if (byProjPath) return byProjPath
+    const wt = this.liveWorktrees.find((w) => normalizeWorktreePath(w.path) === wsPath)
+    return wt?.projectId?.trim() || wt?.repoId?.trim() || null
+  }
+
+  private resolveScopeMeta(input?: {
+    scope?: OverviewScope
+    projectId?: string | null
+    workspacePath?: string | null
+  }): {
+    scope: OverviewScope
+    selectedProjectId: string | null
+    selectedWorkspacePath: string | null
+    childWorktrees: Array<{ path: string; label: string }>
+    projectRootPaths: string[]
+    excludeRootPaths?: string[]
+  } {
+    const requestedScope = input?.scope
+    const hasExplicitProject = Boolean(input?.projectId?.trim())
+
+    if (requestedScope === 'all') {
+      return {
+        scope: 'all',
+        selectedProjectId: null,
+        selectedWorkspacePath: null,
+        childWorktrees: [],
+        projectRootPaths: [],
+      }
+    }
+
+    if (requestedScope === 'project' || (hasExplicitProject && requestedScope !== 'workspace')) {
+      const wsForInference = this.resolveWorkspacePath(input?.workspacePath)
+      const projId = this.resolveProjectId(input?.projectId) ?? this.inferProjectIdForWorkspace(wsForInference)
+
+      if (projId === UNASSIGNED_PROJECT_ID) {
+        const excludeSet = new Set<string>()
+        for (const proj of this.globalArchive.getRegisteredProjects()) {
+          if (proj.path) excludeSet.add(proj.path)
+        }
+        for (const ws of this.globalArchive.getRegisteredWorkspaces()) {
+          excludeSet.add(ws.path)
+        }
+        for (const wt of this.liveWorktrees) {
+          const norm = normalizeWorktreePath(wt.path)
+          if (norm) excludeSet.add(norm)
+        }
+        return {
+          scope: 'project',
+          selectedProjectId: UNASSIGNED_PROJECT_ID,
+          selectedWorkspacePath: null,
+          childWorktrees: [],
+          projectRootPaths: [],
+          excludeRootPaths: [...excludeSet],
+        }
+      }
+
+      const rootSet = new Set<string>()
+      if (projId) {
+        for (const p of this.globalArchive.getRegisteredWorkspacePathsForProject(projId)) {
+          rootSet.add(p)
+        }
+        for (const ws of this.globalArchive.getRegisteredWorkspaces()) {
+          if (ws.projectId !== projId) continue
+          rootSet.add(ws.path)
+          for (const ch of this.getChildWorktrees(ws.path)) rootSet.add(ch.path)
+        }
+        for (const wt of this.liveWorktrees) {
+          if (wt.projectId !== projId && wt.repoId !== projId) continue
+          const norm = normalizeWorktreePath(wt.path)
+          if (!norm) continue
+          rootSet.add(norm)
+          for (const ch of this.getChildWorktrees(norm)) rootSet.add(ch.path)
+        }
+      }
+      return {
+        scope: 'project',
+        selectedProjectId: projId,
+        selectedWorkspacePath: null,
+        childWorktrees: [],
+        projectRootPaths: [...rootSet],
+      }
+    }
+
+    const effectiveWsPath = this.resolveWorkspacePath(input?.workspacePath)
+    if (effectiveWsPath) {
+      return {
+        scope: 'workspace',
+        selectedProjectId: this.resolveProjectId(input?.projectId) ?? this.inferProjectIdForWorkspace(effectiveWsPath),
+        selectedWorkspacePath: effectiveWsPath,
+        childWorktrees: this.getChildWorktrees(effectiveWsPath),
+        projectRootPaths: [],
+      }
+    }
+
+    return {
+      scope: 'all',
+      selectedProjectId: null,
+      selectedWorkspacePath: null,
+      childWorktrees: [],
+      projectRootPaths: [],
+    }
   }
 
   private getChildWorktrees(wsPath: string | null): Array<{ path: string; label: string }> {
@@ -225,8 +506,18 @@ export class InsighterService {
     for (const ch of node.children) this.recordSessionLinksFromTree(runId, ch, curTaskId)
   }
 
-  async ensureIndexed(days?: number, force = false): Promise<void> {
-    const targetDays = this.resolveDays(days)
+  async ensureIndexed(
+    days?: number,
+    force = false,
+    dateRange?: DateRangePreset | null,
+    tzOffsetMin?: number
+  ): Promise<void> {
+    if (!this.pricingCacheLoaded) {
+      this.pricingCacheLoaded = true
+      await this.pricingCatalog.loadDiskCache()
+    }
+    await this.ensureArchiveLoaded(force)
+    const targetDays = this.resolveTargetDays(days, dateRange, tzOffsetMin)
     const now = Date.now()
     const stale =
       this.store.lastScanAt === null ||
@@ -236,7 +527,10 @@ export class InsighterService {
     if (!stale) return
     await probeAgySqliteMode()
     this.lastHistoryDays = Math.max(this.lastHistoryDays, targetDays)
-    await this.store.refresh(targetDays, { force })
+    await this.store.refresh(targetDays, {
+      force,
+      maxFiles: targetDays >= 365 ? MAX_ALL_HISTORY_FILES : undefined,
+    })
   }
 
   async ensureWorktreeHierarchy(force = false): Promise<void> {
@@ -247,6 +541,7 @@ export class InsighterService {
     try {
       const res = await this.cli.listWorktrees(force)
       this.worktreeHierarchyLoadedAt = Date.now()
+      this.liveWorktrees = res.worktrees
       if (res.worktrees.length > 0) this.rebuildWorktreeHierarchy(res.worktrees)
     } catch {
       // Non-fatal: continue without hierarchy enrichment
@@ -257,6 +552,9 @@ export class InsighterService {
     const targetDays = this.resolveDays(days)
     await this.ensureIndexed(targetDays, false)
     const counts = this.store.getCounts()
+    const files = this.getEffectiveFiles()
+    let totalRequests = 0
+    for (const f of files) totalRequests += f.requests.length
     const wsPath = this.defaultWorkspacePath
     return {
       version: VERSION,
@@ -267,49 +565,299 @@ export class InsighterService {
       activeWorkspaceName: wsPath ? (this.workspaceLabels.get(wsPath) ?? shortPathName(wsPath)) : null,
       lastScanAt: this.store.lastScanAt,
       lastScanMs: this.store.lastScanMs,
-      indexedFiles: counts.files,
-      indexedSessions: counts.sessions,
-      indexedRequests: counts.requests,
+      indexedFiles: files.length,
+      indexedSessions: files.length,
+      indexedRequests: totalRequests,
       parseErrors: counts.parseErrors,
       inProgress: this.store.inProgress,
       rssMb: Math.round((process.memoryUsage().rss / 1_048_576) * 10) / 10,
     }
   }
 
-  async getOverview(query?: OverviewQuery & { workspacePath?: string | null }): Promise<OverviewResponse> {
-    const days = this.resolveDays(query?.days)
-    await this.ensureIndexed(days, false)
-    const wsPath = this.resolveWorkspacePath(query?.workspacePath)
-    if (query?.scope !== 'all' && wsPath) await this.ensureWorktreeHierarchy(false)
-    return computeOverview(this.store.getFiles(), query, {
-      historyDays: days,
+  async getCatalog(input?: { force?: boolean; days?: number }): Promise<CatalogResponse> {
+    await this.ensureIndexed(input?.days, Boolean(input?.force))
+    await this.ensureWorktreeHierarchy(Boolean(input?.force))
+
+    const fileCwds = new Map<string, { lastActivityAt: number; count: number }>()
+    for (const f of this.getEffectiveFiles()) {
+      const cwd = normalizeWorktreePath(f.session.cwd)
+      if (!cwd) continue
+      const ts = f.session.endedAt ?? f.mtimeMs
+      const prev = fileCwds.get(cwd)
+      if (!prev) fileCwds.set(cwd, { lastActivityAt: ts, count: 1 })
+      else {
+        prev.count++
+        if (ts > prev.lastActivityAt) prev.lastActivityAt = ts
+      }
+    }
+
+    const regProjects = this.globalArchive.getRegisteredProjects()
+    const regWorkspaces = this.globalArchive.getRegisteredWorkspaces()
+    const regProjById = new Map(regProjects.map((p) => [p.id, p]))
+    const regWsByPath = new Map(regWorkspaces.map((w) => [w.path, w]))
+
+    const wsPath = this.defaultWorkspacePath
+    const activeProjId = this.inferProjectIdForWorkspace(wsPath)
+    const activeWt = wsPath ? this.liveWorktrees.find((w) => normalizeWorktreePath(w.path) === wsPath) : undefined
+    const activeRegWs = wsPath ? regWsByPath.get(wsPath) : undefined
+
+    const projMeta = new Map<
+      string,
+      {
+        id: string
+        name: string
+        kind: 'git' | 'folder' | 'other'
+        path: string | null
+        hidden: boolean
+        wsCount: number
+        activeCount: number
+        hasActivity: boolean
+      }
+    >()
+
+    for (const p of regProjects) {
+      projMeta.set(p.id, {
+        id: p.id,
+        name: p.name,
+        kind: p.kind,
+        path: p.path,
+        hidden: p.hidden,
+        wsCount: 0,
+        activeCount: 0,
+        hasActivity: false,
+      })
+    }
+
+    const ensureProj = (id: string, name: string, kind: 'git' | 'folder' | 'other' = 'other') => {
+      let b = projMeta.get(id)
+      if (!b) {
+        const regP = regProjById.get(id)
+        b = {
+          id,
+          name: regP?.name ?? name,
+          kind: regP?.kind ?? kind,
+          path: regP?.path ?? null,
+          hidden: false,
+          wsCount: 0,
+          activeCount: 0,
+          hasActivity: false,
+        }
+        projMeta.set(id, b)
+      }
+      return b
+    }
+
+    const wsItems: WorkspaceCatalogItemDto[] = []
+    const seenPaths = new Set<string>()
+
+    const addWorkspaceItem = (item: WorkspaceCatalogItemDto, hasActivity: boolean) => {
+      if (seenPaths.has(item.path)) return
+      seenPaths.add(item.path)
+      wsItems.push(item)
+      const pb = ensureProj(item.projectId, item.projectName, item.projectId === UNASSIGNED_PROJECT_ID ? 'other' : 'folder')
+      pb.wsCount++
+      if (hasActivity || item.isActive) pb.hasActivity = true
+    }
+
+    for (const wt of this.liveWorktrees) {
+      const norm = normalizeWorktreePath(wt.path)
+      if (!norm) continue
+      const regWs = regWsByPath.get(norm)
+      const projId =
+        regWs?.projectId ??
+        wt.projectId?.trim() ??
+        wt.repoId?.trim() ??
+        this.findProjectIdByLongestPath(norm) ??
+        UNASSIGNED_PROJECT_ID
+      const projName =
+        regWs?.projectName ??
+        regProjById.get(projId)?.name ??
+        (projId === UNASSIGNED_PROJECT_ID ? 'Other' : projId)
+      const fileInfo = fileCwds.get(norm)
+      const isActive = Boolean(wsPath && norm === wsPath)
+      addWorkspaceItem(
+        {
+          id: wt.id,
+          projectId: projId,
+          projectName: projName,
+          name: wt.displayName?.trim() || regWs?.name || shortPathName(norm),
+          kind: regWs?.kind ?? 'worktree',
+          path: norm,
+          branch: wt.branch?.trim() || regWs?.branch || null,
+          isActive,
+          statusState: null,
+          terminalCount: 0,
+          lastActivityAt: fileInfo?.lastActivityAt ?? (regWs && regWs.lastSeenAt > 0 ? regWs.lastSeenAt : null),
+        },
+        Boolean(fileInfo)
+      )
+    }
+
+    for (const regWs of regWorkspaces) {
+      const fileInfo = fileCwds.get(regWs.path)
+      const isActive = Boolean(wsPath && regWs.path === wsPath)
+      addWorkspaceItem(
+        {
+          id: regWs.id,
+          projectId: regWs.projectId,
+          projectName: regWs.projectName,
+          name: regWs.name,
+          kind: regWs.kind,
+          path: regWs.path,
+          branch: regWs.branch,
+          isActive,
+          statusState: null,
+          terminalCount: 0,
+          lastActivityAt: fileInfo?.lastActivityAt ?? (regWs.lastSeenAt > 0 ? regWs.lastSeenAt : null),
+        },
+        Boolean(fileInfo)
+      )
+    }
+
+    for (const [cwd, info] of fileCwds.entries()) {
+      const matchedProjId = this.findProjectIdByLongestPath(cwd)
+      const projId = matchedProjId ?? UNASSIGNED_PROJECT_ID
+      const projName = matchedProjId ? (regProjById.get(matchedProjId)?.name ?? 'Other') : 'Other'
+      const isActive = Boolean(wsPath && cwd === wsPath)
+      addWorkspaceItem(
+        {
+          id: `discovered:${cwd}`,
+          projectId: projId,
+          projectName: projName,
+          name: this.workspaceLabels.get(cwd) ?? shortPathName(cwd),
+          kind: 'discovered',
+          path: cwd,
+          branch: null,
+          isActive,
+          statusState: null,
+          terminalCount: 0,
+          lastActivityAt: info.lastActivityAt,
+        },
+        true
+      )
+    }
+
+    wsItems.sort(
+      (a, b) =>
+        (a.isActive ? 0 : 1) - (b.isActive ? 0 : 1) ||
+        (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0) ||
+        a.name.localeCompare(b.name)
+    )
+
+    const projects: ProjectOptionDto[] = []
+    for (const p of projMeta.values()) {
+      if (p.id === UNASSIGNED_PROJECT_ID && p.wsCount === 0) continue
+      if (p.hidden && p.id !== activeProjId && !p.hasActivity) continue
+      projects.push({
+        id: p.id,
+        name: p.name,
+        kind: p.kind,
+        path: p.path,
+        hidden: p.hidden,
+        workspaceCount: p.wsCount,
+        activeCount: p.activeCount,
+      })
+    }
+    projects.sort(
+      (a, b) =>
+        (a.id === activeProjId ? 0 : 1) - (b.id === activeProjId ? 0 : 1) ||
+        (a.id === UNASSIGNED_PROJECT_ID ? 1 : 0) - (b.id === UNASSIGNED_PROJECT_ID ? 1 : 0) ||
+        a.name.localeCompare(b.name)
+    )
+
+    return {
+      generatedAt: Date.now(),
+      activeProjectId: activeProjId,
       activeWorkspacePath: wsPath,
-      activeWorkspaceName: wsPath ? (this.workspaceLabels.get(wsPath) ?? shortPathName(wsPath)) : null,
-      activeWorkspaceBranch: null,
-      childWorktrees: this.getChildWorktrees(wsPath),
-      workspaceLabels: this.workspaceLabels,
-      indexing: {
-        inProgress: this.store.inProgress,
-        lastScanAt: this.store.lastScanAt,
-        lastScanMs: this.store.lastScanMs,
-        fileCount: this.store.getFiles().length,
-        cacheHits: this.store.lastCacheHits,
-      },
-    })
+      activeWorkspaceName: wsPath
+        ? (activeWt?.displayName?.trim() ?? activeRegWs?.name ?? this.workspaceLabels.get(wsPath) ?? shortPathName(wsPath))
+        : null,
+      activeWorkspaceBranch: activeWt?.branch?.trim() || activeRegWs?.branch || null,
+      projects,
+      workspaces: wsItems,
+    }
+  }
+
+  async getOverview(query?: OverviewQuery & { workspacePath?: string | null }): Promise<OverviewResponse> {
+    const effectiveRange = query?.dateRange ?? query?.activityRange ?? null
+    const days = this.resolveTargetDays(query?.days, effectiveRange, query?.tzOffsetMin)
+    await this.ensureIndexed(query?.days, false, effectiveRange, query?.tzOffsetMin)
+    if (query?.scope !== 'all') await this.ensureWorktreeHierarchy(false)
+    const scopeMeta = this.resolveScopeMeta(query)
+    const effFiles = this.getEffectiveFiles()
+    const wsPath = scopeMeta.selectedWorkspacePath ?? this.defaultWorkspacePath
+    return computeOverview(
+      effFiles,
+      { ...query, scope: scopeMeta.scope },
+      {
+        historyDays: days,
+        activeProjectId: this.inferProjectIdForWorkspace(this.defaultWorkspacePath),
+        selectedProjectId: scopeMeta.selectedProjectId,
+        selectedWorkspacePath: scopeMeta.selectedWorkspacePath,
+        projectRootPaths: scopeMeta.projectRootPaths,
+        excludeRootPaths: scopeMeta.excludeRootPaths,
+        activeWorkspacePath: wsPath,
+        activeWorkspaceName: wsPath ? (this.workspaceLabels.get(wsPath) ?? shortPathName(wsPath)) : null,
+        activeWorkspaceBranch: null,
+        childWorktrees: scopeMeta.childWorktrees,
+        workspaceLabels: this.workspaceLabels,
+        pricing: { index: this.pricingCatalog.index, overrides: this.pricingOverrides },
+        expandingHistory: false,
+        indexedDays: Math.max(days, this.store.indexedDays),
+        indexing: {
+          inProgress: this.store.inProgress,
+          lastScanAt: this.store.lastScanAt,
+          lastScanMs: this.store.lastScanMs,
+          fileCount: effFiles.length,
+          cacheHits: this.store.lastCacheHits,
+        },
+      }
+    )
+  }
+
+  async getTokenActivity(query?: Partial<TokenActivityQuery> & { days?: number }): Promise<TokenActivityResponse> {
+    const range: DateRangePreset = normalizeDateRangePreset(query?.range) ?? '7d'
+    const days = this.resolveTargetDays(query?.days, range, query?.tzOffsetMin)
+    await this.ensureIndexed(query?.days, false, range, query?.tzOffsetMin)
+    if (query?.scope !== 'all') await this.ensureWorktreeHierarchy(false)
+    const scopeMeta = this.resolveScopeMeta(query)
+    return computeTokenActivity(
+      this.getEffectiveFiles(),
+      { ...query, scope: scopeMeta.scope, range },
+      {
+        historyDays: days,
+        activeWorkspacePath: this.defaultWorkspacePath,
+        selectedWorkspacePath: scopeMeta.selectedWorkspacePath,
+        childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
+        projectRootPaths: scopeMeta.projectRootPaths,
+        excludeRootPaths: scopeMeta.excludeRootPaths,
+        pricing: { index: this.pricingCatalog.index, overrides: this.pricingOverrides },
+        expandingHistory: false,
+        indexedDays: Math.max(days, this.store.indexedDays),
+      }
+    )
   }
 
   async getSessions(query?: SessionsQuery & { workspacePath?: string | null }): Promise<SessionsListResponse> {
-    const days = this.resolveDays(query?.days)
-    await this.ensureIndexed(days, false)
-    const wsPath = this.resolveWorkspacePath(query?.workspacePath)
-    if (query?.scope !== 'all' && wsPath) await this.ensureWorktreeHierarchy(false)
-    return querySessions(this.store.getFiles(), query, {
-      historyDays: days,
-      activeWorkspacePath: wsPath,
-      childWorktreePaths: this.getChildWorktrees(wsPath).map((c) => c.path),
-      sessionLinks: this.sessionLinks,
-      sessionLiveStatuses: this.tracker.snapshot().latestStatusBySession,
-    })
+    const days = this.resolveTargetDays(query?.days, query?.dateRange, query?.tzOffsetMin)
+    await this.ensureIndexed(query?.days, false, query?.dateRange, query?.tzOffsetMin)
+    if (query?.scope !== 'all') await this.ensureWorktreeHierarchy(false)
+    const scopeMeta = this.resolveScopeMeta(query)
+    return querySessions(
+      this.getEffectiveFiles(),
+      { ...query, scope: scopeMeta.scope },
+      {
+        historyDays: days,
+        activeWorkspacePath: scopeMeta.selectedWorkspacePath ?? this.defaultWorkspacePath,
+        selectedWorkspacePath: scopeMeta.selectedWorkspacePath,
+        projectRootPaths: scopeMeta.projectRootPaths,
+        excludeRootPaths: scopeMeta.excludeRootPaths,
+        childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
+        sessionLinks: this.sessionLinks,
+        sessionLiveStatuses: this.tracker.snapshot().latestStatusBySession,
+        pricing: { index: this.pricingCatalog.index, overrides: this.pricingOverrides },
+      }
+    )
   }
 
   async getSessionContext(input: {
@@ -321,7 +869,11 @@ export class InsighterService {
       throw new Error('sessionId is required')
     }
     await this.ensureIndexed(input.days, false)
-    const file = this.store.findFileBySession(input.sessionId, input.provider)
+    const file =
+      this.store.findFileBySession(input.sessionId, input.provider) ??
+      this.getEffectiveFiles().find(
+        (f) => f.session.sessionId === input.sessionId && (!input.provider || f.provider === input.provider)
+      )
     if (!file) {
       throw new Error(`Session not found: ${input.sessionId}`)
     }
@@ -343,40 +895,64 @@ export class InsighterService {
   }
 
   async getRuns(input?: {
-    scope?: 'workspace' | 'all'
+    scope?: OverviewScope
+    projectId?: string | null
     workspacePath?: string | null
+    dateRange?: DateRangePreset
+    tzOffsetMin?: number
     limit?: number
     force?: boolean
     days?: number
   }): Promise<RunsListResponse> {
-    await this.ensureIndexed(input?.days, false)
+    const days = this.resolveTargetDays(input?.days, input?.dateRange, input?.tzOffsetMin)
+    await this.ensureIndexed(input?.days, false, input?.dateRange, input?.tzOffsetMin)
     await this.ensureWorktreeHierarchy(Boolean(input?.force))
-    const wsPath = this.resolveWorkspacePath(input?.workspacePath)
-    const requestedScope = input?.scope ?? (wsPath ? 'workspace' : 'all')
-    const scope = requestedScope === 'workspace' && wsPath ? 'workspace' : 'all'
+    const scopeMeta = this.resolveScopeMeta(input)
+    const scope = scopeMeta.scope
+    const wsPath = scopeMeta.selectedWorkspacePath ?? this.defaultWorkspacePath
     const rawLimit = Math.max(1, Math.min(50, Math.round(input?.limit ?? 30)))
-    const fetchLimit = scope === 'workspace' ? Math.max(rawLimit, 50) : rawLimit
+    const fetchLimit = scope !== 'all' ? Math.max(rawLimit, 50) : rawLimit
     const force = Boolean(input?.force)
     const [runsRes, workersRes] = await Promise.all([
       this.cli.listRuns(fetchLimit, force),
       this.cli.listAllWorkers(force),
     ])
-    const allRuns = buildRunSummaries(
+    const files = this.getEffectiveFiles()
+    const bindings = this.tracker.snapshot()
+    const orcaRuns = buildRunSummaries(
       runsRes.runs,
       workersRes.workers,
-      this.store.getFiles(),
-      this.tracker.snapshot(),
+      files,
+      bindings,
       this.lineageRunWorkspaces
     )
-    const childPaths = this.getChildWorktrees(wsPath).map((c) => c.path)
-    const filteredRuns =
-      scope === 'workspace' && wsPath
-        ? allRuns.filter((r) =>
-            r.workspacePaths.some((wp) =>
-              matchesWorkspaceScope(wp, 'workspace', wsPath, childPaths, null)
-            )
-          )
-        : allRuns
+    const orcaBound = collectOrcaBoundSessionIds(workersRes.workers, bindings, this.sessionLinks)
+    const sessionRuns = buildSessionRunSummaries(files, { excludeSessionIds: orcaBound })
+    const allRuns = mergeRunSummaries(orcaRuns, sessionRuns)
+    const scopeSel: ScopeSelection = {
+      scope,
+      workspacePath: scopeMeta.selectedWorkspacePath,
+      childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
+      projectRootPaths: scopeMeta.projectRootPaths,
+      excludeRootPaths: scopeMeta.excludeRootPaths,
+      worktreeFilter: null,
+    }
+    const win = input?.dateRange
+      ? resolveDateRangeWindow({ dateRange: input.dateRange, historyDays: days, tzOffsetMin: input.tzOffsetMin })
+      : null
+    const filteredRuns = allRuns.filter((r) => {
+      if (scope !== 'all') {
+        const hitWs = r.workspacePaths.some((wp) => matchesScopeSelection(normalizeWorktreePath(wp), scopeSel))
+        if (!hitWs) return false
+      }
+      if (win && win.range !== 'all') {
+        const rStart = r.startedAt ?? r.endedAt
+        const rEnd = r.endedAt ?? r.startedAt
+        if (rEnd !== null && rEnd < win.sinceMs) return false
+        if (win.untilMs !== null && rStart !== null && rStart >= win.untilMs) return false
+      }
+      return true
+    })
     return {
       generatedAt: Date.now(),
       scope,
@@ -402,7 +978,7 @@ export class InsighterService {
       throw new Error('runId is required')
     }
     await this.ensureIndexed(input.days, false)
-    const snap = await this.cli.getRunSnapshot(input.runId, Boolean(input.force))
+    const files = this.getEffectiveFiles()
     const validConfs = Array.isArray(input.confidences)
       ? input.confidences.filter(
           (c): c is LinkConfidence => c === 'exact' || c === 'inferred' || c === 'unlinked'
@@ -414,7 +990,27 @@ export class InsighterService {
         : input.confidence === 'exact' || input.confidence === 'inferred' || input.confidence === 'unlinked'
           ? input.confidence
           : 'all'
-    const graph = buildRunGraph(snap, this.store.getFiles(), this.tracker.snapshot(), conf)
+    if (isSessionRunId(input.runId)) {
+      const sid = extractSessionIdFromRunId(input.runId)!
+      const sessionGraph = buildSessionSubagentGraph(sid, files, this.tracker.snapshot(), conf)
+      if (!sessionGraph) {
+        throw new Error(`Session run not found: ${input.runId}`)
+      }
+      if (input.includeGraph === false) {
+        return {
+          generatedAt: sessionGraph.generatedAt,
+          presetId: sessionGraph.presetId,
+          run: sessionGraph.run,
+          summary: sessionGraph.summary,
+          retrospective: sessionGraph.retrospective,
+          gates: sessionGraph.gates,
+          warnings: sessionGraph.warnings,
+        }
+      }
+      return sessionGraph
+    }
+    const snap = await this.cli.getRunSnapshot(input.runId, Boolean(input.force))
+    const graph = buildRunGraph(snap, files, this.tracker.snapshot(), conf)
     const mode = input.presetMode === 'bodapi' || input.presetMode === 'off' ? input.presetMode : 'auto'
     const preset =
       mode === 'off'
@@ -441,18 +1037,26 @@ export class InsighterService {
   }
 
   async getRequests(query?: RequestsQuery & { workspacePath?: string | null }): Promise<RequestsPageResponse> {
-    const days = this.resolveDays(query?.days)
-    await this.ensureIndexed(days, false)
-    const wsPath = this.resolveWorkspacePath(query?.workspacePath)
-    if (query?.scope !== 'all' && wsPath && !query?.sessionId && !query?.sessionIds?.length) {
+    const days = this.resolveTargetDays(query?.days, query?.dateRange, query?.tzOffsetMin)
+    await this.ensureIndexed(query?.days, false, query?.dateRange, query?.tzOffsetMin)
+    if (query?.scope !== 'all' && !query?.sessionId && !query?.sessionIds?.length) {
       await this.ensureWorktreeHierarchy(false)
     }
-    return queryRequests(this.store.getFiles(), query, {
-      historyDays: days,
-      activeWorkspacePath: wsPath,
-      childWorktreePaths: this.getChildWorktrees(wsPath).map((c) => c.path),
-      sessionLinks: this.sessionLinks,
-    })
+    const scopeMeta = this.resolveScopeMeta(query)
+    return queryRequests(
+      this.getEffectiveFiles(),
+      { ...query, scope: scopeMeta.scope },
+      {
+        historyDays: days,
+        activeWorkspacePath: scopeMeta.selectedWorkspacePath ?? this.defaultWorkspacePath,
+        selectedWorkspacePath: scopeMeta.selectedWorkspacePath,
+        projectRootPaths: scopeMeta.projectRootPaths,
+        excludeRootPaths: scopeMeta.excludeRootPaths,
+        childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
+        sessionLinks: this.sessionLinks,
+        pricing: { index: this.pricingCatalog.index, overrides: this.pricingOverrides },
+      }
+    )
   }
 
   async getWorktreeSpace(input?: {
@@ -465,6 +1069,53 @@ export class InsighterService {
       includeDisk: Boolean(input?.includeDisk),
       force: Boolean(input?.force),
     })
+  }
+
+  async getStorageStats(input?: { force?: boolean }): Promise<StorageStatsResponse> {
+    await this.ensureArchiveLoaded(Boolean(input?.force))
+    await this.ensureWorktreeHierarchy(Boolean(input?.force))
+    const cacheBytes = this.globalStorageEnabled ? await safeStatSize(defaultPricingDiskCachePath()) : 0
+    return this.globalArchive.getStats({
+      globalStorageEnabled: this.globalStorageEnabled,
+      cleanupOnRemove: false,
+      cacheBytes,
+      liveWorkspacePaths: this.getLiveWorkspacePathsSet(),
+    })
+  }
+
+  async cleanupStorage(mode: StorageCleanupMode): Promise<StorageCleanupResult> {
+    await this.ensureArchiveLoaded(true)
+    await this.ensureWorktreeHierarchy(false)
+    const liveWorkspacePaths = this.getLiveWorkspacePathsSet()
+    const cacheBytes = this.globalStorageEnabled ? await safeStatSize(defaultPricingDiskCachePath()) : 0
+    const beforeStats = await this.globalArchive.getStats({
+      globalStorageEnabled: this.globalStorageEnabled,
+      cleanupOnRemove: false,
+      cacheBytes,
+      liveWorkspacePaths,
+    })
+    const cleaned = await this.globalArchive.cleanup(mode, { liveWorkspacePaths })
+    if (this.globalDataDir) {
+      const [aMtime, rMtime] = await Promise.all([
+        safeStatMtime(path.join(this.globalDataDir, 'archive.v1.json.gz')),
+        safeStatMtime(path.join(this.globalDataDir, 'registry.v1.json')),
+      ])
+      this.archiveMtimeMs = aMtime
+      this.registryMtimeMs = rMtime
+    }
+    const afterStats = await this.globalArchive.getStats({
+      globalStorageEnabled: this.globalStorageEnabled,
+      cleanupOnRemove: false,
+      cacheBytes,
+      liveWorkspacePaths,
+    })
+    return {
+      mode,
+      removedSessions: cleaned.removedSessions,
+      removedWorkspaces: cleaned.removedWorkspaces,
+      freedBytes: Math.max(0, beforeStats.totalBytes - afterStats.totalBytes),
+      stats: afterStats,
+    }
   }
 }
 

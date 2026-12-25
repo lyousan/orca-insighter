@@ -6,7 +6,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-![Version](https://img.shields.io/badge/version-0.3.0-3b82f6?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.4.0-3b82f6?style=flat-square)
 ![Orca](https://img.shields.io/badge/Orca-%3E%3D1.4.300-14b8a6?style=flat-square)
 ![Agents](https://img.shields.io/badge/agents-Codex%20%7C%20Antigravity%20%7C%20Pi-8b5cf6?style=flat-square)
 ![Privacy](https://img.shields.io/badge/privacy-local--only-10b981?style=flat-square)
@@ -29,7 +29,7 @@ Insighter for Orca turns raw local agent logs from **Codex**, **Antigravity (`ag
 - **Normalized Token Accounting** across Codex, Antigravity, and Pi into **Uncached Input / Cache Read / Cache Write / Output** (with optional reasoning note). Cache hit rate is calculated consistently as:
   `cacheRead / (uncachedInput + cacheRead + cacheWrite)`
 - **Time Breakdown** splitting **Wall time**, **Active** (reported duration or ≤120s step deltas), and **Wait** (wall minus active approximation).
-- **Responsive SpaceSniffer Disk Treemap** — 2-level nested squarified treemap (`du -d 2 -k`) paired with Git diff stats (`+insertions / -deletions`, changed/untracked files) and a disk size trend sparkline. Uses `ResizeObserver` to reflow smoothly whenever you drag the Orca sidebar narrower or wider — including hidden-tab recovery and narrow sidebars down below `220px`.
+- **Space / Changes Dual Sub-Views & SpaceSniffer Treemaps** — Keeps a persistent `Workspace size` + `Code changes` summary row and splits details into switchable **Space** (`du -d 2 -k` 2-level nested squarified treemap + disk trend sparkline) and **Changes** (`source`/`test`/`doc` breakdown + directory-grouped `changeTree` SpaceSniffer treemap covering tracked and untracked text files). Uses `ResizeObserver` to reflow smoothly whenever you drag the Orca sidebar narrower or wider — including hidden-tab recovery and narrow sidebars down below `220px`.
 - **Dimension Rankings** across **Agent**, **Model**, **Worktree**, and **Session** with click-to-filter integration.
 
 <p align="center">
@@ -123,34 +123,40 @@ Status page: <https://onorca.dev/plugins/lyousan/orca-insighter>
 
 ## MCP Server (`orca-insighter`)
 
-The bundled zero-dependency stdio JSON-RPC 2.0 MCP server (`node bin/orca-insighter-mcp.mjs`) supports both newline-delimited JSON and `Content-Length` framing, exposing 7 read-only tools:
+The bundled zero-dependency stdio JSON-RPC 2.0 MCP server (`node bin/orca-insighter-mcp.mjs`) supports both newline-delimited JSON and `Content-Length` framing, exposing 10 strictly read-only tools:
 
 | Tool | Description | Key Parameters |
 | --- | --- | --- |
-| `insight_overview` | Normalized token/cache/time KPIs, rankings & filter options | `scope`, `workspacePath`, `days`, `agents`, `model`, `worktree`, `sessionId` |
-| `insight_sessions` | Sessions with lifecycle status, confidence, peak Context & curve | `scope`, `days`, `agents`, `statuses`, `confidences`, `sort`, `limit` |
+| `insight_catalog` | Discover Orca projects & workspaces (registry + live + logs) | `days`, `force` |
+| `insight_overview` | Token/cache KPIs, est. API cost, turn timing, parallelism, rankings & activity | `scope`, `projectId`, `workspacePath`, `dateRange`, `tzOffsetMin`, `days`, `agents`, `model`, `worktree`, `sessionId` |
+| `insight_activity` | Token activity heatmap & stacked bar buckets | `scope`, `projectId`, `workspacePath`, `range`, `tzOffsetMin`, `days`, `agents`, `model`, `worktree`, `sessionId` |
+| `insight_sessions` | Sessions with title, status, confidence, est. cost, turn timing & peak Context | `scope`, `projectId`, `dateRange`, `tzOffsetMin`, `days`, `agents`, `statuses`, `confidences`, `sort`, `limit` |
 | `insight_session_context` | SpaceSniffer-style Context breakdown (no raw prose) | `sessionId` (required), `provider`, `days` |
-| `insight_runs` | Orchestration Runs with exact/inferred/unlinked counts | `scope`, `workspacePath`, `limit`, `force` |
+| `insight_runs` | Orchestration & standalone session subagent runs (`source="session"`) | `scope`, `projectId`, `workspacePath`, `dateRange`, `tzOffsetMin`, `days`, `limit`, `force` |
 | `insight_run_retro` | Run retrospective, Role×Model matrix, bottlenecks & gates | `runId` (required), `presetMode`, `confidences`, `includeGraph`, `force` |
-| `insight_requests` | Cursor-paginated per-request metrics & context deltas | `scope`, `days`, `agents`, `sessionId`, `sessionIds`, `sort`, `cursor`, `limit` |
-| `insight_worktree_space` | Git diff stats & optional 2-level disk usage breakdown | `workspacePath`, `includeDisk`, `force` |
+| `insight_requests` | Cursor-paginated per-request metrics, est. cost, `tokensPerSec` & context deltas | `scope`, `projectId`, `dateRange`, `tzOffsetMin`, `days`, `agents`, `sessionId`, `sessionIds`, `sort`, `cursor`, `limit` |
+| `insight_worktree_space` | Git diff stats, `source`/`test`/`doc` breakdown, directory-grouped `changeTree` & optional 2-level disk usage | `workspacePath`, `includeDisk`, `force` |
+| `insight_storage` | Read-only global archive size & missing-workspace diagnostics | `force` |
 
 ## CLI Reference
 
 ```bash
 node bin/orca-insighter.mjs help
 node bin/orca-insighter.mjs status --json
-node bin/orca-insighter.mjs overview --scope workspace
-node bin/orca-insighter.mjs sessions --sort context_peak --limit 20
+node bin/orca-insighter.mjs catalog --json
+node bin/orca-insighter.mjs overview --scope project --project <id|name> --range 7d
+node bin/orca-insighter.mjs activity --range 30d --scope all
+node bin/orca-insighter.mjs sessions --sort cost_desc --limit 20
 node bin/orca-insighter.mjs context <sessionId> --provider codex
-node bin/orca-insighter.mjs runs
+node bin/orca-insighter.mjs runs --range 7d
 node bin/orca-insighter.mjs run <runId> --preset auto        # add --full for Tree & Timeline
-node bin/orca-insighter.mjs requests --sort tokens_desc --limit 20
+node bin/orca-insighter.mjs requests --sort cost_desc --limit 20
 node bin/orca-insighter.mjs space --disk
+node bin/orca-insighter.mjs storage                          # CLI-only: add --clean <mode>
 node bin/orca-insighter.mjs prompt                           # print coordinator best-practice prompt
 ```
 
-Common flags: `--json`, `--scope <workspace|all>`, `--workspace <path>`, `--days <n>`, `--agents <csv>`, `--statuses <csv>`, `--confidences <csv>`, `--model <name>`, `--worktree <path>`, `--session <id>`, `--sort <mode>`, `--limit <n>`, `--cursor <token>`, `--force`.
+Common flags: `--json`, `--scope <workspace|project|all>`, `--project <id|name>`, `--workspace <path>`, `--range <today|24h|yesterday|7d|30d|all>`, `--tz-offset <min>`, `--days <n>`, `--agents <csv>`, `--statuses <csv>`, `--confidences <csv>`, `--model <name>`, `--worktree <path>`, `--session <id>`, `--sort <mode>`, `--limit <n>`, `--cursor <token>`, `--clean <all|older_than_7d|older_than_30d|missing_workspaces>`, `--global-dir <path|none>`, `--force`.
 
 ## Orchestration Best Practices
 

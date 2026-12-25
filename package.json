@@ -1,6 +1,6 @@
 {
   "name": "orca-insighter",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Multi-agent orchestration tree, timeline, and per-request usage insights for Orca (Codex, Antigravity, Pi).",

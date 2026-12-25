@@ -16,6 +16,24 @@ import { parsePiFile } from '../collectors/parsers/pi'
 const SKIP_DIRS = new Set(['.system_generated', 'steps', 'scratch', 'node_modules', '.git'])
 const MAX_DISCOVER_CONCURRENCY = 16
 const MAX_PARSE_CONCURRENCY = 6
+const MAX_DELTA_LOG_ENTRIES = 64
+
+export interface RefreshFileTarget {
+  filePath: string
+  provider: AgentProvider
+}
+
+export interface IncrementalRefreshResult extends RefreshResult {
+  changed: boolean
+  requestsChanged: boolean
+  addedRequests: number
+  evictedFiles: number
+}
+
+export type RequestsDeltaSince =
+  | { kind: 'unchanged' }
+  | { kind: 'reset' }
+  | { kind: 'delta'; fileStartIndices: Map<string, number> }
 
 export interface IndexRoots {
   codexDir: string
@@ -153,10 +171,16 @@ export class IndexStore {
   private readonly roots: IndexRoots
   private readonly entries = new Map<string, ParsedSessionFile>()
   private filesCache: readonly ParsedSessionFile[] | null = null
-  private inFlight: Promise<RefreshResult> | null = null
+  private opTail: Promise<void> = Promise.resolve()
+  private activeOps = 0
+  private refreshInFlight: Promise<IncrementalRefreshResult> | null = null
   private lastHistoryDays = 14
+  private indexedDaysHighWater = 0
+  private readonly deltaLog: Array<{ revision: number; appendedByFile: Map<string, number> }> = []
 
   public revision = 0
+  public requestsRevision = 0
+  public lastResetRevision = 0
   public lastScanAt: number | null = null
   public lastScanMs = 0
   public lastCacheHits = 0
@@ -167,7 +191,114 @@ export class IndexStore {
   }
 
   get inProgress(): boolean {
-    return this.inFlight !== null
+    return this.activeOps > 0
+  }
+
+  get indexedDays(): number {
+    return this.indexedDaysHighWater
+  }
+
+  markRequestsReset(): void {
+    this.requestsRevision++
+    this.lastResetRevision = this.requestsRevision
+    this.deltaLog.length = 0
+  }
+
+  getRequestsDeltaSince(sinceRevision: number): RequestsDeltaSince {
+    if (!Number.isFinite(sinceRevision) || sinceRevision < 0) return { kind: 'reset' }
+    if (sinceRevision >= this.requestsRevision) return { kind: 'unchanged' }
+    if (sinceRevision < this.lastResetRevision) return { kind: 'reset' }
+    if (this.deltaLog.length === 0 || this.deltaLog[0].revision > sinceRevision + 1) {
+      return { kind: 'reset' }
+    }
+    const fileStartIndices = new Map<string, number>()
+    for (const entry of this.deltaLog) {
+      if (entry.revision <= sinceRevision) continue
+      for (const [fp, startIdx] of entry.appendedByFile.entries()) {
+        const existing = fileStartIndices.get(fp)
+        fileStartIndices.set(fp, existing === undefined ? startIdx : Math.min(existing, startIdx))
+      }
+    }
+    return { kind: 'delta', fileStartIndices }
+  }
+
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    this.activeOps++
+    const run = this.opTail.then(fn, fn)
+    this.opTail = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run.finally(() => {
+      this.activeOps = Math.max(0, this.activeOps - 1)
+    })
+  }
+
+  private recordChangeSummary(
+    resetCache: boolean,
+    hadReset: boolean,
+    evictedCount: number,
+    changedFiles: number,
+    addedRequests: number,
+    appendedByFile: Map<string, number>
+  ): { changed: boolean; requestsChanged: boolean } {
+    const changed = resetCache || changedFiles > 0 || evictedCount > 0
+    if (changed) {
+      this.filesCache = null
+      this.revision++
+    }
+    let requestsChanged = false
+    if (resetCache || hadReset || evictedCount > 0) {
+      this.markRequestsReset()
+      requestsChanged = true
+    } else if (addedRequests > 0) {
+      this.requestsRevision++
+      this.deltaLog.push({ revision: this.requestsRevision, appendedByFile })
+      while (this.deltaLog.length > MAX_DELTA_LOG_ENTRIES) {
+        this.deltaLog.shift()
+      }
+      requestsChanged = true
+    }
+    return { changed, requestsChanged }
+  }
+
+  private classifyParsedDelta(
+    filePath: string,
+    prev: ParsedSessionFile | undefined,
+    next: ParsedSessionFile,
+    isAppend: boolean,
+    appendedByFile: Map<string, number>
+  ): { added: number; hadReset: boolean } {
+    if (prev && isAppend && next.requests.length >= prev.requests.length) {
+      if (next.session.parentSessionId !== prev.session.parentSessionId) {
+        return { added: next.requests.length - prev.requests.length, hadReset: true }
+      }
+      const added = next.requests.length - prev.requests.length
+      if (added > 0) {
+        const existing = appendedByFile.get(filePath)
+        appendedByFile.set(filePath, existing === undefined ? prev.requests.length : Math.min(existing, prev.requests.length))
+      }
+      return { added, hadReset: false }
+    }
+    if (!prev) {
+      const added = next.requests.length
+      if (next.session.parentSessionId) {
+        return { added, hadReset: true }
+      }
+      if (added > 0) {
+        appendedByFile.set(filePath, 0)
+      }
+      return { added, hadReset: false }
+    }
+    return { added: next.requests.length, hadReset: true }
+  }
+
+  private recomputeParseErrors(): number {
+    let parseErrors = 0
+    for (const entry of this.entries.values()) {
+      parseErrors += entry.parseErrors
+    }
+    return parseErrors
   }
 
   getFiles(): readonly ParsedSessionFile[] {
@@ -202,42 +333,66 @@ export class IndexStore {
     return { files: this.entries.size, sessions: sessions.size, requests, parseErrors }
   }
 
-  async refresh(historyDays: number, opts?: { force?: boolean }): Promise<RefreshResult> {
-    if (this.inFlight && !opts?.force) return this.inFlight
-    const run = this.doRefresh(historyDays, Boolean(opts?.force))
-    this.inFlight = run
+  async refresh(
+    historyDays: number,
+    opts?: { force?: boolean; maxFiles?: number }
+  ): Promise<IncrementalRefreshResult> {
+    if (this.refreshInFlight && !opts?.force) return this.refreshInFlight
+    const run = this.enqueue(() => this.doRefresh(historyDays, Boolean(opts?.force), opts?.maxFiles))
+    this.refreshInFlight = run
     try {
       return await run
     } finally {
-      if (this.inFlight === run) this.inFlight = null
+      if (this.refreshInFlight === run) this.refreshInFlight = null
     }
   }
 
-  private async doRefresh(historyDays: number, force: boolean): Promise<RefreshResult> {
+  async refreshFiles(
+    targets: readonly RefreshFileTarget[],
+    historyDays: number
+  ): Promise<IncrementalRefreshResult> {
+    return this.enqueue(() => this.doRefreshFiles(targets, historyDays))
+  }
+
+  private async doRefresh(
+    historyDays: number,
+    force: boolean,
+    maxFiles?: number
+  ): Promise<IncrementalRefreshResult> {
     const t0 = performance.now()
     const days = Math.max(1, Math.min(365, Math.round(historyDays)))
     const cutoffMs = Date.now() - days * 86_400_000
-    const resetCache = force || days > this.lastHistoryDays
+    const resetCache = force
+    const expanded = days > this.lastHistoryDays
     this.lastHistoryDays = days
+    this.indexedDaysHighWater = force ? days : Math.max(this.indexedDaysHighWater, days)
 
     if (resetCache) {
       this.entries.clear()
       this.filesCache = null
     }
 
-    const discovered: DiscoveredFile[] = []
+    const discoveredAll: DiscoveredFile[] = []
     await Promise.all([
-      discoverGeneric(this.roots.codexDir, 'codex', (n) => n.endsWith('.jsonl'), cutoffMs, discovered),
-      discoverGeneric(this.roots.piDir, 'pi', (n) => n.endsWith('.jsonl'), cutoffMs, discovered),
-      discoverAgyOrca(this.roots.agyOrcaDir, cutoffMs, discovered),
-      discoverAgyGemini(this.roots.agyGeminiDir, cutoffMs, discovered),
+      discoverGeneric(this.roots.codexDir, 'codex', (n) => n.endsWith('.jsonl'), cutoffMs, discoveredAll),
+      discoverGeneric(this.roots.piDir, 'pi', (n) => n.endsWith('.jsonl'), cutoffMs, discoveredAll),
+      discoverAgyOrca(this.roots.agyOrcaDir, cutoffMs, discoveredAll),
+      discoverAgyGemini(this.roots.agyGeminiDir, cutoffMs, discoveredAll),
     ])
+
+    let discovered = discoveredAll
+    if (typeof maxFiles === 'number' && maxFiles > 0 && discoveredAll.length > maxFiles) {
+      discovered = [...discoveredAll].sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, maxFiles)
+    }
 
     const seenPaths = new Set<string>()
     const toParse: Array<{ file: DiscoveredFile; prev: ParsedSessionFile | undefined; isAppend: boolean }> = []
+    const appendedByFile = new Map<string, number>()
     let reparsedFiles = 0
     let appendedFiles = 0
     let cacheHits = 0
+    let addedRequests = 0
+    let hadReset = false
 
     for (const file of discovered) {
       seenPaths.add(file.filePath)
@@ -260,6 +415,9 @@ export class IndexStore {
         } else {
           next = await parseAgyFile(file.filePath, { mtimeMs: file.mtimeMs, size: file.size }, isAppend ? prev : undefined)
         }
+        const cls = this.classifyParsedDelta(file.filePath, prev, next, isAppend, appendedByFile)
+        addedRequests += cls.added
+        if (cls.hadReset) hadReset = true
         this.entries.set(file.filePath, next)
         if (isAppend) appendedFiles++
         else reparsedFiles++
@@ -280,15 +438,15 @@ export class IndexStore {
       }
     }
 
-    if (resetCache || reparsedFiles > 0 || appendedFiles > 0 || evictedCount > 0) {
-      this.filesCache = null
-      this.revision++
-    }
-
-    let parseErrors = 0
-    for (const entry of this.entries.values()) {
-      parseErrors += entry.parseErrors
-    }
+    const summary = this.recordChangeSummary(
+      resetCache,
+      hadReset || (expanded && reparsedFiles + appendedFiles > 0),
+      evictedCount,
+      reparsedFiles + appendedFiles,
+      addedRequests,
+      appendedByFile
+    )
+    const parseErrors = this.recomputeParseErrors()
 
     const lastScanMs = Math.round((performance.now() - t0) * 10) / 10
     const lastScanAt = Date.now()
@@ -305,6 +463,117 @@ export class IndexStore {
       appendedFiles,
       cacheHits,
       parseErrors,
+      changed: summary.changed,
+      requestsChanged: summary.requestsChanged,
+      addedRequests,
+      evictedFiles: evictedCount,
+    }
+  }
+
+  private async doRefreshFiles(
+    targets: readonly RefreshFileTarget[],
+    historyDays: number
+  ): Promise<IncrementalRefreshResult> {
+    if (targets.length === 0) {
+      return {
+        lastScanAt: this.lastScanAt ?? Date.now(),
+        lastScanMs: 0,
+        fileCount: this.entries.size,
+        reparsedFiles: 0,
+        appendedFiles: 0,
+        cacheHits: 0,
+        parseErrors: this.lastParseErrors,
+        changed: false,
+        requestsChanged: false,
+        addedRequests: 0,
+        evictedFiles: 0,
+      }
+    }
+    const t0 = performance.now()
+    const days = Math.max(1, Math.min(365, Math.round(historyDays)))
+    const cutoffMs = Date.now() - days * 86_400_000
+    const dedup = new Map<string, AgentProvider>()
+    for (const t of targets) {
+      if (t && t.filePath) dedup.set(t.filePath, t.provider)
+    }
+
+    const uniqueTargets = [...dedup.entries()].map(([filePath, provider]) => ({ filePath, provider }))
+    const appendedByFile = new Map<string, number>()
+    let reparsedFiles = 0
+    let appendedFiles = 0
+    let cacheHits = 0
+    let addedRequests = 0
+    let evictedCount = 0
+    let hadReset = false
+
+    await runPool(uniqueTargets, MAX_PARSE_CONCURRENCY, async ({ filePath, provider }) => {
+      let st: { isFile(): boolean; mtimeMs: number; size: number }
+      try {
+        st = await fs.stat(filePath)
+      } catch {
+        if (this.entries.delete(filePath)) {
+          evictedCount++
+        }
+        return
+      }
+      if (!st.isFile() || st.mtimeMs < cutoffMs) return
+
+      const prev = this.entries.get(filePath)
+      if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) {
+        cacheHits++
+        return
+      }
+
+      const isAppend = Boolean(prev && st.size > prev.size && st.size >= prev.byteOffset)
+      try {
+        let next: ParsedSessionFile
+        if (provider === 'codex') {
+          next = await parseCodexFile(filePath, { mtimeMs: st.mtimeMs, size: st.size }, isAppend ? prev : undefined)
+        } else if (provider === 'pi') {
+          next = await parsePiFile(filePath, { mtimeMs: st.mtimeMs, size: st.size }, isAppend ? prev : undefined)
+        } else {
+          next = await parseAgyFile(filePath, { mtimeMs: st.mtimeMs, size: st.size }, isAppend ? prev : undefined)
+        }
+        const cls = this.classifyParsedDelta(filePath, prev, next, isAppend, appendedByFile)
+        addedRequests += cls.added
+        if (cls.hadReset) hadReset = true
+        this.entries.set(filePath, next)
+        if (isAppend) appendedFiles++
+        else reparsedFiles++
+      } catch {
+        if (!prev) {
+          this.lastParseErrors++
+        }
+      }
+    })
+
+    const summary = this.recordChangeSummary(
+      false,
+      hadReset,
+      evictedCount,
+      reparsedFiles + appendedFiles,
+      addedRequests,
+      appendedByFile
+    )
+    const parseErrors = this.recomputeParseErrors()
+    const lastScanMs = Math.round((performance.now() - t0) * 10) / 10
+    const lastScanAt = Date.now()
+    this.lastScanAt = lastScanAt
+    this.lastScanMs = lastScanMs
+    this.lastParseErrors = parseErrors
+
+    return {
+      lastScanAt,
+      lastScanMs,
+      fileCount: this.entries.size,
+      reparsedFiles,
+      appendedFiles,
+      cacheHits,
+      parseErrors,
+      changed: summary.changed,
+      requestsChanged: summary.requestsChanged,
+      addedRequests,
+      evictedFiles: evictedCount,
     }
   }
 }

@@ -406,11 +406,14 @@ export const bodapiPreset: PresetAdapter = {
         : null
 
     const enrichedLanes = graph.timeline.lanes.map((lane) => {
+      if (lane.kind === 'subagent') return lane
       const pm = nodePresetMeta.get(lane.nodeId) ?? (lane.parentId ? nodePresetMeta.get(lane.parentId) : undefined)
       return pm ? { ...lane, presetMeta: { ...pm } } : lane
     })
 
-    const bottlenecks: RetroBottleneckRow[] = [...enrichedLanes]
+    const primaryLanes = enrichedLanes.filter((l) => l.kind !== 'subagent')
+    const bottleneckSource = primaryLanes.length > 0 ? primaryLanes : enrichedLanes
+    const bottlenecks: RetroBottleneckRow[] = [...bottleneckSource]
       .sort((a, b) => b.wallMs - a.wallMs || b.waitMs - a.waitMs || b.tokens - a.tokens)
       .slice(0, 8)
       .map((lane) => {

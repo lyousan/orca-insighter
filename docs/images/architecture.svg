@@ -37,7 +37,7 @@
 
   <!-- Header -->
   <text x="32" y="34" class="font" font-size="16" font-weight="700" fill="#f8fafc">Insighter for Orca — Local-First Architecture</text>
-  <text x="1088" y="34" text-anchor="end" class="font" font-size="11" fill="#64748b">v0.3.0 · Read-only trusted-worker · Zero external network calls</text>
+  <text x="1088" y="34" text-anchor="end" class="font" font-size="11" fill="#64748b">v0.4.0 · Read-only trusted-worker · Zero external network calls</text>
   <line x1="32" y1="48" x2="1088" y2="48" stroke="#1e293b" stroke-width="1" />
 
   <!-- Column Headers -->

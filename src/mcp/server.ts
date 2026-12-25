@@ -1,10 +1,11 @@
 /**
  * Zero-dependency stdio JSON-RPC 2.0 MCP server for Orca Insighter.
  * Supports both MCP newline-delimited JSON and LSP Content-Length framing.
- * Strictly writes ONLY JSON-RPC frames to stdout.
+ * Strictly read-only (no cleanup/write tools) and writes ONLY JSON-RPC frames to stdout.
  */
+import { normalizeDateRangePreset } from '../domain/activity'
 import type { AgentProvider, LinkConfidence, SessionStatus } from '../domain/model'
-import type { PresetMode, RequestsSort, SessionsSort } from '../protocol'
+import type { DateRangePreset, OverviewScope, PresetMode, RequestsSort, SessionsSort } from '../protocol'
 import type { InsighterService } from '../cli/runtime'
 
 export interface McpToolDef {
@@ -30,17 +31,54 @@ export interface JsonRpcResponse {
 const VALID_PROVIDERS = ['codex', 'agy', 'pi'] as const
 const VALID_STATUSES = ['active', 'waiting', 'completed', 'error'] as const
 const VALID_CONFS = ['exact', 'inferred', 'unlinked'] as const
+const VALID_SCOPES = ['workspace', 'project', 'all'] as const
+const VALID_DATE_RANGES = ['today', '24h', 'yesterday', '7d', '30d', 'all'] as const
 
 export const MCP_TOOLS: McpToolDef[] = [
   {
-    name: 'insight_overview',
-    description: 'Read normalized token/cache/time KPIs, rankings (agent/model/worktree/session), and filter options.',
+    name: 'insight_catalog',
+    description: 'List Orca projects and workspaces (from global archive registry, live worktrees, and discovered session logs) to discover projectId and workspacePath values.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        scope: { type: 'string', enum: ['workspace', 'all'] },
+        days: { type: 'integer', minimum: 1, maximum: 365 },
+        force: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'insight_overview',
+    description: 'Read normalized token/cache KPIs, estimated API cost, idle-excluded turn timing (llmMs/toolMs/inTurnWaitMs), multi-agent parallelism, dimension rankings (agent/model/worktree/session), filter options, and embedded activity series.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        scope: { type: 'string', enum: [...VALID_SCOPES] },
+        projectId: { type: 'string' },
         workspacePath: { type: 'string' },
+        dateRange: { type: 'string', enum: [...VALID_DATE_RANGES] },
+        tzOffsetMin: { type: 'integer', minimum: -840, maximum: 840 },
+        days: { type: 'integer', minimum: 1, maximum: 365 },
+        agents: { type: 'array', items: { type: 'string', enum: [...VALID_PROVIDERS] } },
+        model: { type: 'string' },
+        worktree: { type: 'string' },
+        sessionId: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'insight_activity',
+    description: 'Query token activity time-series buckets (GitHub-style heatmap and stacked bar buckets, peak, active buckets, estimated cost) for a date range and scope.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        scope: { type: 'string', enum: [...VALID_SCOPES] },
+        projectId: { type: 'string' },
+        workspacePath: { type: 'string' },
+        range: { type: 'string', enum: [...VALID_DATE_RANGES] },
+        tzOffsetMin: { type: 'integer', minimum: -840, maximum: 840 },
         days: { type: 'integer', minimum: 1, maximum: 365 },
         agents: { type: 'array', items: { type: 'string', enum: [...VALID_PROVIDERS] } },
         model: { type: 'string' },
@@ -51,27 +89,30 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_sessions',
-    description: 'List Codex/Agy/Pi sessions with lifecycle status, link confidence, peak Context, curve, and filter counts.',
+    description: 'List Codex/Agy/Pi sessions with title, lifecycle status, link confidence, estimated API cost, idle-excluded turn timing, peak Context, curve, and filter counts.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        scope: { type: 'string', enum: ['workspace', 'all'] },
+        scope: { type: 'string', enum: [...VALID_SCOPES] },
+        projectId: { type: 'string' },
         workspacePath: { type: 'string' },
+        dateRange: { type: 'string', enum: [...VALID_DATE_RANGES] },
+        tzOffsetMin: { type: 'integer', minimum: -840, maximum: 840 },
         days: { type: 'integer', minimum: 1, maximum: 365 },
         agents: { type: 'array', items: { type: 'string', enum: [...VALID_PROVIDERS] } },
         statuses: { type: 'array', items: { type: 'string', enum: [...VALID_STATUSES] } },
         confidences: { type: 'array', items: { type: 'string', enum: [...VALID_CONFS] } },
         model: { type: 'string' },
         worktree: { type: 'string' },
-        sort: { type: 'string', enum: ['time_desc', 'tokens_desc', 'context_peak', 'requests_desc'] },
+        sort: { type: 'string', enum: ['time_desc', 'tokens_desc', 'cost_desc', 'context_peak', 'requests_desc'] },
         limit: { type: 'integer', minimum: 1, maximum: 100 },
       },
     },
   },
   {
     name: 'insight_session_context',
-    description: 'Analyze Magpie/SpaceSniffer-style Context breakdown (prompts, tool defs, rules, skills, tool I/O, conversation, reasoning, top tools, compactions) for one session without returning raw prose.',
+    description: 'Analyze Magpie/SpaceSniffer-style read-only Context breakdown (prompts, tool defs, rules, skills, tool I/O, conversation, reasoning, top tools, compactions) for one session without returning raw prose.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -85,13 +126,17 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_runs',
-    description: 'List Orca orchestration Runs with worker and exact/inferred/unlinked link counts.',
+    description: 'List Orca orchestration Runs and standalone session subagent runs (source="session") with worker/subagent and exact/inferred/unlinked link counts.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        scope: { type: 'string', enum: ['workspace', 'all'] },
+        scope: { type: 'string', enum: [...VALID_SCOPES] },
+        projectId: { type: 'string' },
         workspacePath: { type: 'string' },
+        dateRange: { type: 'string', enum: [...VALID_DATE_RANGES] },
+        tzOffsetMin: { type: 'integer', minimum: -840, maximum: 840 },
+        days: { type: 'integer', minimum: 1, maximum: 365 },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
         force: { type: 'boolean' },
       },
@@ -99,7 +144,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_run_retro',
-    description: 'Fetch an orchestration Run retrospective (summary, role/ticket matrix, review/rework stats, top latency bottlenecks, gates). Returns compact payload by default; set includeGraph=true for full Tree & Timeline.',
+    description: 'Fetch an orchestration or standalone session-subagent Run retrospective (summary, role/ticket matrix, review/rework stats, top latency bottlenecks, gates). Returns compact payload by default; set includeGraph=true for full Tree & Timeline.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -115,20 +160,23 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_requests',
-    description: 'Query cursor-paginated per-request metrics (tokens, cache hit rate, duration, context delta).',
+    description: 'Query cursor-paginated per-request metrics (tokens, estimated API cost, cache hit rate, duration, tokensPerSec output throughput, and context delta).',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        scope: { type: 'string', enum: ['workspace', 'all'] },
+        scope: { type: 'string', enum: [...VALID_SCOPES] },
+        projectId: { type: 'string' },
         workspacePath: { type: 'string' },
+        dateRange: { type: 'string', enum: [...VALID_DATE_RANGES] },
+        tzOffsetMin: { type: 'integer', minimum: -840, maximum: 840 },
         days: { type: 'integer', minimum: 1, maximum: 365 },
         agents: { type: 'array', items: { type: 'string', enum: [...VALID_PROVIDERS] } },
         model: { type: 'string' },
         worktree: { type: 'string' },
         sessionId: { type: 'string' },
         sessionIds: { type: 'array', items: { type: 'string' } },
-        sort: { type: 'string', enum: ['time_desc', 'tokens_desc', 'duration_desc', 'context_spike'] },
+        sort: { type: 'string', enum: ['time_desc', 'tokens_desc', 'cost_desc', 'duration_desc', 'context_spike'] },
         cursor: { type: 'string' },
         limit: { type: 'integer', minimum: 1, maximum: 100 },
       },
@@ -136,13 +184,24 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_worktree_space',
-    description: 'Inspect Git diff stats and optional 2-level workspace disk space distribution (du -d 2 -k).',
+    description: 'Inspect Git diff stats, changeBreakdown (source/test/doc distribution), changeTree (directory/file change distribution), and optional 2-level workspace disk space distribution (du -d 2 -k).',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
         workspacePath: { type: 'string' },
         includeDisk: { type: 'boolean' },
+        force: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'insight_storage',
+    description: 'Inspect global persistent archive (~/.orca-insighter/) storage size, archived session/request counts, registered projects/workspaces, and missing-workspace diagnostics. Strictly read-only.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
         force: { type: 'boolean' },
       },
     },
@@ -165,6 +224,14 @@ function asBool(v: unknown): boolean | undefined {
   return typeof v === 'boolean' ? v : undefined
 }
 
+function asScope(v: unknown): OverviewScope | undefined {
+  return v === 'workspace' || v === 'project' || v === 'all' ? v : undefined
+}
+
+function asDateRange(v: unknown): DateRangePreset | undefined {
+  return normalizeDateRangePreset(v) ?? undefined
+}
+
 function asEnumArr<T extends string>(v: unknown, allowed: readonly T[]): T[] | undefined {
   if (!Array.isArray(v)) return undefined
   const out = v.filter((x): x is T => typeof x === 'string' && allowed.includes(x as T))
@@ -175,10 +242,31 @@ export function createMcpDispatcher(service: InsighterService) {
   async function dispatchTool(name: string, argsRaw: unknown): Promise<unknown> {
     const args = asRec(argsRaw)
     switch (name) {
+      case 'insight_catalog':
+        return service.getCatalog({
+          days: asNum(args.days),
+          force: asBool(args.force),
+        })
       case 'insight_overview':
         return service.getOverview({
-          scope: args.scope === 'workspace' || args.scope === 'all' ? args.scope : undefined,
+          scope: asScope(args.scope),
+          projectId: asStr(args.projectId),
           workspacePath: asStr(args.workspacePath),
+          dateRange: asDateRange(args.dateRange),
+          tzOffsetMin: asNum(args.tzOffsetMin),
+          days: asNum(args.days),
+          agents: asEnumArr<AgentProvider>(args.agents, VALID_PROVIDERS),
+          model: asStr(args.model) ?? null,
+          worktree: asStr(args.worktree) ?? null,
+          sessionId: asStr(args.sessionId) ?? null,
+        })
+      case 'insight_activity':
+        return service.getTokenActivity({
+          scope: asScope(args.scope),
+          projectId: asStr(args.projectId),
+          workspacePath: asStr(args.workspacePath),
+          range: asDateRange(args.range) ?? '7d',
+          tzOffsetMin: asNum(args.tzOffsetMin),
           days: asNum(args.days),
           agents: asEnumArr<AgentProvider>(args.agents, VALID_PROVIDERS),
           model: asStr(args.model) ?? null,
@@ -187,8 +275,11 @@ export function createMcpDispatcher(service: InsighterService) {
         })
       case 'insight_sessions':
         return service.getSessions({
-          scope: args.scope === 'workspace' || args.scope === 'all' ? args.scope : undefined,
+          scope: asScope(args.scope),
+          projectId: asStr(args.projectId),
           workspacePath: asStr(args.workspacePath),
+          dateRange: asDateRange(args.dateRange),
+          tzOffsetMin: asNum(args.tzOffsetMin),
           days: asNum(args.days),
           agents: asEnumArr<AgentProvider>(args.agents, VALID_PROVIDERS),
           statuses: asEnumArr<SessionStatus>(args.statuses, VALID_STATUSES),
@@ -212,8 +303,12 @@ export function createMcpDispatcher(service: InsighterService) {
       }
       case 'insight_runs':
         return service.getRuns({
-          scope: args.scope === 'workspace' || args.scope === 'all' ? args.scope : undefined,
+          scope: asScope(args.scope),
+          projectId: asStr(args.projectId),
           workspacePath: asStr(args.workspacePath),
+          dateRange: asDateRange(args.dateRange),
+          tzOffsetMin: asNum(args.tzOffsetMin),
+          days: asNum(args.days),
           limit: asNum(args.limit),
           force: asBool(args.force),
         })
@@ -236,8 +331,11 @@ export function createMcpDispatcher(service: InsighterService) {
           ? args.sessionIds.filter((s): s is string => typeof s === 'string' && s.length > 0)
           : undefined
         return service.getRequests({
-          scope: args.scope === 'workspace' || args.scope === 'all' ? args.scope : undefined,
+          scope: asScope(args.scope),
+          projectId: asStr(args.projectId),
           workspacePath: asStr(args.workspacePath),
+          dateRange: asDateRange(args.dateRange),
+          tzOffsetMin: asNum(args.tzOffsetMin),
           days: asNum(args.days),
           agents: asEnumArr<AgentProvider>(args.agents, VALID_PROVIDERS),
           model: asStr(args.model) ?? null,
@@ -253,6 +351,10 @@ export function createMcpDispatcher(service: InsighterService) {
         return service.getWorktreeSpace({
           workspacePath: asStr(args.workspacePath),
           includeDisk: asBool(args.includeDisk),
+          force: asBool(args.force),
+        })
+      case 'insight_storage':
+        return service.getStorageStats({
           force: asBool(args.force),
         })
       default:
@@ -286,7 +388,7 @@ export function createMcpDispatcher(service: InsighterService) {
         result: {
           protocolVersion,
           capabilities: { tools: {} },
-          serverInfo: { name: 'orca-insighter', version: '0.3.0' },
+          serverInfo: { name: 'orca-insighter', version: '0.4.0' },
         },
       }
     }

@@ -5,9 +5,12 @@ import { PassThrough } from 'node:stream'
 import { assert, test } from 'orca/testing'
 import { runCli } from '../src/cli/cli'
 import { InsighterService } from '../src/cli/runtime'
+import { startOfLocalDayUtc } from '../src/domain/activity'
+import type { ParsedSessionFile } from '../src/domain/model'
 import { createMcpDispatcher, MCP_TOOLS, startStdioMcpServer, type JsonRpcResponse } from '../src/mcp/server'
 import { OrcaCliCollector } from '../src/worker/collectors/orca-cli'
 import { WorktreeSpaceCollector } from '../src/worker/collectors/worktree-space'
+import { GlobalArchiveStore } from '../src/worker/store/global-store'
 
 const FIXTURES = path.resolve(process.cwd(), 'test/fixtures')
 
@@ -114,7 +117,10 @@ function makeFixtureService(tmp: string): InsighterService {
       }
     }
     if (args.includes('rev-parse')) return { ok: true, stdout: 'main\n' }
-    if (args.includes('--shortstat')) return { ok: true, stdout: ' 1 file changed, 5 insertions(+), 1 deletion(-)\n' }
+    if (args.includes('--cached')) return { ok: true, stdout: '' }
+    if (args.includes('--numstat') || args.includes('--shortstat')) {
+      return { ok: true, stdout: '5\t1\tsrc/a.ts\n 1 file changed, 5 insertions(+), 1 deletion(-)\n' }
+    }
     if (args.includes('--porcelain')) return { ok: true, stdout: ' M src/a.ts\n' }
     return { ok: false, stdout: '' }
   })
@@ -133,7 +139,7 @@ function makeFixtureService(tmp: string): InsighterService {
   })
 }
 
-test('MCP dispatcher serves initialize, tools/list, all 7 tools, and error envelopes cleanly', async () => {
+test('MCP dispatcher serves initialize, tools/list, all 10 read-only tools, and error envelopes cleanly', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-mcp-test-'))
   try {
     const svc = makeFixtureService(tmp)
@@ -151,10 +157,11 @@ test('MCP dispatcher serves initialize, tools/list, all 7 tools, and error envel
 
     const list = await mcp.handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/list' })
     const tools = (list?.result as { tools: typeof MCP_TOOLS }).tools
-    assert.equal(tools.length, 7)
+    assert.equal(tools.length, 10)
     for (const t of tools) {
       assert.ok(t.name.startsWith('insight_'))
       assert.equal(t.inputSchema.type, 'object')
+      assert.ok(!/clean|delete|purge|remove/i.test(t.name), `MCP must stay strictly read-only, got ${t.name}`)
     }
 
     const callTool = async (name: string, args: Record<string, unknown> = {}) => {
@@ -168,13 +175,27 @@ test('MCP dispatcher serves initialize, tools/list, all 7 tools, and error envel
       return r
     }
 
-    const ov = await callTool('insight_overview', { scope: 'all', agents: ['codex', 'pi'] })
+    const cat = await callTool('insight_catalog')
+    assert.equal(cat.isError, false)
+    const catData = JSON.parse(cat.content[0].text)
+    assert.ok(Array.isArray(catData.projects))
+    assert.ok(Array.isArray(catData.workspaces))
+    assertNoUndefined(catData)
+
+    const ov = await callTool('insight_overview', { scope: 'all', dateRange: 'all', agents: ['codex', 'pi'] })
     assert.equal(ov.isError, false)
     const ovData = JSON.parse(ov.content[0].text)
     assert.equal(ovData.kpis.sessionCount, 2)
     assertNoUndefined(ovData)
 
-    const ss = await callTool('insight_sessions', { scope: 'all' })
+    const act = await callTool('insight_activity', { scope: 'all', range: '7d' })
+    assert.equal(act.isError, false)
+    const actData = JSON.parse(act.content[0].text)
+    assert.equal(actData.range, '7d')
+    assert.ok(Array.isArray(actData.heatmapBuckets))
+    assertNoUndefined(actData)
+
+    const ss = await callTool('insight_sessions', { scope: 'all', dateRange: 'all' })
     assert.equal(ss.isError, false)
     const ssData = JSON.parse(ss.content[0].text)
     assert.equal(ssData.totalMatched, 3)
@@ -187,7 +208,7 @@ test('MCP dispatcher serves initialize, tools/list, all 7 tools, and error envel
     assert.equal(ctxData.sessionId, 'sess_codex_001')
     assertNoUndefined(ctxData)
 
-    const runs = await callTool('insight_runs', { scope: 'all' })
+    const runs = await callTool('insight_runs', { scope: 'all', dateRange: 'all' })
     assert.equal(runs.isError, false)
     const runsData = JSON.parse(runs.content[0].text)
     assert.equal(runsData.runs[0].runId, 'run_m1')
@@ -204,7 +225,7 @@ test('MCP dispatcher serves initialize, tools/list, all 7 tools, and error envel
     assert.equal(retroFull.isError, false)
     assert.equal('tree' in JSON.parse(retroFull.content[0].text), true)
 
-    const reqs = await callTool('insight_requests', { scope: 'all', limit: 5 })
+    const reqs = await callTool('insight_requests', { scope: 'all', dateRange: 'all', limit: 5 })
     assert.equal(reqs.isError, false)
     assert.ok(JSON.parse(reqs.content[0].text).totalMatched >= 4)
 
@@ -213,7 +234,17 @@ test('MCP dispatcher serves initialize, tools/list, all 7 tools, and error envel
     const spData = JSON.parse(sp.content[0].text)
     assert.equal(spData.diskBytes, 1000 * 1024)
     assert.ok(spData.diskBreakdown.length >= 1)
+    assert.ok(Array.isArray(spData.changeBreakdown) && spData.changeBreakdown.length >= 1)
+    assert.equal(spData.changeBreakdown[0].key, 'source')
+    assert.ok(Array.isArray(spData.changeTree) && spData.changeTree.length >= 1)
+    assert.equal(spData.changeTree[0].relPath, 'src')
     assertNoUndefined(spData)
+
+    const st = await callTool('insight_storage')
+    assert.equal(st.isError, false)
+    const stData = JSON.parse(st.content[0].text)
+    assert.equal(stData.archivedSessions, 0)
+    assertNoUndefined(stData)
 
     const missing = await callTool('insight_session_context', { sessionId: 'does_not_exist' })
     assert.equal(missing.isError, true)
@@ -270,7 +301,7 @@ test('MCP stdio transport supports both newline-delimited JSON and Content-Lengt
   }
 })
 
-test('runCli serves status, overview, sessions, context, runs, run, requests, space, prompt, and error exits', async () => {
+test('runCli serves catalog, status, overview, activity, sessions, context, runs, run, requests, space, storage, prompt, and error exits', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-cli-test-'))
   try {
     const svc = makeFixtureService(tmp)
@@ -279,13 +310,22 @@ test('runCli serves status, overview, sessions, context, runs, run, requests, sp
     assert.equal(status.exitCode, 0)
     assert.equal(JSON.parse(status.stdout).indexedFiles, 3)
 
-    const ov = await runCli(['overview', '--scope=all', '--agents', 'codex,pi', '--json'], { service: svc })
+    const cat = await runCli(['catalog', '--json'], { service: svc })
+    assert.equal(cat.exitCode, 0)
+    assert.ok(Array.isArray(JSON.parse(cat.stdout).workspaces))
+
+    const ov = await runCli(['overview', '--scope=all', '--range', 'all', '--agents', 'codex,pi', '--json'], { service: svc })
     assert.equal(ov.exitCode, 0)
     assert.equal(JSON.parse(ov.stdout).kpis.sessionCount, 2)
 
-    const ovTxt = await runCli(['overview', '--scope', 'all'], { service: svc })
+    const ovTxt = await runCli(['overview', '--scope', 'all', '--range', 'all'], { service: svc })
     assert.equal(ovTxt.exitCode, 0)
     assert.ok(ovTxt.stdout.includes('Overview'))
+    assert.ok(ovTxt.stdout.includes('Activity'))
+
+    const act = await runCli(['activity', '--range', '7d', '--scope', 'all', '--json'], { service: svc })
+    assert.equal(act.exitCode, 0)
+    assert.equal(JSON.parse(act.stdout).range, '7d')
 
     const sess = await runCli(['sessions', '--scope', 'all', '--json'], { service: svc })
     assert.equal(sess.exitCode, 0)
@@ -315,14 +355,287 @@ test('runCli serves status, overview, sessions, context, runs, run, requests, sp
     assert.equal(sp.exitCode, 0)
     assert.equal(JSON.parse(sp.stdout).diskBytes, 1000 * 1024)
 
+    const spTxt = await runCli(['space', '--disk'], { service: svc })
+    assert.equal(spTxt.exitCode, 0)
+    assert.ok(spTxt.stdout.includes('Changes:'))
+    assert.ok(spTxt.stdout.includes('source'))
+
+    const st = await runCli(['storage', '--json'], { service: svc })
+    assert.equal(st.exitCode, 0)
+    assert.equal(JSON.parse(st.stdout).archivedSessions, 0)
+
     const pr = await runCli(['prompt'], { service: svc })
     assert.equal(pr.exitCode, 0)
     assert.ok(pr.stdout.includes('orca-insighter'))
     assert.ok(pr.stdout.includes('<!-- meta:'))
+    assert.ok(!pr.stdout.includes('Git diff face'))
+
+    const badScope = await runCli(['overview', '--scope', 'invalid'], { service: svc })
+    assert.equal(badScope.exitCode, 1)
+    assert.ok(badScope.stderr.includes('Invalid --scope'))
+
+    const badRange = await runCli(['activity', '--range', '999d'], { service: svc })
+    assert.equal(badRange.exitCode, 1)
+    assert.ok(badRange.stderr.includes('Invalid --range'))
+
+    const badClean = await runCli(['storage', '--clean', 'nope'], { service: svc })
+    assert.equal(badClean.exitCode, 1)
+    assert.ok(badClean.stderr.includes('Invalid --clean'))
 
     const bad = await runCli(['unknown-cmd'], { service: svc })
     assert.equal(bad.exitCode, 1)
     assert.ok(bad.stderr.includes('Unknown command'))
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('InsighterService serves session subagent runs via getRuns and getRunGraph', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-cli-session-run-'))
+  try {
+    const codexDir = path.join(tmp, 'codex')
+    fs.mkdirSync(codexDir, { recursive: true })
+    const now = Date.now()
+    const writeCodex = (fileName: string, id: string, parentId: string | null, title: string, offsetMs: number) => {
+      const ts1 = new Date(now - offsetMs).toISOString()
+      const ts2 = new Date(now - offsetMs + 10_000).toISOString()
+      const meta: Record<string, unknown> = { id, cwd: '/workspace/demo-repo', title }
+      if (parentId) meta.parent_thread_id = parentId
+      fs.writeFileSync(
+        path.join(codexDir, fileName),
+        [
+          JSON.stringify({ timestamp: ts1, type: 'session_meta', payload: meta }),
+          JSON.stringify({ timestamp: ts1, type: 'turn_context', payload: { model: 'gpt-5', cwd: '/workspace/demo-repo' } }),
+          JSON.stringify({
+            timestamp: ts2,
+            type: 'event_msg',
+            payload: {
+              type: 'token_count',
+              info: {
+                total_token_usage: { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 150, total_tokens: 1150 },
+                last_token_usage: { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 150, total_tokens: 1150 },
+                model_context_window: 200000,
+              },
+            },
+          }),
+        ].join('\n') + '\n',
+        'utf8'
+      )
+    }
+    writeCodex('r.jsonl', 'cli_root', null, 'CLI Root', 90_000)
+    writeCodex('c.jsonl', 'cli_child', 'cli_root', 'CLI Subagent', 70_000)
+
+    const emptyCli = new OrcaCliCollector(async () => ({ ok: true, result: { worktrees: [], runs: [], workers: [] } }))
+    const emptySpace = new WorktreeSpaceCollector(async () => ({ ok: false, stdout: '' }))
+    const svc = new InsighterService({
+      roots: {
+        codexDir,
+        piDir: path.join(tmp, 'missing-pi'),
+        agyOrcaDir: path.join(tmp, 'missing-agy'),
+        agyGeminiDir: path.join(tmp, 'missing-gem'),
+      },
+      cli: emptyCli,
+      worktreeSpace: emptySpace,
+      defaultWorkspacePath: '/workspace/demo-repo',
+    })
+
+    const runs = await svc.getRuns({ scope: 'workspace' })
+    assert.equal(runs.runs.length, 1)
+    assert.equal(runs.runs[0].runId, 'session:cli_root')
+    assert.equal(runs.runs[0].source, 'session')
+    assertNoUndefined(runs)
+
+    const compact = await svc.getRunGraph({ runId: 'session:cli_root', includeGraph: false })
+    assert.equal('tree' in compact, false)
+    assert.equal(compact.run.source, 'session')
+    assert.equal(compact.summary.subagentCount, 1)
+    assertNoUndefined(compact)
+
+    const full = await svc.getRunGraph({ runId: 'session:cli_root', includeGraph: true })
+    assert.equal('tree' in full, true)
+    if ('timeline' in full) {
+      assert.equal(full.timeline.lanes.length, 2)
+      assert.ok(full.timeline.lanes.some((l) => l.nodeId === 'sub:codex:cli_child' && l.depth === 1))
+    }
+    assertNoUndefined(full)
+
+    const sessionsByCost = await svc.getSessions({ scope: 'workspace', sort: 'cost_desc' })
+    assert.equal(sessionsByCost.sort, 'cost_desc')
+    assert.equal(sessionsByCost.items.length, 2)
+    assert.ok(typeof sessionsByCost.items[0].estimatedCostUsd === 'number')
+    assertNoUndefined(sessionsByCost)
+
+    const reqsByCost = await svc.getRequests({ scope: 'workspace', sort: 'cost_desc' })
+    assert.equal(reqsByCost.sort, 'cost_desc')
+    assert.ok(reqsByCost.items.length >= 2)
+    assert.ok(typeof reqsByCost.items[0].estimatedCostUsd === 'number')
+    assertNoUndefined(reqsByCost)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('InsighterService, CLI, and MCP integrate GlobalArchiveStore, project scope, dateRange, and CLI-only cleanup', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-cli-archive-'))
+  try {
+    const globalDataDir = path.join(tmp, 'global-archive')
+    const missingWsPath = '/workspace/arch-proj/wt-gone'
+    const yesterdayTs = startOfLocalDayUtc(Date.now(), 0) - 3_600_000
+
+    const archivedFile: ParsedSessionFile = {
+      filePath: '/logs/arch_sess_1.jsonl',
+      provider: 'codex',
+      mtimeMs: yesterdayTs,
+      size: 512,
+      byteOffset: 512,
+      parseErrors: 0,
+      session: {
+        provider: 'codex',
+        sessionId: 'arch_sess_1',
+        parentSessionId: null,
+        cwd: missingWsPath,
+        branch: 'feat/archive',
+        models: ['gpt-5'],
+        contextWindow: 100_000,
+        peakContextUsed: 12_000,
+        transcriptBytes: 512,
+        artifactsBytes: 0,
+        startedAt: yesterdayTs - 60_000,
+        endedAt: yesterdayTs,
+      },
+      requests: [
+        {
+          requestId: 'arch_sess_1:r0',
+          provider: 'codex',
+          sessionId: 'arch_sess_1',
+          timestamp: yesterdayTs - 1_000,
+          model: 'gpt-5',
+          inputTokens: 1_000,
+          outputTokens: 200,
+          cacheReadTokens: 100,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          durationMs: 1_000,
+          durationKind: 'reported',
+          contextUsed: 12_000,
+          summary: 'codex:step',
+        },
+      ],
+    }
+
+    const seeder = new GlobalArchiveStore(globalDataDir, { persistDebounceMs: 60_000 })
+    seeder.ingestLiveFiles([archivedFile], true)
+    seeder.syncRegistry(
+      [{ id: 'proj_arch', name: 'ArchiveProj', kind: 'git', path: '/workspace/arch-proj', hidden: false }],
+      [
+        {
+          id: 'ws_gone',
+          path: missingWsPath,
+          name: 'wt-gone',
+          branch: 'feat/archive',
+          projectId: 'proj_arch',
+          projectName: 'ArchiveProj',
+          kind: 'worktree',
+        },
+      ]
+    )
+    await seeder.flushNow()
+    seeder.dispose()
+
+    const emptyCli = new OrcaCliCollector(async () => ({ ok: true, result: { worktrees: [], runs: [], workers: [] } }))
+    const emptySpace = new WorktreeSpaceCollector(async () => ({ ok: false, stdout: '' }))
+    const svc = new InsighterService({
+      roots: {
+        codexDir: path.join(tmp, 'empty-codex'),
+        piDir: path.join(tmp, 'empty-pi'),
+        agyOrcaDir: path.join(tmp, 'empty-agy'),
+        agyGeminiDir: path.join(tmp, 'empty-gem'),
+      },
+      cli: emptyCli,
+      worktreeSpace: emptySpace,
+      defaultWorkspacePath: null,
+      globalDataDir,
+      refreshTtlMs: 0,
+    })
+
+    const mcp = createMcpDispatcher(svc)
+    const callTool = async (name: string, args: Record<string, unknown> = {}) => {
+      const res = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      })
+      const r = res?.result as { content: Array<{ type: string; text: string }>; isError: boolean }
+      assert.equal(r.isError, false, `${name} failed: ${r.content[0]?.text}`)
+      const data = JSON.parse(r.content[0].text)
+      assertNoUndefined(data, name)
+      return data
+    }
+
+    const cat = await callTool('insight_catalog')
+    assert.ok(cat.projects.some((p: { id: string }) => p.id === 'proj_arch'))
+    assert.ok(cat.workspaces.some((w: { id: string; path: string }) => w.id === 'ws_gone' && w.path === missingWsPath))
+
+    const ovYesterday = await callTool('insight_overview', {
+      scope: 'project',
+      projectId: 'proj_arch',
+      dateRange: 'yesterday',
+      tzOffsetMin: 0,
+    })
+    assert.equal(ovYesterday.kpis.sessionCount, 1)
+
+    const ovToday = await callTool('insight_overview', {
+      scope: 'project',
+      projectId: 'proj_arch',
+      dateRange: 'today',
+      tzOffsetMin: 0,
+    })
+    assert.equal(ovToday.kpis.sessionCount, 0)
+
+    const actAll = await callTool('insight_activity', {
+      scope: 'project',
+      projectId: 'proj_arch',
+      range: 'all',
+      tzOffsetMin: 0,
+    })
+    assert.equal(actAll.totalRequests, 1)
+
+    const sessAll = await callTool('insight_sessions', {
+      scope: 'project',
+      projectId: 'proj_arch',
+      dateRange: 'all',
+      tzOffsetMin: 0,
+    })
+    assert.equal(sessAll.totalMatched, 1)
+
+    const reqAll = await callTool('insight_requests', {
+      scope: 'project',
+      projectId: 'proj_arch',
+      dateRange: 'all',
+      tzOffsetMin: 0,
+    })
+    assert.equal(reqAll.totalMatched, 1)
+
+    await callTool('insight_runs', {
+      scope: 'project',
+      projectId: 'proj_arch',
+      dateRange: 'all',
+      tzOffsetMin: 0,
+    })
+
+    const stBefore = await callTool('insight_storage')
+    assert.equal(stBefore.archivedSessions, 1)
+    assert.equal(stBefore.missingWorkspaceCount, 1)
+    assert.ok(stBefore.totalBytes > 0)
+
+    const cleanedRes = await runCli(['storage', '--clean', 'missing_workspaces', '--json'], { service: svc })
+    assert.equal(cleanedRes.exitCode, 0)
+    const cleaned = JSON.parse(cleanedRes.stdout)
+    assert.equal(cleaned.removedSessions, 1)
+    assert.equal(cleaned.stats.archivedSessions, 0)
+    assert.equal(cleaned.stats.missingWorkspaceCount, 0)
+    assertNoUndefined(cleaned, 'storage_cleanup')
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

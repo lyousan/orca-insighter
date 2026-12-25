@@ -373,3 +373,74 @@ test('pi parser prefers session_info name over user prompt and extracts Orca TAS
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('parsers extract turn timing (LLM/tool/in-turn wait), exclude inter-turn idle, and capture Pi reportedCostUsd', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-turns-'))
+  try {
+    // 1. Codex: 2 turns separated by 2 hours of idle; tool call lasts 5s inside turn 1
+    const codexFile = path.join(tmp, 'codex-turns.jsonl')
+    fs.writeFileSync(
+      codexFile,
+      [
+        { timestamp: '2026-12-24T01:00:00.000Z', type: 'session_meta', payload: { id: 'ct1', cwd: '/w' } },
+        { timestamp: '2026-12-24T01:00:00.000Z', type: 'event_msg', payload: { type: 'task_started' } },
+        { timestamp: '2026-12-24T01:00:04.000Z', type: 'response_item', payload: { type: 'custom_tool_call', call_id: 'call_1', name: 'exec', input: 'ls' } },
+        { timestamp: '2026-12-24T01:00:09.000Z', type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: 'call_1', output: 'ok' } },
+        { timestamp: '2026-12-24T01:00:12.000Z', type: 'event_msg', payload: { type: 'task_complete' } },
+        // 2 hours idle gap
+        { timestamp: '2026-12-24T03:00:00.000Z', type: 'event_msg', payload: { type: 'task_started' } },
+        { timestamp: '2026-12-24T03:00:06.000Z', type: 'event_msg', payload: { type: 'task_complete' } },
+      ].map((o) => JSON.stringify(o)).join('\n') + '\n'
+    )
+    const cParsed = await parseCodexFile(codexFile, statOf(codexFile))
+    assert.equal(cParsed.turns?.length, 2)
+    assert.equal(cParsed.turns?.[0].llmMs, 7000)
+    assert.equal(cParsed.turns?.[0].toolMs, 5000)
+    assert.equal(cParsed.turns?.[0].inTurnWaitMs, 0)
+    assert.equal(cParsed.turns?.[1].llmMs, 6000)
+
+    // 2. Pi: user -> assistant(3s) -> toolResult(4s) -> assistant(2s stop, reported cost)
+    const piFile = path.join(tmp, 'pi-turns.jsonl')
+    fs.writeFileSync(
+      piFile,
+      [
+        { type: 'session', id: 'pt1', cwd: '/w', timestamp: '2026-12-24T01:00:00.000Z' },
+        { type: 'message', timestamp: '2026-12-24T01:00:00.000Z', message: { role: 'user', content: 'hi' } },
+        { type: 'message', id: 'a1', timestamp: '2026-12-24T01:00:03.000Z', message: { role: 'assistant', model: 'deepseek-v4.1-flash', stopReason: 'toolUse', durationMs: 3000, usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, cost: { total: 0.0123 } } } },
+        { type: 'message', timestamp: '2026-12-24T01:00:07.000Z', message: { role: 'toolResult', content: 'done', durationMs: 4000, timestamp: 1798074007000 } },
+        { type: 'message', id: 'a2', timestamp: '2026-12-24T01:00:09.000Z', message: { role: 'assistant', model: 'deepseek-v4.1-flash', stopReason: 'stop', durationMs: 2000, usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, cost: { total: 0.0045 } } } },
+      ].map((o) => JSON.stringify(o)).join('\n') + '\n'
+    )
+    const pParsed = await parsePiFile(piFile, statOf(piFile))
+    assert.equal(pParsed.turns?.length, 1)
+    assert.equal(pParsed.turns?.[0].llmMs, 5000)
+    assert.equal(pParsed.turns?.[0].toolMs, 4000)
+    assert.equal(pParsed.requests[0].reportedCostUsd, 0.0123)
+
+    // 3. Agy: USER_INPUT -> PLANNER_RESPONSE(ask_question) -> 30s wait -> GENERIC -> PLANNER_RESPONSE(stop)
+    const agyFile = path.join(tmp, 'brain', 'at1', '.system_generated', 'logs', 'transcript.jsonl')
+    fs.mkdirSync(path.dirname(agyFile), { recursive: true })
+    fs.writeFileSync(
+      agyFile,
+      [
+        { step_index: 0, type: 'USER_INPUT', created_at: '2026-12-24T01:00:00Z', content: 'go' },
+        { step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-24T01:00:05Z', model: 'gemini-4-neon', input_tokens: 100, cache_read_tokens: 0, output_tokens: 50, tool_calls: [{ name: 'ask_question' }] },
+        { step_index: 2, type: 'GENERIC', created_at: '2026-12-24T01:00:35Z', content: 'answer' },
+        { step_index: 3, type: 'PLANNER_RESPONSE', created_at: '2026-12-24T01:00:40Z', model: 'gemini-4-neon', input_tokens: 100, cache_read_tokens: 0, output_tokens: 50 },
+        // 3 hour idle gap before next turn
+        { step_index: 4, type: 'USER_INPUT', created_at: '2026-12-24T04:00:00Z', content: 'next' },
+        { step_index: 5, type: 'PLANNER_RESPONSE', created_at: '2026-12-24T04:00:04Z', model: 'gemini-4-neon', input_tokens: 100, cache_read_tokens: 0, output_tokens: 50, tool_calls: [{ name: 'run_command' }] },
+        { step_index: 6, type: 'GENERIC', created_at: '2026-12-24T04:00:14Z', content: 'ok' },
+        { step_index: 7, type: 'PLANNER_RESPONSE', created_at: '2026-12-24T04:00:18Z', model: 'gemini-4-neon', input_tokens: 100, cache_read_tokens: 0, output_tokens: 50 },
+      ].map((o) => JSON.stringify(o)).join('\n') + '\n'
+    )
+    const aParsed = await parseAgyFile(agyFile, statOf(agyFile))
+    assert.equal(aParsed.turns?.length, 2)
+    assert.equal(aParsed.turns?.[0].llmMs, 5000)
+    assert.equal(aParsed.turns?.[0].inTurnWaitMs, 35000)
+    assert.equal(aParsed.turns?.[1].llmMs, 14000)
+    assert.equal(aParsed.turns?.[1].toolMs, 4000)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})

@@ -6,7 +6,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-![Version](https://img.shields.io/badge/version-0.3.0-3b82f6?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.4.0-3b82f6?style=flat-square)
 ![Orca](https://img.shields.io/badge/Orca-%3E%3D1.4.300-14b8a6?style=flat-square)
 ![Agents](https://img.shields.io/badge/agents-Codex%20%7C%20Antigravity%20%7C%20Pi-8b5cf6?style=flat-square)
 ![Privacy](https://img.shields.io/badge/privacy-local--only-10b981?style=flat-square)
@@ -29,7 +29,7 @@
 - **跨 Agent 统一 Token 口径**：归一化为「**未命中输入 / 缓存读 / 缓存写 / 输出**」（含思考 Reasoning 提示）。缓存命中率统一计算为：
   `缓存读 / (未命中输入 + 缓存读 + 缓存写)`
 - **时间拆分**：展示总耗时（Wall）、工作中（Active，优先取报告耗时或 ≤120s 步间增量）与等待中（Wait，总耗时减工作耗时近似值）。
-- **响应式 SpaceSniffer 目录空间分布**：基于 `du -d 2 -k` 渲染 2 级嵌套矩形树图，结合 Git diff 改动统计（`+新增 / -删除`、改动/未跟踪文件数）与体积变化趋势线。通过 `ResizeObserver` 随 Orca 侧边栏宽度实时重排，支持隐藏 Tab 切回后自动校正，以及窄至 `<220px` 的侧边栏无溢出显示。
+- **空间 / 变更双子视图与 SpaceSniffer 树图**：顶部常驻「工作区体积 + 代码改动」概览，下方拆分为可切换的 **空间**（基于 `du -d 2 -k` 的 2 级目录磁盘分布图与体积趋势线）与 **变更**（`源码 / 测试 / 文档` 占比条 + 按二级目录分组的 `changeTree` 变更文件 SpaceSniffer 树图，含未跟踪文本文件行数）。通过 `ResizeObserver` 随 Orca 侧边栏宽度实时重排，支持隐藏 Tab 切回后自动校正，以及窄至 `<220px` 的侧边栏无溢出显示。
 - **多维度排行**：支持按 **Agent**、**模型**、**工作区**、**会话** 切换并点击联动筛选。
 
 <p align="center">
@@ -123,34 +123,40 @@ orca plugin install https://github.com/lyousan/orca-insighter.git
 
 ## MCP 服务（`orca-insighter`）
 
-内置零依赖 stdio JSON-RPC 2.0 MCP 服务（`node bin/orca-insighter-mcp.mjs`），兼容换行分隔 JSON 与 `Content-Length` 两种帧协议，提供 7 个只读工具：
+内置零依赖 stdio JSON-RPC 2.0 MCP 服务（`node bin/orca-insighter-mcp.mjs`），兼容换行分隔 JSON 与 `Content-Length` 两种帧协议，提供 10 个严格只读工具：
 
 | 工具名 | 功能 | 主要参数 |
 | --- | --- | --- |
-| `insight_overview` | Token/缓存/时间 KPI、维度排行与筛选项 | `scope`、`workspacePath`、`days`、`agents`、`model`、`worktree`、`sessionId` |
-| `insight_sessions` | 会话列表（状态、关联度、峰值 Context 与曲线） | `scope`、`days`、`agents`、`statuses`、`confidences`、`sort`、`limit` |
+| `insight_catalog` | 发现 Orca 项目与工作区目录（归档注册表 + 实时 + 日志） | `days`、`force` |
+| `insight_overview` | Token/缓存 KPI、估算成本、轮次耗时、并行度、维度排行与 activity 摘要 | `scope`、`projectId`、`workspacePath`、`dateRange`、`tzOffsetMin`、`days`、`agents`、`model`、`worktree`、`sessionId` |
+| `insight_activity` | 近期 Token 热力图与柱状图分桶数据 | `scope`、`projectId`、`workspacePath`、`range`、`tzOffsetMin`、`days`、`agents`、`model`、`worktree`、`sessionId` |
+| `insight_sessions` | 会话列表（标题、状态、关联度、估算成本、轮次耗时与峰值 Context） | `scope`、`projectId`、`dateRange`、`tzOffsetMin`、`days`、`agents`、`statuses`、`confidences`、`sort`、`limit` |
 | `insight_session_context` | SpaceSniffer 风格 Context 组成分析（不含正文） | `sessionId`（必填）、`provider`、`days` |
-| `insight_runs` | 编排记录列表及精确/推测/未关联统计 | `scope`、`workspacePath`、`limit`、`force` |
+| `insight_runs` | 编排记录与独立会话子代理运行（`source="session"`） | `scope`、`projectId`、`workspacePath`、`dateRange`、`tzOffsetMin`、`days`、`limit`、`force` |
 | `insight_run_retro` | 编排复盘、角色×模型矩阵、瓶颈与 Gate | `runId`（必填）、`presetMode`、`confidences`、`includeGraph`、`force` |
-| `insight_requests` | 游标分页的逐请求指标与 Context 增量 | `scope`、`days`、`agents`、`sessionId`、`sessionIds`、`sort`、`cursor`、`limit` |
-| `insight_worktree_space` | Git diff 统计与可选 2 级目录磁盘占用 | `workspacePath`、`includeDisk`、`force` |
+| `insight_requests` | 游标分页的逐请求指标、估算成本、`tokensPerSec` 与 Context 增量 | `scope`、`projectId`、`dateRange`、`tzOffsetMin`、`days`、`agents`、`sessionId`、`sessionIds`、`sort`、`cursor`、`limit` |
+| `insight_worktree_space` | Git diff 统计、`source`/`test`/`doc` 变更分布、目录分组 `changeTree` 与可选 2 级目录磁盘占用 | `workspacePath`、`includeDisk`、`force` |
+| `insight_storage` | 只读查看全局归档体积与缺失工作区诊断 | `force` |
 
 ## CLI 用法
 
 ```bash
 node bin/orca-insighter.mjs help
 node bin/orca-insighter.mjs status --json
-node bin/orca-insighter.mjs overview --scope workspace
-node bin/orca-insighter.mjs sessions --sort context_peak --limit 20
+node bin/orca-insighter.mjs catalog --json
+node bin/orca-insighter.mjs overview --scope project --project <id|name> --range 7d
+node bin/orca-insighter.mjs activity --range 30d --scope all
+node bin/orca-insighter.mjs sessions --sort cost_desc --limit 20
 node bin/orca-insighter.mjs context <sessionId> --provider codex
-node bin/orca-insighter.mjs runs
+node bin/orca-insighter.mjs runs --range 7d
 node bin/orca-insighter.mjs run <runId> --preset auto        # 加 --full 输出完整 Tree/Timeline
-node bin/orca-insighter.mjs requests --sort tokens_desc --limit 20
+node bin/orca-insighter.mjs requests --sort cost_desc --limit 20
 node bin/orca-insighter.mjs space --disk
+node bin/orca-insighter.mjs storage                          # 仅 CLI 支持 --clean <mode>
 node bin/orca-insighter.mjs prompt                           # 输出编排最佳实践 Prompt
 ```
 
-常用参数：`--json`、`--scope <workspace|all>`、`--workspace <path>`、`--days <n>`、`--agents <csv>`、`--statuses <csv>`、`--confidences <csv>`、`--model <name>`、`--worktree <path>`、`--session <id>`、`--sort <mode>`、`--limit <n>`、`--cursor <token>`、`--force`。
+常用参数：`--json`、`--scope <workspace|project|all>`、`--project <id|name>`、`--workspace <path>`、`--range <today|24h|yesterday|7d|30d|all>`、`--tz-offset <min>`、`--days <n>`、`--agents <csv>`、`--statuses <csv>`、`--confidences <csv>`、`--model <name>`、`--worktree <path>`、`--session <id>`、`--sort <mode>`、`--limit <n>`、`--cursor <token>`、`--clean <all|older_than_7d|older_than_30d|missing_workspaces>`、`--global-dir <path|none>`、`--force`。
 
 ## 编排最佳实践
 

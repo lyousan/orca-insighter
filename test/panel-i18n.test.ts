@@ -1,6 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { assert, test } from 'orca/testing'
+import { BEST_PRACTICE_PROMPT } from '../src/domain/best-practice-prompt'
+import { MCP_TOOLS } from '../src/mcp/server'
 
 const ROOT = process.cwd()
 const PANEL_PATH = path.join(ROOT, 'src/panel/index.html')
@@ -75,7 +77,7 @@ test('SpaceSniffer treemap observes resizes without hard-clamping narrow sidebar
   assert.ok(!body.includes('Math.max(220'), 'Expected renderSpaceSnifferTreemap not to hard-clamp width to 220px')
 })
 
-test('all plugin version declarations match 0.3.0', () => {
+test('all plugin version declarations match 0.4.0', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'orca-plugin.json'), 'utf8'))
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
   const worker = fs.readFileSync(path.join(ROOT, 'src/worker/index.ts'), 'utf8')
@@ -86,11 +88,11 @@ test('all plugin version declarations match 0.3.0', () => {
   const cliMatch = cli.match(/const VERSION = '([^']+)'/)
   const mcpMatch = mcp.match(/serverInfo:\s*\{\s*name:\s*'orca-insighter',\s*version:\s*'([^']+)'\s*\}/)
 
-  assert.equal(manifest.version, '0.3.0')
-  assert.equal(pkg.version, '0.3.0')
-  assert.equal(workerMatch?.[1], '0.3.0')
-  assert.equal(cliMatch?.[1], '0.3.0')
-  assert.equal(mcpMatch?.[1], '0.3.0')
+  assert.equal(manifest.version, '0.4.0')
+  assert.equal(pkg.version, '0.4.0')
+  assert.equal(workerMatch?.[1], '0.4.0')
+  assert.equal(cliMatch?.[1], '0.4.0')
+  assert.equal(mcpMatch?.[1], '0.4.0')
 })
 
 function readPngMeta(filePath: string): { width: number; height: number; bytes: number } {
@@ -143,9 +145,9 @@ test('overview cards default rankings before space with drag handles, persistenc
   const ovEnd = html.indexOf('<div class="footer num">', ovStart)
   const ovSlice = html.slice(ovStart, ovEnd)
   const cardIds = [...ovSlice.matchAll(/data-card-id="([^"]+)"/g)].map((m) => m[1])
-  assert.deepEqual(cardIds, ['tokens', 'time', 'rankings', 'space'])
+  assert.deepEqual(cardIds, ['tokens', 'activity', 'rankings', 'time', 'space'])
   const handleCount = (ovSlice.match(/class="card-drag-handle"/g) || []).length
-  assert.equal(handleCount, 4)
+  assert.equal(handleCount, 5)
   assert.ok(html.includes('ui:overviewCardOrder'), 'Expected overview card order persistence key')
 
   assert.ok(html.includes('reqLblRate'), 'Expected reqLblRate in request card rendering')
@@ -178,6 +180,9 @@ test('sticky header isolates workspace+tabs, agents use non-semantic logos, and 
   const headerHtml = html.slice(headerStart, headerEnd)
   const filterStripHtml = html.slice(filterStripStart, mainStart)
   assert.ok(headerHtml.includes('id="ws-context-bar"'), 'Expected #ws-context-bar inside #sticky-top')
+  assert.ok(headerHtml.includes('id="sel-project-mount"'), 'Expected #sel-project-mount inside #sticky-top')
+  assert.ok(headerHtml.includes('id="sel-workspace-mount"'), 'Expected #sel-workspace-mount inside #sticky-top')
+  assert.ok(headerHtml.includes('id="sel-daterange-mount"'), 'Expected #sel-daterange-mount inside #sticky-top')
   assert.ok(headerHtml.includes('class="tab-header-row"'), 'Expected .tab-header-row inside #sticky-top')
   for (const id of ['filter-bar', 'sess-filter-bar', 'orch-filter-bar', 'req-filter-bar']) {
     assert.ok(!headerHtml.includes(`id="${id}"`), `Expected #${id} outside #sticky-top`)
@@ -216,5 +221,298 @@ test('sticky header isolates workspace+tabs, agents use non-semantic logos, and 
     assert.ok(html.includes(def), `Expected severity helper ${def}`)
     const callCount = (html.match(new RegExp(`\\b${fn}\\(`, 'g')) || []).length
     assert.ok(callCount >= 2, `Expected severity helper ${fn} to be defined and called`)
+  }
+})
+
+test('requests list wires incremental auto-update helpers, fallback timer, and new-items banner', () => {
+  const html = fs.readFileSync(PANEL_PATH, 'utf8')
+  const { zh, en } = loadPanelDicts(html)
+  assert.ok('reqNewAbove' in zh && 'reqNewAbove' in en, 'Expected reqNewAbove in both zh and en dictionaries')
+  for (const sym of [
+    'syncRequestsIncremental',
+    'applyRequestsDelta',
+    'reconcileRequestsFull',
+    'reqFallbackTimer',
+    'knownRevision',
+    'requestsChanged',
+    'req-new-banner',
+    'req-card.is-new',
+    'reqNewAbove',
+  ]) {
+    assert.ok(html.includes(sym), `Expected ${sym} in src/panel/index.html`)
+  }
+})
+
+test('context severity thresholds calibrate 200K out of red and Overview wires searchable session dropdown', () => {
+  const html = fs.readFileSync(PANEL_PATH, 'utf8')
+  const { zh, en } = loadPanelDicts(html)
+
+  const ctxFnMatch = html.match(/function contextUsageLevel\(pct, usedTokens\)\s*\{[\s\S]*?\n      \}/)
+  const deltaFnMatch = html.match(/function contextDeltaLevel\(delta\)\s*\{[\s\S]*?\n      \}/)
+  assert.ok(ctxFnMatch, 'Expected contextUsageLevel function in src/panel/index.html')
+  assert.ok(deltaFnMatch, 'Expected contextDeltaLevel function in src/panel/index.html')
+
+  const contextUsageLevel = Function(`return (${ctxFnMatch![0]})`)() as (pct: number | null, usedTokens: number | null) => string
+  const contextDeltaLevel = Function(`return (${deltaFnMatch![0]})`)() as (delta: number | null) => string
+
+  assert.equal(contextUsageLevel(null, 100_000), 'good')
+  assert.equal(contextUsageLevel(null, 200_000), '')
+  assert.equal(contextUsageLevel(null, 300_000), 'warn')
+  assert.equal(contextUsageLevel(null, 500_000), 'err')
+  assert.equal(contextUsageLevel(73.5, 200_000), '')
+  assert.equal(contextUsageLevel(75, 204_000), 'warn')
+  assert.equal(contextUsageLevel(90, 245_000), 'err')
+  assert.equal(contextUsageLevel(50, 500_000), 'err')
+  assert.equal(contextUsageLevel(30, 300_000), 'warn')
+  assert.equal(contextDeltaLevel(20_000), '')
+  assert.equal(contextDeltaLevel(40_000), 'warn')
+  assert.equal(contextDeltaLevel(100_000), 'err')
+
+  const headerStart = html.indexOf('<header id="sticky-top"')
+  const headerEnd = html.indexOf('</header>', headerStart)
+  const filterBarStart = html.indexOf('<div id="filter-bar"')
+  const filterBarEnd = html.indexOf('<div id="sess-filter-bar"', filterBarStart)
+  assert.ok(headerStart >= 0 && headerEnd > headerStart && filterBarStart > headerEnd && filterBarEnd > filterBarStart)
+  assert.ok(!html.slice(headerStart, headerEnd).includes('id="sel-session-mount"'))
+  assert.ok(html.slice(filterBarStart, filterBarEnd).includes('id="sel-session-mount"'))
+  assert.ok(html.includes('const sessionSelect = createSearchableSelect('))
+  assert.ok(!html.includes('session-pill-wrap'))
+  assert.ok(!html.includes('session-filter-pill'))
+
+  for (const key of ['fltAllSessions', 'fltSearchSessions', 'fltNoSessionsTitle']) {
+    assert.ok(key in zh && key in en, `Expected ${key} in both zh and en dictionaries`)
+  }
+})
+
+test('flow timeline and gantt wire subagent lanes and unified session runs', () => {
+  const html = fs.readFileSync(PANEL_PATH, 'utf8')
+  const { zh, en } = loadPanelDicts(html)
+  for (const sym of [
+    'function orderGanttLanes(',
+    'function buildRunSelectItems(',
+    '.tl-lane.is-subagent',
+    '.feed-item.is-subagent',
+    'legSubagentActive',
+    "source === 'session'",
+  ]) {
+    assert.ok(html.includes(sym), `Expected ${sym} in src/panel/index.html`)
+  }
+  assert.ok(!html.includes('buildSessionSubagentTopo'), 'Expected obsolete buildSessionSubagentTopo to be removed')
+  assert.ok(!html.includes('applySessionTopoFallback'), 'Expected obsolete applySessionTopoFallback to be removed')
+  for (const key of [
+    'orchSourceOrcaBadge',
+    'orchSourceSessionBadge',
+    'orchSessionRunSublabel',
+    'orchRunStripSub',
+    'orchSessionStrip',
+    'orchSessionStripMeta',
+    'legSubagentActive',
+  ]) {
+    assert.ok(key in zh && key in en, `Expected ${key} in both zh and en dictionaries`)
+  }
+})
+
+test('panel wires API cost displays, turn/parallelism card, cost_desc sorts, and Settings pricing override editor', () => {
+  const html = fs.readFileSync(PANEL_PATH, 'utf8')
+  const { zh, en } = loadPanelDicts(html)
+  for (const sym of [
+    'kpi-total-cost',
+    'kpi-unmatched-pill',
+    'kpi-llm',
+    'kpi-tool',
+    'kpi-para-ratio',
+    'pricing-settings-card',
+    'btn-pricing-sync',
+    'insight.pricing',
+    'insight.refreshPricing',
+    'data-sesssort="cost_desc"',
+    'data-reqsort="cost_desc"',
+    'wt-change-dist',
+    'bar-cd-source',
+    'bar-cd-test',
+    'bar-cd-doc',
+  ]) {
+    assert.ok(html.includes(sym), `Expected ${sym} in src/panel/index.html`)
+  }
+  assert.ok(!html.includes('set-pricing-overrides'), 'Expected raw JSON pricing override textarea to be removed')
+  assert.ok(!html.includes('btn-pricing-save-ov'), 'Expected raw JSON pricing override save button to be removed')
+  for (const key of [
+    'sortCost',
+    'timeLlm',
+    'timeTool',
+    'paraTitle',
+    'paraRatio',
+    'pricingCardTitle',
+    'pricingSyncNow',
+    'pricingBtnResetOv',
+    'pricingMatchBuiltinAlias',
+    'pricingMatchIncludedFree',
+    'pricingErrObject',
+    'pricingPhInput',
+    'pricingPhOutput',
+    'pricingPhCacheRead',
+    'pricingPhCacheWrite',
+    'pricingReqShort',
+    'spaceChangeDist',
+    'changeCatSource',
+    'changeCatTest',
+    'changeCatDoc',
+    'changeFilesShort',
+    'aboutTimeHtml',
+  ]) {
+    assert.ok(key in zh && key in en, `Expected ${key} in both zh and en dictionaries`)
+  }
+
+  const applyLangMatch = html.match(/function applyLanguage\(nextPref\)\s*\{[\s\S]*?\n      \}/)
+  assert.ok(applyLangMatch, 'Expected function applyLanguage(nextPref) in src/panel/index.html')
+  const applyLangBody = applyLangMatch![0]
+  assert.ok(applyLangBody.includes('renderPricingSection(state.pricingData)'), 'Expected applyLanguage to re-render pricing section')
+  assert.ok(applyLangBody.includes('renderRequestsNewBanner()'), 'Expected applyLanguage to re-render requests new banner')
+  assert.ok(applyLangBody.includes('state.diagLoadFailed'), 'Expected applyLanguage to preserve translated diag load failure')
+})
+
+test('panel wires cascading project/workspace/date-range selectors and overview activity heatmap/bar card', () => {
+  const html = fs.readFileSync(PANEL_PATH, 'utf8')
+  const { zh, en } = loadPanelDicts(html)
+  for (const sym of [
+    'sel-project-mount',
+    'sel-workspace-mount',
+    'sel-daterange-mount',
+    'data-card-id="activity"',
+    'data-actview="heatmap"',
+    'data-actview="bar"',
+    'insight.catalog',
+    'ui:dateRange',
+    'ui:activityChartMode',
+  ]) {
+    assert.ok(html.includes(sym), `Expected ${sym} in src/panel/index.html`)
+  }
+  assert.ok(!html.includes('data-actrange='), 'Expected inline activity date-range pills to be removed (unified with top-right date range)')
+  assert.ok(!html.includes('act-range-bar'), 'Expected .act-range-bar container to be removed')
+  for (const key of [
+    'scopeAllProjects',
+    'scopeAllWorkspaces',
+    'scopeAllWsInProj',
+    'scopeAllWsGlobal',
+    'rangeToday',
+    'range24h',
+    'rangeYesterday',
+    'range7d',
+    'range30d',
+    'rangeAll',
+    'actCardTitle',
+    'actViewHeatmap',
+    'actViewBar',
+    'actExpanding',
+    'actLess',
+    'actMore',
+  ]) {
+    assert.ok(key in zh && key in en, `Expected ${key} in both zh and en dictionaries`)
+  }
+})
+
+test('panel wires global storage toggles, storage cleanup card, and colored change breakdown diffs', () => {
+  const html = fs.readFileSync(PANEL_PATH, 'utf8')
+  const { zh, en } = loadPanelDicts(html)
+  for (const sym of [
+    'storage-settings-card',
+    'set-global-storage',
+    'set-cleanup-on-remove',
+    'data-cleanup="older_than_7d"',
+    'data-cleanup="older_than_30d"',
+    'data-cleanup="missing_workspaces"',
+    'data-cleanup="all"',
+    'insight.storage',
+    'insight.cleanupStorage',
+    'renderStorageSection(state.storageData)',
+    '<span class="diff-add">+${c.insertions}</span>/<span class="diff-del">-${c.deletions}</span>',
+  ]) {
+    assert.ok(html.includes(sym), `Expected ${sym} in src/panel/index.html`)
+  }
+  for (const key of [
+    'settingGlobalStorageLabel',
+    'settingCleanupOnRemoveLabel',
+    'storageCardTitle',
+    'storageTotalSize',
+    'storageArchivedSessions',
+    'storageMissingWs',
+    'storageClean7d',
+    'storageClean30d',
+    'storageCleanMissing',
+    'storageCleanAll',
+    'storageConfirmAgain',
+  ]) {
+    assert.ok(key in zh && key in en, `Expected ${key} in both zh and en dictionaries`)
+  }
+})
+
+test('BEST_PRACTICE_PROMPT and Settings guide stay in sync with MCP_TOOLS and panel HTML', () => {
+  const html = fs.readFileSync(PANEL_PATH, 'utf8')
+  const { zh, en } = loadPanelDicts(html)
+
+  assert.ok(!BEST_PRACTICE_PROMPT.includes('Git diff face'), 'Expected typo "Git diff face" to be fixed')
+  for (const tool of MCP_TOOLS) {
+    assert.ok(BEST_PRACTICE_PROMPT.includes(tool.name), `Expected ${tool.name} in BEST_PRACTICE_PROMPT`)
+  }
+
+  const m = html.match(/const BEST_PRACTICE_PROMPT = (\[[\s\S]*?\n      \]\.join\('\\n'\))/)
+  assert.ok(m, 'Expected const BEST_PRACTICE_PROMPT = [...].join("\\n") in src/panel/index.html')
+  const panelPrompt = Function(`return ${m![1]}`)() as string
+  assert.equal(panelPrompt.trim(), BEST_PRACTICE_PROMPT.trim(), 'Expected panel prompt to match canonical BEST_PRACTICE_PROMPT')
+
+  assert.ok(zh.guideMcpHtml.includes(String(MCP_TOOLS.length)), `Expected zh.guideMcpHtml to include tool count ${MCP_TOOLS.length}`)
+  assert.ok(en.guideMcpHtml.includes(String(MCP_TOOLS.length)), `Expected en.guideMcpHtml to include tool count ${MCP_TOOLS.length}`)
+})
+
+test('space card splits Space and Changes sub-views with summary triggers, change treemap, and persistence', () => {
+  const html = fs.readFileSync(PANEL_PATH, 'utf8')
+  const { zh, en } = loadPanelDicts(html)
+  for (const sym of [
+    'data-spaceview="space"',
+    'data-spaceview="changes"',
+    'id="wt-summary-space"',
+    'id="wt-summary-changes"',
+    'id="wt-space-pane"',
+    'id="wt-changes-pane"',
+    'id="change-treemap-mount"',
+    'id="btn-wt-diff-refresh"',
+    'ui:spaceViewMode',
+    'insighter:spaceViewMode:v1',
+    'function setSpaceView(',
+    'function syncSpaceViewButtons(',
+    'function syncWorktreeActionButtons(',
+    'function renderSpacePane(',
+    'function renderChangesPane(',
+    'spaceViewTouched',
+    '#wt-branch-badge',
+    'changeNodeColor(',
+  ]) {
+    assert.ok(html.includes(sym), `Expected ${sym} in src/panel/index.html`)
+  }
+  for (const key of [
+    'spaceViewAria',
+    'spaceViewSpace',
+    'spaceViewChanges',
+    'spaceRefreshDiff',
+    'spaceRefreshingDiff',
+    'spaceSampledAt',
+    'spaceNotSampledYet',
+    'spaceNotGitRepo',
+    'changeCleanStatus',
+    'changeCleanNote',
+    'changeTreemapTitle',
+    'changeLinesShort',
+    'changeTreemapMetaLines',
+    'changeTreemapMetaFiles',
+    'changeTreemapNoteLines',
+    'changeTreemapNoteUntracked',
+    'changeTreemapNoteFiles',
+    'badgeUntracked',
+    'changeOtherFiles',
+    'changeOtherDetail',
+    'changeOtherFilesDetail',
+    'changeCatMixed',
+  ]) {
+    assert.ok(key in zh && key in en, `Expected ${key} in both zh and en dictionaries`)
   }
 })

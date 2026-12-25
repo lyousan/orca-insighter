@@ -1,6 +1,15 @@
 import crypto from 'node:crypto'
 import { assert, test } from 'orca/testing'
-import { buildRunGraph, buildRunSummaries, parseDepsField, parseSpecMeta } from '../src/domain/join'
+import {
+  buildRunGraph,
+  buildRunSummaries,
+  buildSessionRunSummaries,
+  buildSessionSubagentGraph,
+  collectOrcaBoundSessionIds,
+  mergeRunSummaries,
+  parseDepsField,
+  parseSpecMeta,
+} from '../src/domain/join'
 import type { ParsedSessionFile } from '../src/domain/model'
 import { OrcaCliCollector } from '../src/worker/collectors/orca-cli'
 import { RuntimeTracker } from '../src/worker/store/runtime-tracker'
@@ -215,6 +224,7 @@ test('join builds 3-layer DAG, agy_sha256 exact match, subagent tree, anti-doubl
     tracker.snapshot()
   )
 
+  assert.equal(graph.run.source, 'orca')
   assert.equal(graph.summary.exactCount, 2) // ctx_impl (hook_prompt) + ctx_rev (agy_sha256)
   assert.equal(graph.summary.inferredCount, 1) // ctx_heur (pi workspace+window)
   assert.equal(graph.summary.unlinkedCount, 1) // ctx_unlk (different workspace)
@@ -222,6 +232,17 @@ test('join builds 3-layer DAG, agy_sha256 exact match, subagent tree, anti-doubl
   assert.equal(graph.summary.followUpCount, 1)
   assert.ok(graph.edges.some((e) => e.type === 'dep' && e.from === 'task:task_impl' && e.to === 'task:task_rev'))
   assert.ok(graph.edges.some((e) => e.type === 'subagent'))
+
+  // Subagent lane is emitted with its own tokens (no visual double-count vs parent dispatch lane)
+  const revLane = graph.timeline.lanes.find((l) => l.nodeId === 'disp:ctx_rev')
+  const subLane = graph.timeline.lanes.find((l) => l.nodeId === 'sub:agy:conv_agy_child')
+  assert.ok(revLane && subLane)
+  assert.equal(revLane!.tokens, 5200)
+  assert.equal(subLane!.kind, 'subagent')
+  assert.equal(subLane!.depth, 1)
+  assert.equal(subLane!.parentLaneId, 'disp:ctx_rev')
+  assert.equal(subLane!.tokens, 5200)
+  assert.ok(subLane!.segments.length > 0)
 
   // Cross-task follow-up reusing the same Agy session must NOT double-count tokens
   assert.equal(graph.summary.tokens, 5200 * 4) // 4 unique session files (hook, agy root, agy child, pi heur)
@@ -247,6 +268,7 @@ test('join builds 3-layer DAG, agy_sha256 exact match, subagent tree, anti-doubl
   )
   assert.equal(summaries.length, 1)
   assert.equal(summaries[0].runId, 'run_1')
+  assert.equal(summaries[0].source, 'orca')
   assert.deepEqual(summaries[0].workspacePaths, ['/workspace/lineage-child', '/workspace/demo-repo'])
 })
 
@@ -285,4 +307,131 @@ test('heuristic matching prefers root session over closer subagent session', () 
   assert.equal(graph.summary.subagentCount, 1)
   assert.equal(graph.tree.children[0].children[0].sessionId, 'codex_root')
   assert.equal(graph.tree.children[0].children[0].children[0].sessionId, 'codex_sub')
+})
+
+test('standalone session subagent runs merge cleanly and build multi-level timeline graphs', () => {
+  const baseTs = Date.parse('2026-12-24T05:00:00.000Z')
+  const makeAt = (
+    provider: 'codex' | 'agy',
+    sessionId: string,
+    offsetMs: number,
+    extra?: Partial<ParsedSessionFile['session']>
+  ) =>
+    makeSessionFile({
+      provider,
+      sessionId,
+      session: {
+        startedAt: baseTs + offsetMs,
+        endedAt: baseTs + offsetMs + 60_000,
+        cwd: '/workspace/demo-repo',
+        ...extra,
+      } as ParsedSessionFile['session'],
+      requests: [
+        {
+          requestId: `${provider}:${sessionId}:1`,
+          provider,
+          sessionId,
+          timestamp: baseTs + offsetMs + 30_000,
+          model: 'gpt-5',
+          inputTokens: 1000,
+          outputTokens: 200,
+          cacheReadTokens: 4000,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          durationMs: 15_000,
+          durationKind: 'reported',
+          contextUsed: 5000,
+          summary: 'step',
+        },
+      ],
+    })
+
+  const rootA = makeAt('codex', 'root_a', 0, { title: 'Root Plan' })
+  const subA1 = makeAt('codex', 'sub_a1', 10_000, { parentSessionId: 'root_a', title: 'Explorer Subagent', cwd: '/workspace/demo-child' })
+  const subA2 = makeAt('codex', 'sub_a2', 20_000, { parentSessionId: 'sub_a1', cwd: '/workspace/demo-child' })
+  const soloB = makeAt('codex', 'solo_b', 100_000)
+  const rootOrca = makeAt('agy', 'root_orca', 50_000, { title: 'Orca Dispatched' })
+  const subOrca = makeAt('agy', 'sub_orca', 55_000, { parentSessionId: 'root_orca' })
+
+  const tracker = new RuntimeTracker()
+  tracker.recordPrompt({ agent: 'agy', terminalId: 't_orca', inputKind: 'orchestration', prompt: 'ctx_o1' })
+  tracker.recordStatusChanged({ terminalId: 't_orca', paneKey: 'p_o1', state: 'working', receivedAt: baseTs + 50_000, sessionId: 'root_orca' })
+
+  const orcaBound = collectOrcaBoundSessionIds(
+    [{ dispatchId: 'ctx_o1', taskId: 't_o1', runId: 'run_o1', agentTerminalHandle: 't_orca' }],
+    tracker.snapshot(),
+    new Map([['root_orca', { runId: 'run_o1' }]])
+  )
+  assert.ok(orcaBound.has('root_orca'))
+
+  const sessionRuns = buildSessionRunSummaries([rootA, subA1, subA2, soloB, rootOrca, subOrca], {
+    excludeSessionIds: orcaBound,
+  })
+  assert.equal(sessionRuns.length, 1)
+  assert.equal(sessionRuns[0].runId, 'session:root_a')
+  assert.equal(sessionRuns[0].source, 'session')
+  assert.equal(sessionRuns[0].provider, 'codex')
+  assert.equal(sessionRuns[0].objective, 'Root Plan')
+  assert.equal(sessionRuns[0].workerCount, 3)
+  assert.equal(sessionRuns[0].subagentCount, 2)
+  assert.deepEqual(sessionRuns[0].workspacePaths, ['/workspace/demo-repo', '/workspace/demo-child'])
+  assertNoUndefinedValues(sessionRuns)
+
+  const merged = mergeRunSummaries(
+    [
+      {
+        runId: 'run_tie',
+        source: 'orca',
+        objective: 'Orca tie',
+        startedAt: sessionRuns[0].startedAt,
+        endedAt: sessionRuns[0].endedAt,
+        workerCount: 1,
+        exactCount: 1,
+        inferredCount: 0,
+        unlinkedCount: 0,
+        workspacePaths: ['/workspace/demo-repo'],
+      },
+    ],
+    sessionRuns
+  )
+  assert.deepEqual(merged.map((r) => r.runId), ['run_tie', 'session:root_a'])
+
+  const graph = buildSessionSubagentGraph('root_a', [rootA, subA1, subA2], tracker.snapshot(), 'all', baseTs + 200_000)
+  assert.ok(graph)
+  assert.equal(graph!.run.runId, 'session:root_a')
+  assert.equal(graph!.run.source, 'session')
+  assert.equal(graph!.run.provider, 'codex')
+  assert.equal(graph!.summary.taskCount, 0)
+  assert.equal(graph!.summary.subagentCount, 2)
+  assert.equal(graph!.summary.tokens, 5200 * 3)
+  assert.equal(graph!.timeline.lanes.length, 3)
+
+  const lRoot = graph!.timeline.lanes.find((l) => l.nodeId === 'run:session:root_a')
+  const lSub1 = graph!.timeline.lanes.find((l) => l.nodeId === 'sub:codex:sub_a1')
+  const lSub2 = graph!.timeline.lanes.find((l) => l.nodeId === 'sub:codex:sub_a2')
+  assert.ok(lRoot && lSub1 && lSub2)
+  assert.equal(lRoot!.depth, 0)
+  assert.equal(lRoot!.parentLaneId, null)
+  assert.equal(lRoot!.title, 'Root Plan')
+  assert.equal(lRoot!.tokens, 5200)
+  assert.equal(lSub1!.depth, 1)
+  assert.equal(lSub1!.parentLaneId, 'run:session:root_a')
+  assert.equal(lSub1!.title, 'Explorer Subagent')
+  assert.equal(lSub1!.tokens, 5200)
+  assert.equal(lSub2!.depth, 2)
+  assert.equal(lSub2!.parentLaneId, 'sub:codex:sub_a1')
+  assert.ok(lSub2!.title.includes('子代理 · Codex (sub_a2)'))
+  assert.equal(lSub2!.tokens, 5200)
+
+  for (let i = 1; i < graph!.timeline.lanes.length; i++) {
+    assert.ok((graph!.timeline.lanes[i].startedAt ?? Infinity) >= (graph!.timeline.lanes[i - 1].startedAt ?? Infinity))
+  }
+  assertNoUndefinedValues(graph)
+
+  const filtered = buildSessionSubagentGraph('root_a', [rootA, subA1, subA2], tracker.snapshot(), 'unlinked', baseTs + 200_000)
+  assert.ok(filtered)
+  assert.equal(filtered!.timeline.lanes.length, 0)
+  assert.equal(filtered!.tree.children.length, 0)
+
+  assert.equal(buildSessionSubagentGraph('missing_id', [rootA], tracker.snapshot()), null)
 })

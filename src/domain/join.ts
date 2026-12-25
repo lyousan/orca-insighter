@@ -11,7 +11,7 @@
  * Ensures zero `undefined` own keys on every DTO returned to Orca IPC.
  */
 import crypto from 'node:crypto'
-import { normalizeWorktreePath, STEP_DELTA_CAP_MS } from './metrics'
+import { normalizeWorktreePath, resolveSessionStatus, STEP_DELTA_CAP_MS } from './metrics'
 import type {
   AgentProvider,
   DispatchNode,
@@ -23,6 +23,7 @@ import type {
 import type {
   GateDto,
   RunGraphResponse,
+  RunSource,
   RunSummary,
   TimelineLane,
   TimelineSegment,
@@ -35,6 +36,15 @@ import { extractMetaComment, type RuntimeBindingsSnapshot, type StatusInterval }
 const WINDOW_PAD_MS = 300_000 // ±5 min overlap slack for heuristic matching
 const MAX_SEGMENTS_PER_LANE = 40
 const GAP_MERGE_MS = 60_000
+export const SESSION_RUN_PREFIX = 'session:'
+
+export function isSessionRunId(runId: string): boolean {
+  return runId.startsWith(SESSION_RUN_PREFIX) && runId.length > SESSION_RUN_PREFIX.length
+}
+
+export function extractSessionIdFromRunId(runId: string): string | null {
+  return isSessionRunId(runId) ? runId.slice(SESSION_RUN_PREFIX.length) : null
+}
 
 export function parseSpecMeta(spec: string | null | undefined, title: string | null | undefined): PresetMeta | null {
   const fromSpec = typeof spec === 'string' && spec ? extractMetaComment(spec) : null
@@ -105,6 +115,244 @@ function friendlyProviderLabel(p: AgentProvider | undefined): string {
   if (p === 'agy') return 'Agy'
   if (p === 'pi') return 'Pi'
   return 'Agent'
+}
+
+function formatSubagentTitle(f: ParsedSessionFile): string {
+  const title = f.session.title?.trim()
+  if (title) return title
+  return `子代理 · ${friendlyProviderLabel(f.provider)} (${f.session.sessionId.slice(0, 6)})`
+}
+
+function formatSessionRootTitle(f: ParsedSessionFile): string {
+  const title = f.session.title?.trim()
+  if (title) return title
+  return `${friendlyProviderLabel(f.provider)} · ${f.session.sessionId.slice(0, 8)}`
+}
+
+interface LaneOwnData {
+  segments: TimelineSegment[]
+  agent: string
+  worktree: string
+  startedAt: number | null
+  endedAt: number | null
+  wallMs: number
+  activeMs: number
+  waitMs: number
+  tokens: number
+}
+
+function parseConfidenceFilter(
+  confidenceFilter: LinkConfidence | 'all' | readonly LinkConfidence[]
+): Set<LinkConfidence> | null {
+  if (Array.isArray(confidenceFilter)) {
+    return confidenceFilter.length > 0 ? new Set(confidenceFilter) : null
+  }
+  return confidenceFilter === 'all' ? null : new Set([confidenceFilter])
+}
+
+function buildSessionSegments(
+  file: ParsedSessionFile,
+  m: SessionMetrics,
+  bindings: RuntimeBindingsSnapshot,
+  nowMs: number,
+  fallbackStart: number | null,
+  fallbackEnd: number | null
+): TimelineSegment[] {
+  const rtIntervals = bindings.intervalsBySession.get(file.session.sessionId)
+  if (rtIntervals && rtIntervals.length > 0) {
+    return intervalsToSegments(rtIntervals, fallbackEnd ?? m.endedAt ?? nowMs)
+  }
+  if (m.segments.length > 0) return m.segments
+  if (fallbackStart !== null && fallbackEnd !== null && fallbackEnd > fallbackStart) {
+    return [{ kind: 'wait', startMs: fallbackStart, endMs: fallbackEnd }]
+  }
+  return []
+}
+
+function buildSubagentSubtree(
+  parentSessionId: string,
+  parentNodeId: string,
+  visited: Set<string>,
+  depth: number,
+  ctx: {
+    lookup: SessionLookup
+    bindings: RuntimeBindingsSnapshot
+    nowMs: number
+    getMetrics: (f: ParsedSessionFile) => SessionMetrics
+    edges: RelationEdge[]
+    laneOwnData: Map<string, LaneOwnData>
+    onSubagent: () => void
+  }
+): TreeNodeDto[] {
+  if (depth > 6) return []
+  const children = ctx.lookup.childrenByParentId.get(parentSessionId) ?? []
+  const nodes: TreeNodeDto[] = []
+  for (const f of children) {
+    if (visited.has(f.session.sessionId)) continue
+    visited.add(f.session.sessionId)
+    ctx.onSubagent()
+    const m = ctx.getMetrics(f)
+    const nodeId = `sub:${f.provider}:${f.session.sessionId}`
+    const wsNorm = normalizeWorktreePath(f.session.cwd)
+    const ownSegs = buildSessionSegments(f, m, ctx.bindings, ctx.nowMs, m.startedAt, m.endedAt)
+    ctx.laneOwnData.set(nodeId, {
+      segments: ownSegs,
+      agent: f.provider.toUpperCase(),
+      worktree: shortWorkspaceLabel(wsNorm),
+      startedAt: m.startedAt,
+      endedAt: m.endedAt,
+      wallMs: m.wallMs,
+      activeMs: m.activeMs,
+      waitMs: m.waitMs,
+      tokens: m.tokens,
+    })
+    ctx.edges.push({ from: parentNodeId, to: nodeId, type: 'subagent', confidence: 'exact' })
+    const nested = buildSubagentSubtree(f.session.sessionId, nodeId, visited, depth + 1, ctx)
+    const totalTokens = m.tokens + nested.reduce((a, c) => a + c.tokens, 0)
+    const totalReqs = m.requestCount + nested.reduce((a, c) => a + c.requestCount, 0)
+    const totalActiveMs = m.activeMs + nested.reduce((a, c) => a + c.activeMs, 0)
+    const starts = nested.map((c) => c.startedAt).filter((x): x is number => x !== null)
+    const ends = nested.map((c) => c.endedAt).filter((x): x is number => x !== null)
+    const startedAt =
+      m.startedAt !== null
+        ? starts.length > 0
+          ? Math.min(m.startedAt, ...starts)
+          : m.startedAt
+        : starts.length > 0
+          ? Math.min(...starts)
+          : null
+    const endedAt =
+      m.endedAt !== null
+        ? ends.length > 0
+          ? Math.max(m.endedAt, ...ends)
+          : m.endedAt
+        : ends.length > 0
+          ? Math.max(...ends)
+          : null
+    const ownSpan = startedAt !== null && endedAt !== null ? Math.max(0, endedAt - startedAt) : 0
+    const wallMs = Math.max(ownSpan, totalActiveMs, m.wallMs, nested.reduce((a, c) => Math.max(a, c.wallMs), 0))
+    const waitMs = Math.max(0, wallMs - totalActiveMs)
+    const node: TreeNodeDto = {
+      id: nodeId,
+      parentId: parentNodeId,
+      kind: 'subagent',
+      title: formatSubagentTitle(f),
+      status: resolveSessionStatus(f, ctx.bindings.latestStatusBySession.get(f.session.sessionId), ctx.nowMs),
+      provider: f.provider,
+      confidence: 'exact',
+      linkSource: 'env_or_meta',
+      reworkCount: 0,
+      isFollowUp: false,
+      isRetry: false,
+      followUpOf: null,
+      retryOf: null,
+      deps: [],
+      startedAt,
+      endedAt,
+      wallMs,
+      activeMs: totalActiveMs,
+      waitMs,
+      tokens: totalTokens,
+      requestCount: totalReqs,
+      sessionId: f.session.sessionId,
+      workspacePath: wsNorm,
+      waitingOnHuman: null,
+      children: nested,
+    }
+    if (m.primaryModel) node.model = m.primaryModel
+    nodes.push(node)
+  }
+  return nodes
+}
+
+function collectTimelineLanes(
+  filteredTree: TreeNodeDto,
+  laneOwnData: ReadonlyMap<string, LaneOwnData>,
+  resolveTitle: (node: TreeNodeDto) => string,
+  fallbackStartMs: number
+): { minMs: number; maxMs: number; lanes: TimelineLane[] } {
+  const lanes: TimelineLane[] = []
+  let minMs = Infinity
+  let maxMs = -Infinity
+
+  function walk(node: TreeNodeDto, enclosingLaneId: string | null, subDepth: number): void {
+    const shouldEmit =
+      node.kind === 'dispatch' ||
+      node.kind === 'subagent' ||
+      (node.kind === 'task' && node.children.length === 0) ||
+      (node.kind === 'run' && Boolean(node.sessionId))
+
+    let nextEnclosing = enclosingLaneId
+    let nextSubDepth = subDepth
+
+    if (shouldEmit) {
+      const own = laneOwnData.get(node.id)
+      const startedAt = own ? own.startedAt : node.startedAt
+      const endedAt = own ? own.endedAt : node.endedAt
+      const wallMs = own ? own.wallMs : node.wallMs
+      const activeMs = own ? own.activeMs : node.activeMs
+      const waitMs = own ? own.waitMs : node.waitMs
+      const tokens = own ? own.tokens : node.tokens
+      const segs =
+        own?.segments ??
+        (startedAt !== null && endedAt !== null && endedAt > startedAt
+          ? [{ kind: 'wait' as const, startMs: startedAt, endMs: endedAt }]
+          : [])
+      const agent = own?.agent ?? (node.provider ? node.provider.toUpperCase() : 'TASK')
+      const worktree = own?.worktree ?? shortWorkspaceLabel(node.workspacePath)
+
+      for (const s of segs) {
+        if (s.startMs < minMs) minMs = s.startMs
+        if (s.endMs > maxMs) maxMs = s.endMs
+      }
+      if (startedAt !== null && startedAt < minMs) minMs = startedAt
+      if (endedAt !== null && endedAt > maxMs) maxMs = endedAt
+
+      const depth = node.kind === 'subagent' ? Math.max(1, subDepth) : 0
+      const lane: TimelineLane = {
+        nodeId: node.id,
+        parentId: node.parentId,
+        kind: node.kind,
+        title: resolveTitle(node),
+        groupAgent: agent,
+        groupWorktree: worktree,
+        status: node.status,
+        confidence: node.confidence,
+        reworkCount: node.reworkCount,
+        isFollowUp: node.isFollowUp,
+        isRetry: node.isRetry,
+        startedAt,
+        endedAt,
+        wallMs,
+        activeMs,
+        waitMs,
+        tokens,
+        segments: segs,
+        deps: node.deps,
+        followUpOf: node.followUpOf,
+        retryOf: node.retryOf,
+        depth,
+        parentLaneId: node.kind === 'subagent' ? enclosingLaneId : null,
+      }
+      if (node.provider) lane.provider = node.provider
+      if (node.model) lane.model = node.model
+      lanes.push(lane)
+
+      nextEnclosing = node.id
+      nextSubDepth = node.kind === 'subagent' ? depth + 1 : 1
+    }
+
+    for (const ch of node.children) walk(ch, nextEnclosing, nextSubDepth)
+  }
+
+  walk(filteredTree, null, 0)
+  lanes.sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity))
+
+  if (!Number.isFinite(minMs) || !Number.isFinite(maxMs) || maxMs <= minMs) {
+    minMs = fallbackStartMs
+    maxMs = fallbackStartMs + 60_000
+  }
+  return { minMs, maxMs, lanes }
 }
 
 interface SessionMetrics {
@@ -407,6 +655,7 @@ export function buildRunSummaries(
       const meta = parseSpecMeta(null, r.objective ?? null)
       const summary: RunSummary = {
         runId: r.id,
+        source: 'orca',
         objective: r.objective || r.id,
         startedAt: parseTimestampMs(r.created_at),
         endedAt: parseTimestampMs(r.updated_at),
@@ -419,6 +668,124 @@ export function buildRunSummaries(
       if (meta) summary.presetMeta = meta
       return summary
     })
+}
+
+export function collectOrcaBoundSessionIds(
+  workers: readonly RawWorker[],
+  bindings: RuntimeBindingsSnapshot,
+  recordedLinks?: ReadonlyMap<string, { runId: string | null }>
+): Set<string> {
+  const out = new Set<string>()
+  for (const b of bindings.dispatchToSession.values()) {
+    if (b.sessionId) out.add(b.sessionId)
+  }
+  for (const w of workers) {
+    if (w.runId === 'run_unbound' || !w.agentTerminalHandle) continue
+    const sid = bindings.terminalToSession.get(w.agentTerminalHandle)
+    if (sid) out.add(sid)
+  }
+  if (recordedLinks) {
+    for (const [sid, link] of recordedLinks.entries()) {
+      if (link.runId && !isSessionRunId(link.runId)) out.add(sid)
+    }
+  }
+  return out
+}
+
+function fileTimeBounds(f: ParsedSessionFile): { start: number | null; end: number | null } {
+  let start = f.session.startedAt
+  let end = f.session.endedAt
+  if (f.requests.length > 0) {
+    for (const r of f.requests) {
+      if (start === null || r.timestamp < start) start = r.timestamp
+      if (end === null || r.timestamp > end) end = r.timestamp
+    }
+  }
+  if (start === null) start = f.mtimeMs
+  if (end === null) end = f.mtimeMs
+  return { start, end }
+}
+
+export function buildSessionRunSummaries(
+  files: readonly ParsedSessionFile[],
+  options?: { excludeSessionIds?: ReadonlySet<string>; cutoffMs?: number }
+): RunSummary[] {
+  const lookup = buildSessionLookup(files)
+  const summaries: RunSummary[] = []
+  const exclude = options?.excludeSessionIds
+  const cutoffMs = options?.cutoffMs
+
+  for (const [sid, rootFile] of lookup.bySessionId.entries()) {
+    if (exclude?.has(sid)) continue
+    const pid = rootFile.session.parentSessionId
+    if (pid && pid !== sid && lookup.bySessionId.has(pid)) continue
+
+    const visited = new Set<string>([sid])
+    const descendants: ParsedSessionFile[] = []
+    const queue: Array<{ id: string; depth: number }> = [{ id: sid, depth: 0 }]
+    while (queue.length > 0) {
+      const cur = queue.shift()!
+      if (cur.depth >= 6) continue
+      const kids = lookup.childrenByParentId.get(cur.id) ?? []
+      for (const k of kids) {
+        const kSid = k.session.sessionId
+        if (visited.has(kSid)) continue
+        visited.add(kSid)
+        const canonical = lookup.bySessionId.get(kSid) ?? k
+        descendants.push(canonical)
+        queue.push({ id: kSid, depth: cur.depth + 1 })
+      }
+    }
+    if (descendants.length === 0) continue
+
+    let startedAt: number | null = null
+    let endedAt: number | null = null
+    const wsSet = new Set<string>()
+    for (const f of [rootFile, ...descendants]) {
+      const b = fileTimeBounds(f)
+      if (b.start !== null && (startedAt === null || b.start < startedAt)) startedAt = b.start
+      if (b.end !== null && (endedAt === null || b.end > endedAt)) endedAt = b.end
+      const norm = normalizeWorktreePath(f.session.cwd)
+      if (norm && wsSet.size < 8) wsSet.add(norm)
+    }
+    if (cutoffMs !== undefined && (endedAt ?? rootFile.mtimeMs) < cutoffMs) continue
+
+    const total = 1 + descendants.length
+    summaries.push({
+      runId: `${SESSION_RUN_PREFIX}${sid}`,
+      source: 'session',
+      provider: rootFile.provider,
+      objective: formatSessionRootTitle(rootFile),
+      startedAt,
+      endedAt,
+      workerCount: total,
+      subagentCount: descendants.length,
+      exactCount: total,
+      inferredCount: 0,
+      unlinkedCount: 0,
+      workspacePaths: [...wsSet],
+    })
+  }
+
+  summaries.sort((a, b) => (b.endedAt ?? b.startedAt ?? 0) - (a.endedAt ?? a.startedAt ?? 0))
+  return summaries
+}
+
+export function mergeRunSummaries(
+  orcaRuns: readonly RunSummary[],
+  sessionRuns: readonly RunSummary[]
+): RunSummary[] {
+  return [...orcaRuns, ...sessionRuns]
+    .map((run, idx) => ({ run, idx }))
+    .sort((a, b) => {
+      const tDiff = (b.run.endedAt ?? b.run.startedAt ?? 0) - (a.run.endedAt ?? a.run.startedAt ?? 0)
+      if (tDiff !== 0) return tDiff
+      const aSess = a.run.source === 'session' ? 1 : 0
+      const bSess = b.run.source === 'session' ? 1 : 0
+      if (aSess !== bSess) return aSess - bSess
+      return a.idx - b.idx
+    })
+    .map((entry) => entry.run)
 }
 
 export function buildRunGraph(
@@ -494,57 +861,17 @@ export function buildRunGraph(
   let followUpCount = 0
   let retryCount = 0
   const dispatchCounts = { exact: 0, inferred: 0, unlinked: 0 }
-
-  function buildSubagentNodes(
-    parentSessionId: string,
-    parentNodeId: string,
-    visited: Set<string>,
-    depth: number
-  ): TreeNodeDto[] {
-    if (depth > 6) return []
-    const children = lookup.childrenByParentId.get(parentSessionId) ?? []
-    const nodes: TreeNodeDto[] = []
-    for (const f of children) {
-      if (visited.has(f.session.sessionId)) continue
-      visited.add(f.session.sessionId)
+  const laneOwnData = new Map<string, LaneOwnData>()
+  const subagentCtx = {
+    lookup,
+    bindings,
+    nowMs,
+    getMetrics,
+    edges,
+    laneOwnData,
+    onSubagent: () => {
       subagentCount++
-      const m = getMetrics(f)
-      const nodeId = `sub:${f.provider}:${f.session.sessionId}`
-      edges.push({ from: parentNodeId, to: nodeId, type: 'subagent', confidence: 'exact' })
-      const nested = buildSubagentNodes(f.session.sessionId, nodeId, visited, depth + 1)
-      const totalTokens = m.tokens + nested.reduce((a, c) => a + c.tokens, 0)
-      const totalReqs = m.requestCount + nested.reduce((a, c) => a + c.requestCount, 0)
-      const node: TreeNodeDto = {
-        id: nodeId,
-        parentId: parentNodeId,
-        kind: 'subagent',
-        title: `子代理 · ${friendlyProviderLabel(f.provider)} (${f.session.sessionId.slice(0, 6)})`,
-        status: 'completed',
-        provider: f.provider,
-        confidence: 'exact',
-        linkSource: 'env_or_meta',
-        reworkCount: 0,
-        isFollowUp: false,
-        isRetry: false,
-        followUpOf: null,
-        retryOf: null,
-        deps: [],
-        startedAt: m.startedAt,
-        endedAt: m.endedAt,
-        wallMs: m.wallMs,
-        activeMs: m.activeMs,
-        waitMs: m.waitMs,
-        tokens: totalTokens,
-        requestCount: totalReqs,
-        sessionId: f.session.sessionId,
-        workspacePath: normalizeWorktreePath(f.session.cwd),
-        waitingOnHuman: null,
-        children: nested,
-      }
-      if (m.primaryModel) node.model = m.primaryModel
-      nodes.push(node)
-    }
-    return nodes
+    },
   }
 
   function linkDispatchSession(
@@ -660,8 +987,6 @@ export function buildRunGraph(
   // Build Task -> Dispatch nodes
   const taskNodeMap = new Map<string, TreeNodeDto>()
   const taskParentMap = new Map<string, string | null>()
-  const dispatchTimelineSegments = new Map<string, TimelineSegment[]>()
-  const dispatchGroupMeta = new Map<string, { agent: string; worktree: string }>()
 
   for (const task of snapshot.tasks) {
     const taskId = task.id
@@ -748,12 +1073,19 @@ export function buildRunGraph(
       const m = linked.file && !isSharedFollowUp ? getMetrics(linked.file) : null
       const subagents =
         linked.file && !isSharedFollowUp
-          ? buildSubagentNodes(linked.file.session.sessionId, nodeId, new Set([linked.file.session.sessionId]), 1)
+          ? buildSubagentSubtree(linked.file.session.sessionId, nodeId, new Set([linked.file.session.sessionId]), 1, subagentCtx)
           : []
 
       const effStart = dStart ?? m?.startedAt ?? null
       const effEnd = dEnd ?? m?.endedAt ?? null
-      const activeMs = (m?.activeMs ?? 0) + subagents.reduce((a, c) => a + c.activeMs, 0)
+      const ownTokens = m?.tokens ?? 0
+      const ownActiveMs = m?.activeMs ?? 0
+      const ownWallMs =
+        effStart !== null && effEnd !== null
+          ? Math.max(effEnd - effStart, ownActiveMs)
+          : m?.wallMs ?? ownActiveMs
+      const ownWaitMs = Math.max(0, ownWallMs - ownActiveMs)
+      const activeMs = ownActiveMs + subagents.reduce((a, c) => a + c.activeMs, 0)
       const wallMs =
         effStart !== null && effEnd !== null
           ? Math.max(effEnd - effStart, activeMs)
@@ -772,15 +1104,21 @@ export function buildRunGraph(
             : effStart !== null && effEnd !== null && effEnd > effStart
               ? [{ kind: 'wait' as const, startMs: effStart, endMs: effEnd }]
               : []
-      dispatchTimelineSegments.set(nodeId, segs)
 
       const resolvedProvider = linked.file?.provider ?? providerHint ?? undefined
-      dispatchGroupMeta.set(nodeId, {
+      laneOwnData.set(nodeId, {
+        segments: segs,
         agent: resolvedProvider ? resolvedProvider.toUpperCase() : 'UNKNOWN',
         worktree: shortWorkspaceLabel(wsPath ?? normalizeWorktreePath(linked.file?.session.cwd)),
+        startedAt: effStart,
+        endedAt: effEnd,
+        wallMs: ownWallMs,
+        activeMs: ownActiveMs,
+        waitMs: ownWaitMs,
+        tokens: ownTokens,
       })
 
-      const tokens = (m?.tokens ?? 0) + subagents.reduce((a, c) => a + c.tokens, 0)
+      const tokens = ownTokens + subagents.reduce((a, c) => a + c.tokens, 0)
       const requestCount = (m?.requestCount ?? 0) + subagents.reduce((a, c) => a + c.requestCount, 0)
       const resolvedModel = (m?.primaryModel ?? w?.projection?.provider?.model ?? null) as string | null
       const dTitle = resolvedProvider
@@ -925,13 +1263,7 @@ export function buildRunGraph(
   rollup(runNode)
 
   // Apply confidence filter to Tree without mutating full summary stats
-  const confSet: Set<LinkConfidence> | null = Array.isArray(confidenceFilter)
-    ? confidenceFilter.length > 0
-      ? new Set(confidenceFilter)
-      : null
-    : confidenceFilter === 'all'
-      ? null
-      : new Set([confidenceFilter])
+  const confSet = parseConfidenceFilter(confidenceFilter)
   function filterTree(node: TreeNodeDto): TreeNodeDto | null {
     if (!confSet) return node
     if (node.kind === 'dispatch' || node.kind === 'subagent') {
@@ -943,67 +1275,20 @@ export function buildRunGraph(
   }
   const filteredTree = filterTree(runNode) ?? { ...runNode, children: [] }
 
-  // Build Timeline lanes in DFS order matching filtered Tree
-  const lanes: TimelineLane[] = []
-  let minMs = Infinity
-  let maxMs = -Infinity
-  function collectLanes(node: TreeNodeDto): void {
-    if (node.kind === 'dispatch' || (node.kind === 'task' && node.children.length === 0)) {
-      const segs =
-        dispatchTimelineSegments.get(node.id) ??
-        (node.startedAt !== null && node.endedAt !== null && node.endedAt > node.startedAt
-          ? [{ kind: 'wait' as const, startMs: node.startedAt, endMs: node.endedAt }]
-          : [])
-      const meta = dispatchGroupMeta.get(node.id) ?? {
-        agent: node.provider ? node.provider.toUpperCase() : 'TASK',
-        worktree: shortWorkspaceLabel(node.workspacePath),
-      }
-      for (const s of segs) {
-        if (s.startMs < minMs) minMs = s.startMs
-        if (s.endMs > maxMs) maxMs = s.endMs
-      }
-      if (node.startedAt !== null && node.startedAt < minMs) minMs = node.startedAt
-      if (node.endedAt !== null && node.endedAt > maxMs) maxMs = node.endedAt
-      const lane: TimelineLane = {
-        nodeId: node.id,
-        parentId: node.parentId,
-        kind: node.kind,
-        title: node.kind === 'dispatch' && node.parentId ? `${taskNodeMap.get(node.parentId.slice(5))?.title ?? node.title}` : node.title,
-        groupAgent: meta.agent,
-        groupWorktree: meta.worktree,
-        status: node.status,
-        confidence: node.confidence,
-        reworkCount: node.reworkCount,
-        isFollowUp: node.isFollowUp,
-        isRetry: node.isRetry,
-        startedAt: node.startedAt,
-        endedAt: node.endedAt,
-        wallMs: node.wallMs,
-        activeMs: node.activeMs,
-        waitMs: node.waitMs,
-        tokens: node.tokens,
-        segments: segs,
-        deps: node.deps,
-        followUpOf: node.followUpOf,
-        retryOf: node.retryOf,
-      }
-      if (node.provider) lane.provider = node.provider
-      if (node.model) lane.model = node.model
-      lanes.push(lane)
-    }
-    for (const ch of node.children) collectLanes(ch)
-  }
-  collectLanes(filteredTree)
-  lanes.sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity))
-
-  if (!Number.isFinite(minMs) || !Number.isFinite(maxMs) || maxMs <= minMs) {
-    const base = runNode.startedAt ?? nowMs
-    minMs = base
-    maxMs = base + 60_000
-  }
+  // Build Timeline lanes in DFS order matching filtered Tree (including subagents with own metrics)
+  const timeline = collectTimelineLanes(
+    filteredTree,
+    laneOwnData,
+    (node) =>
+      node.kind === 'dispatch' && node.parentId
+        ? taskNodeMap.get(node.parentId.slice(5))?.title ?? node.title
+        : node.title,
+    runNode.startedAt ?? nowMs
+  )
 
   const runOut: RunGraphResponse['run'] = {
     runId: snapshot.run.id,
+    source: 'orca',
     objective: snapshot.run.objective || snapshot.run.id,
     startedAt: runNode.startedAt,
     endedAt: runNode.endedAt,
@@ -1032,13 +1317,170 @@ export function buildRunGraph(
       waitMs: runNode.waitMs,
     },
     tree: filteredTree,
-    timeline: {
-      minMs,
-      maxMs,
-      lanes,
-    },
+    timeline,
     edges,
     gates: gateDtos,
     warnings,
+  }
+}
+
+export function buildSessionSubagentGraph(
+  rootSessionId: string,
+  files: readonly ParsedSessionFile[],
+  bindings: RuntimeBindingsSnapshot,
+  confidenceFilter: LinkConfidence | 'all' | readonly LinkConfidence[] = 'all',
+  nowMs = Date.now()
+): RunGraphResponse | null {
+  const lookup = buildSessionLookup(files)
+  const rootFile = lookup.bySessionId.get(rootSessionId)
+  if (!rootFile) return null
+
+  const metricsCache = new Map<string, SessionMetrics>()
+  const getMetrics = (f: ParsedSessionFile): SessionMetrics => {
+    let m = metricsCache.get(f.filePath)
+    if (!m) {
+      m = computeSessionMetrics(f)
+      metricsCache.set(f.filePath, m)
+    }
+    return m
+  }
+
+  const edges: RelationEdge[] = []
+  const laneOwnData = new Map<string, LaneOwnData>()
+  let subagentCount = 0
+
+  const rootNodeId = `run:${SESSION_RUN_PREFIX}${rootSessionId}`
+  const rootMetrics = getMetrics(rootFile)
+  const rootWs = normalizeWorktreePath(rootFile.session.cwd)
+  const rootSegs = buildSessionSegments(rootFile, rootMetrics, bindings, nowMs, rootMetrics.startedAt, rootMetrics.endedAt)
+  laneOwnData.set(rootNodeId, {
+    segments: rootSegs,
+    agent: rootFile.provider.toUpperCase(),
+    worktree: shortWorkspaceLabel(rootWs),
+    startedAt: rootMetrics.startedAt,
+    endedAt: rootMetrics.endedAt,
+    wallMs: rootMetrics.wallMs,
+    activeMs: rootMetrics.activeMs,
+    waitMs: rootMetrics.waitMs,
+    tokens: rootMetrics.tokens,
+  })
+
+  const subagents = buildSubagentSubtree(
+    rootSessionId,
+    rootNodeId,
+    new Set([rootSessionId]),
+    1,
+    {
+      lookup,
+      bindings,
+      nowMs,
+      getMetrics,
+      edges,
+      laneOwnData,
+      onSubagent: () => {
+        subagentCount++
+      },
+    }
+  )
+  subagents.sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity))
+
+  const childStarts = subagents.map((c) => c.startedAt).filter((x): x is number => x !== null)
+  const childEnds = subagents.map((c) => c.endedAt).filter((x): x is number => x !== null)
+  const startedAt =
+    rootMetrics.startedAt !== null
+      ? childStarts.length > 0
+        ? Math.min(rootMetrics.startedAt, ...childStarts)
+        : rootMetrics.startedAt
+      : childStarts.length > 0
+        ? Math.min(...childStarts)
+        : null
+  const endedAt =
+    rootMetrics.endedAt !== null
+      ? childEnds.length > 0
+        ? Math.max(rootMetrics.endedAt, ...childEnds)
+        : rootMetrics.endedAt
+      : childEnds.length > 0
+        ? Math.max(...childEnds)
+        : null
+  const totalTokens = rootMetrics.tokens + subagents.reduce((a, c) => a + c.tokens, 0)
+  const totalReqs = rootMetrics.requestCount + subagents.reduce((a, c) => a + c.requestCount, 0)
+  const totalActiveMs = rootMetrics.activeMs + subagents.reduce((a, c) => a + c.activeMs, 0)
+  const ownSpan = startedAt !== null && endedAt !== null ? Math.max(0, endedAt - startedAt) : 0
+  const wallMs = Math.max(ownSpan, totalActiveMs, rootMetrics.wallMs, subagents.reduce((a, c) => Math.max(a, c.wallMs), 0))
+  const waitMs = Math.max(0, wallMs - totalActiveMs)
+  const rootTitle = formatSessionRootTitle(rootFile)
+
+  const runNode: TreeNodeDto = {
+    id: rootNodeId,
+    parentId: null,
+    kind: 'run',
+    title: rootTitle,
+    status: resolveSessionStatus(rootFile, bindings.latestStatusBySession.get(rootSessionId), nowMs),
+    provider: rootFile.provider,
+    confidence: 'exact',
+    linkSource: 'env_or_meta',
+    reworkCount: 0,
+    isFollowUp: false,
+    isRetry: false,
+    followUpOf: null,
+    retryOf: null,
+    deps: [],
+    startedAt,
+    endedAt,
+    wallMs,
+    activeMs: totalActiveMs,
+    waitMs,
+    tokens: totalTokens,
+    requestCount: totalReqs,
+    sessionId: rootSessionId,
+    workspacePath: rootWs,
+    waitingOnHuman: null,
+    children: subagents,
+  }
+  if (rootMetrics.primaryModel) runNode.model = rootMetrics.primaryModel
+
+  const confSet = parseConfidenceFilter(confidenceFilter)
+  const keepTree = !confSet || confSet.has('exact')
+  const filteredTree = keepTree ? runNode : { ...runNode, children: [] }
+  const fallbackBase = runNode.startedAt ?? nowMs
+  const timeline = keepTree
+    ? collectTimelineLanes(filteredTree, laneOwnData, (n) => n.title, fallbackBase)
+    : { minMs: fallbackBase, maxMs: fallbackBase + 60_000, lanes: [] }
+
+  const runOut: RunGraphResponse['run'] = {
+    runId: `${SESSION_RUN_PREFIX}${rootSessionId}`,
+    source: 'session' as RunSource,
+    provider: rootFile.provider,
+    objective: rootTitle,
+    startedAt: runNode.startedAt,
+    endedAt: runNode.endedAt,
+    coordinatorHandle: null,
+  }
+
+  return {
+    generatedAt: nowMs,
+    presetId: 'default',
+    retrospective: null,
+    run: runOut,
+    summary: {
+      taskCount: 0,
+      dispatchCount: 1,
+      subagentCount,
+      exactCount: 1 + subagentCount,
+      inferredCount: 0,
+      unlinkedCount: 0,
+      followUpCount: 0,
+      retryCount: 0,
+      gateCount: 0,
+      tokens: runNode.tokens,
+      wallMs: runNode.wallMs,
+      activeMs: runNode.activeMs,
+      waitMs: runNode.waitMs,
+    },
+    tree: filteredTree,
+    timeline,
+    edges: keepTree ? edges : [],
+    gates: [],
+    warnings: [],
   }
 }

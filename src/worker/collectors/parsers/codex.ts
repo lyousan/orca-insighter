@@ -8,8 +8,23 @@
  */
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import type { AgentSession, CodexCarryState, ParsedSessionFile, RequestRecord } from '../../../domain/model'
+import type {
+  AgentSession,
+  CodexCarryState,
+  CodexOpenTurnCarry,
+  ParsedSessionFile,
+  RequestRecord,
+  TurnTimingRecord,
+} from '../../../domain/model'
 import { STEP_DELTA_CAP_MS } from '../../../domain/metrics'
+import {
+  LLM_STEP_CAP_MS,
+  mergeIntervals,
+  subtractIntervals,
+  sumIntervalsMs,
+  TOOL_STEP_CAP_MS,
+  TURN_MAX_OPEN_GAP_MS,
+} from '../../../domain/time-utils'
 import { parseTimestampMs, streamCompleteJsonlLines } from './jsonl-stream'
 import { getSqliteVersionKey, probeSqliteMode, querySqliteRows } from './sqlite-reader'
 import { sanitizeSessionTitle } from './title-utils'
@@ -197,14 +212,124 @@ const KEEP_TURN_ABORTED = Buffer.from('"turn_aborted"')
 const KEEP_THREAD_NAME_UPDATED = Buffer.from('"thread_name_updated"')
 const KEEP_USER_MESSAGE = Buffer.from('"user_message"')
 const KEEP_ROLE_USER = Buffer.from('"role":"user"')
+const CUSTOM_TOOL_CALL_TAG = Buffer.from('"custom_tool_call"')
+const CUSTOM_TOOL_OUTPUT_TAG = Buffer.from('"custom_tool_call_output"')
+const FUNC_CALL_TAG = Buffer.from('"function_call"')
+const FUNC_OUTPUT_TAG = Buffer.from('"function_call_output"')
+const CODEX_TS_RE = /"timestamp":"([^"]+)"/
+const CODEX_CALL_ID_RE = /"call_id":"([^"]+)"/
+const MAX_PENDING_CODEX_CALLS = 64
 
-function shouldSkipCodexLine(lineBuf: Buffer, needUserFallback: boolean): boolean {
+function cloneCodexOpenTurn(ot: CodexOpenTurnCarry | null | undefined): CodexOpenTurnCarry | null {
+  if (!ot) return null
+  return {
+    startedAt: ot.startedAt,
+    lastEventTs: ot.lastEventTs,
+    lastPhaseTs: ot.lastPhaseTs,
+    llmIntervals: ot.llmIntervals.map((iv) => ({ ...iv })),
+    toolIntervals: ot.toolIntervals.map((iv) => ({ ...iv })),
+    pendingCalls: { ...ot.pendingCalls },
+    models: [...ot.models],
+  }
+}
+
+function addModelUnique(models: string[], model: string | null | undefined): void {
+  if (model && !models.includes(model)) models.push(model)
+}
+
+function finalizeCodexOpenTurn(open: CodexOpenTurnCarry): TurnTimingRecord | null {
+  const mergedTools = mergeIntervals(open.toolIntervals)
+  const cleanLlm = subtractIntervals(open.llmIntervals, mergedTools)
+  const llmMs = Math.round(sumIntervalsMs(cleanLlm))
+  const toolMs = Math.round(sumIntervalsMs(mergedTools))
+  const span = Math.max(0, open.lastEventTs - open.startedAt)
+  const turnTotalMs = Math.max(span, llmMs + toolMs)
+  if (turnTotalMs === 0 && open.models.length === 0) return null
+  const inTurnWaitMs = Math.max(0, turnTotalMs - llmMs - toolMs)
+  return {
+    startedAt: open.startedAt,
+    endedAt: Math.max(open.lastEventTs, open.startedAt + turnTotalMs),
+    llmMs,
+    toolMs,
+    inTurnWaitMs,
+    models: [...open.models],
+  }
+}
+
+function inspectCodexToolTiming(
+  lineBuf: Buffer,
+  isOutput: boolean,
+  carry: CodexCarryState,
+  completedTurns: TurnTimingRecord[]
+): void {
+  const head = lineBuf.subarray(0, Math.min(lineBuf.length, 420)).toString('utf8')
+  const tsMatch = CODEX_TS_RE.exec(head)
+  const callMatch = CODEX_CALL_ID_RE.exec(head)
+  if (!tsMatch || !callMatch) return
+  const ts = parseTimestampMs(tsMatch[1])
+  if (ts === null) return
+  const callId = callMatch[1]
+
+  if (carry.openTurn && ts - carry.openTurn.lastEventTs > TURN_MAX_OPEN_GAP_MS) {
+    const fin = finalizeCodexOpenTurn(carry.openTurn)
+    if (fin) completedTurns.push(fin)
+    carry.openTurn = null
+  }
+  if (!carry.openTurn) {
+    carry.openTurn = {
+      startedAt: ts,
+      lastEventTs: ts,
+      lastPhaseTs: ts,
+      llmIntervals: [],
+      toolIntervals: [],
+      pendingCalls: {},
+      models: carry.currentModel ? [carry.currentModel] : [],
+    }
+  }
+  const ot = carry.openTurn
+  if (ts > ot.lastEventTs) ot.lastEventTs = ts
+
+  if (!isOutput) {
+    if (ts > ot.lastPhaseTs) {
+      ot.llmIntervals.push({ startMs: ot.lastPhaseTs, endMs: Math.min(ts, ot.lastPhaseTs + LLM_STEP_CAP_MS) })
+      ot.lastPhaseTs = ts
+    }
+    const keys = Object.keys(ot.pendingCalls)
+    if (keys.length >= MAX_PENDING_CODEX_CALLS) {
+      delete ot.pendingCalls[keys[0]]
+    }
+    ot.pendingCalls[callId] = ts
+  } else {
+    const startTs = ot.pendingCalls[callId]
+    if (startTs !== undefined) {
+      delete ot.pendingCalls[callId]
+      if (ts >= startTs) {
+        ot.toolIntervals.push({ startMs: startTs, endMs: Math.min(ts, startTs + TOOL_STEP_CAP_MS) })
+      }
+    }
+    if (ts > ot.lastPhaseTs) ot.lastPhaseTs = ts
+  }
+}
+
+function shouldSkipCodexLine(
+  lineBuf: Buffer,
+  needUserFallback: boolean,
+  carry: CodexCarryState,
+  completedTurns: TurnTimingRecord[]
+): boolean {
   let start = 0
   let end = lineBuf.length - 1
   while (start <= end && lineBuf[start] <= 0x20) start++
   while (end >= start && lineBuf[end] <= 0x20) end--
   if (end <= start || lineBuf[start] !== 0x7b || lineBuf[end] !== 0x7d) return false
   const isResponseItem = lineBuf.includes(BULKY_RESPONSE_ITEM)
+  if (isResponseItem) {
+    const isToolOutput = lineBuf.includes(CUSTOM_TOOL_OUTPUT_TAG) || lineBuf.includes(FUNC_OUTPUT_TAG)
+    const isToolCall = !isToolOutput && (lineBuf.includes(CUSTOM_TOOL_CALL_TAG) || lineBuf.includes(FUNC_CALL_TAG))
+    if (isToolCall || isToolOutput) {
+      inspectCodexToolTiming(lineBuf, isToolOutput, carry, completedTurns)
+    }
+  }
   if (needUserFallback && isResponseItem && lineBuf.includes(KEEP_ROLE_USER)) {
     return false
   }
@@ -256,10 +381,17 @@ export async function parseCodexFile(
       }
 
   const requests: RequestRecord[] = canAppend ? [...prev!.requests] : []
+  const completedTurns: TurnTimingRecord[] = canAppend
+    ? [...(prev!.turns ?? [])].slice(
+        0,
+        prev!.codexCarry?.openTurn ? Math.max(0, (prev!.turns?.length ?? 0) - 1) : undefined
+      )
+    : []
   const carry: CodexCarryState = canAppend
     ? {
         ...prev!.codexCarry!,
         prevTotal: prev!.codexCarry!.prevTotal ? { ...prev!.codexCarry!.prevTotal } : null,
+        openTurn: cloneCodexOpenTurn(prev!.codexCarry!.openTurn),
       }
     : {
         currentModel: null,
@@ -269,6 +401,7 @@ export async function parseCodexFile(
         seq: 0,
         openTasks: 0,
         lastTaskOutcome: null,
+        openTurn: null,
       }
 
   const modelSet = new Set(session.models)
@@ -365,14 +498,43 @@ export async function parseCodexFile(
     if (type === 'event_msg' && payload.type === 'task_started') {
       carry.openTasks = (carry.openTasks ?? 0) + 1
       carry.lastTaskOutcome = null
-      if (lineTs !== null && (session.endedAt === null || lineTs > session.endedAt)) session.endedAt = lineTs
+      if (lineTs !== null) {
+        if (session.endedAt === null || lineTs > session.endedAt) session.endedAt = lineTs
+        if (carry.openTurn) {
+          const fin = finalizeCodexOpenTurn(carry.openTurn)
+          if (fin) completedTurns.push(fin)
+        }
+        carry.openTurn = {
+          startedAt: lineTs,
+          lastEventTs: lineTs,
+          lastPhaseTs: lineTs,
+          llmIntervals: [],
+          toolIntervals: [],
+          pendingCalls: {},
+          models: carry.currentModel ? [carry.currentModel] : [],
+        }
+      }
       return
     }
 
     if (type === 'event_msg' && payload.type === 'task_complete') {
       carry.openTasks = Math.max(0, (carry.openTasks ?? 1) - 1)
       carry.lastTaskOutcome = 'completed'
-      if (lineTs !== null && (session.endedAt === null || lineTs > session.endedAt)) session.endedAt = lineTs
+      if (lineTs !== null) {
+        if (session.endedAt === null || lineTs > session.endedAt) session.endedAt = lineTs
+        if (carry.openTurn) {
+          if (lineTs > carry.openTurn.lastPhaseTs && Object.keys(carry.openTurn.pendingCalls).length === 0) {
+            carry.openTurn.llmIntervals.push({
+              startMs: carry.openTurn.lastPhaseTs,
+              endMs: Math.min(lineTs, carry.openTurn.lastPhaseTs + LLM_STEP_CAP_MS),
+            })
+          }
+          if (lineTs > carry.openTurn.lastEventTs) carry.openTurn.lastEventTs = lineTs
+          const fin = finalizeCodexOpenTurn(carry.openTurn)
+          if (fin) completedTurns.push(fin)
+          carry.openTurn = null
+        }
+      }
       return
     }
 
@@ -382,7 +544,15 @@ export async function parseCodexFile(
     ) {
       carry.openTasks = 0
       carry.lastTaskOutcome = 'aborted'
-      if (lineTs !== null && (session.endedAt === null || lineTs > session.endedAt)) session.endedAt = lineTs
+      if (lineTs !== null) {
+        if (session.endedAt === null || lineTs > session.endedAt) session.endedAt = lineTs
+        if (carry.openTurn) {
+          if (lineTs > carry.openTurn.lastEventTs) carry.openTurn.lastEventTs = lineTs
+          const fin = finalizeCodexOpenTurn(carry.openTurn)
+          if (fin) completedTurns.push(fin)
+          carry.openTurn = null
+        }
+      }
       return
     }
 
@@ -460,6 +630,23 @@ export async function parseCodexFile(
       }
       if (session.startedAt === null || ts < session.startedAt) session.startedAt = ts
       if (session.endedAt === null || ts > session.endedAt) session.endedAt = ts
+      if (carry.openTurn) {
+        if (ts - carry.openTurn.lastEventTs > TURN_MAX_OPEN_GAP_MS) {
+          const fin = finalizeCodexOpenTurn(carry.openTurn)
+          if (fin) completedTurns.push(fin)
+          carry.openTurn = null
+        } else {
+          if (ts > carry.openTurn.lastEventTs) carry.openTurn.lastEventTs = ts
+          if (ts > carry.openTurn.lastPhaseTs && Object.keys(carry.openTurn.pendingCalls).length === 0) {
+            carry.openTurn.llmIntervals.push({
+              startMs: carry.openTurn.lastPhaseTs,
+              endMs: Math.min(ts, carry.openTurn.lastPhaseTs + LLM_STEP_CAP_MS),
+            })
+            carry.openTurn.lastPhaseTs = ts
+          }
+          addModelUnique(carry.openTurn.models, carry.currentModel)
+        }
+      }
 
       carry.seq++
       requests.push({
@@ -479,7 +666,7 @@ export async function parseCodexFile(
         summary: 'codex:token_count',
       })
     }
-  }, { skipLine: (lineBuf) => shouldSkipCodexLine(lineBuf, !carry.fallbackTitle && !carry.explicitTitle) })
+  }, { skipLine: (lineBuf) => shouldSkipCodexLine(lineBuf, !carry.fallbackTitle && !carry.explicitTitle, carry, completedTurns) })
 
   parseErrors += readRes.parseErrors
   session.models = [...modelSet]
@@ -519,6 +706,12 @@ export async function parseCodexFile(
     session.lastStatus = 'completed'
   }
 
+  const outputTurns = [...completedTurns]
+  if (carry.openTurn) {
+    const snap = finalizeCodexOpenTurn(carry.openTurn)
+    if (snap) outputTurns.push(snap)
+  }
+
   return {
     filePath,
     provider: 'codex',
@@ -527,6 +720,7 @@ export async function parseCodexFile(
     byteOffset: readRes.nextOffset,
     session,
     requests,
+    turns: outputTurns,
     parseErrors,
     codexCarry: carry,
   }

@@ -6,7 +6,14 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import type { DiskSpaceNodeDto, WorktreeSpacePoint, WorktreeSpaceResponse } from '../../protocol'
+import type {
+  ChangeCategoryKey,
+  ChangeCategoryStatsDto,
+  ChangeSpaceNodeDto,
+  DiskSpaceNodeDto,
+  WorktreeSpacePoint,
+  WorktreeSpaceResponse,
+} from '../../protocol'
 
 const execFileAsync = promisify(execFile)
 
@@ -16,6 +23,11 @@ const DU_TIMEOUT_MS = 15_000
 const MAX_HISTORY_POINTS = 48
 const MAX_HISTORY_PATHS = 20
 const DEFAULT_POLL_INTERVAL_SEC = 60
+const MAX_UNTRACKED_LINE_SCAN = 60
+const UNTRACKED_SCAN_CONCURRENCY = 16
+const MAX_UNTRACKED_FILE_BYTES = 256 * 1024
+const MAX_CHANGE_GROUPS = 12
+const MAX_CHANGE_FILES_PER_GROUP = 10
 
 export type ShellRunner = (
   cmd: string,
@@ -51,6 +63,414 @@ export function parseGitShortstat(stdout: string): { files: number; insertions: 
     insertions: insM ? Number(insM[1]) : 0,
     deletions: delM ? Number(delM[1]) : 0,
   }
+}
+
+const TEST_DIR_RE =
+  /(^|\/)(test|tests|__tests__|spec|specs|e2e|integration-tests|unit-tests|__mocks__|__snapshots__|testdata|fixtures)(\/|$)/i
+const TEST_FILE_EXT_RE = /[._-](test|spec|e2e|stories)\.[a-z0-9]+$/i
+const TEST_FILE_PREFIX_RE = /^test_[^/]+\.[a-z0-9]+$/i
+const TEST_FILE_SUFFIX_RE = /Tests?\.(java|kt|scala|cs|swift|php|rb|py|ts|tsx|js|jsx)$/i
+const DOC_DIR_RE = /(^|\/)(doc|docs|documentation|wiki|guides|adr|adrs|rfcs)(\/|$)/i
+const DOC_EXT_RE = /\.(md|mdx|markdown|rst|adoc|asciidoc|txt|org|tex|pdf|docx?)$/i
+const DOC_BASENAME_RE =
+  /^(readme|changelog|changes|history|contributing|code_of_conduct|security|license|copying|notice|authors|install|todo|roadmap|glossary)(\.[a-z0-9]+)?$/i
+
+export function normalizeGitDiffPath(raw: string): string {
+  let s = raw.trim()
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1)
+  }
+  s = s.replace(/\\/g, '/').replace(/^\.\//, '')
+  s = s.replace(/\{[^{}]*?\s*=>\s*([^{}]*?)\}/g, '$1')
+  const arrowIdx = s.lastIndexOf(' => ')
+  if (arrowIdx >= 0) {
+    s = s.slice(arrowIdx + 4).trim()
+  } else {
+    const shortArrowIdx = s.lastIndexOf(' -> ')
+    if (shortArrowIdx >= 0) {
+      s = s.slice(shortArrowIdx + 4).trim()
+    }
+  }
+  s = s.replace(/\/+/g, '/').replace(/^\.\//, '').replace(/\/+$/, '')
+  return s
+}
+
+export function classifyChangedFile(rawPath: string): ChangeCategoryKey {
+  const norm = normalizeGitDiffPath(rawPath)
+  const lower = norm.toLowerCase()
+  const slash = lower.lastIndexOf('/')
+  const base = slash >= 0 ? lower.slice(slash + 1) : lower
+
+  if (
+    TEST_DIR_RE.test(lower) ||
+    TEST_FILE_EXT_RE.test(base) ||
+    TEST_FILE_PREFIX_RE.test(base) ||
+    TEST_FILE_SUFFIX_RE.test(base)
+  ) {
+    return 'test'
+  }
+  if (DOC_DIR_RE.test(lower) || DOC_EXT_RE.test(base) || DOC_BASENAME_RE.test(base)) {
+    return 'doc'
+  }
+  return 'source'
+}
+
+export function parseGitNumstat(
+  stdout: string
+): Array<{ path: string; insertions: number; deletions: number }> {
+  const out: Array<{ path: string; insertions: number; deletions: number }> = []
+  for (const line of stdout.split('\n')) {
+    if (!line) continue
+    const m = line.match(/^(\d+|-)\t(\d+|-)\t(.+)$/)
+    if (!m) continue
+    const ins = m[1] === '-' ? 0 : Number(m[1])
+    const del = m[2] === '-' ? 0 : Number(m[2])
+    const filePath = normalizeGitDiffPath(m[3])
+    if (!filePath) continue
+    out.push({
+      path: filePath,
+      insertions: Number.isFinite(ins) ? ins : 0,
+      deletions: Number.isFinite(del) ? del : 0,
+    })
+  }
+  return out
+}
+
+export function buildChangeBreakdown(
+  fileLineMap: ReadonlyMap<string, { insertions: number; deletions: number }>,
+  extraPaths: readonly string[],
+  untrackedLineMap?: ReadonlyMap<string, number>
+): ChangeCategoryStatsDto[] {
+  const allPaths = new Set<string>()
+  for (const k of fileLineMap.keys()) {
+    const norm = normalizeGitDiffPath(k)
+    if (norm) allPaths.add(norm)
+  }
+  for (const p of extraPaths) {
+    const norm = normalizeGitDiffPath(p)
+    if (norm) allPaths.add(norm)
+  }
+  if (allPaths.size === 0) return []
+
+  const normUntrackedLines = new Map<string, number>()
+  if (untrackedLineMap) {
+    for (const [k, v] of untrackedLineMap.entries()) {
+      const norm = normalizeGitDiffPath(k)
+      if (norm && Number.isFinite(v) && v >= 0) normUntrackedLines.set(norm, v)
+    }
+  }
+
+  const acc: Record<ChangeCategoryKey, { files: number; insertions: number; deletions: number; lines: number }> = {
+    source: { files: 0, insertions: 0, deletions: 0, lines: 0 },
+    test: { files: 0, insertions: 0, deletions: 0, lines: 0 },
+    doc: { files: 0, insertions: 0, deletions: 0, lines: 0 },
+  }
+
+  let totalLines = 0
+  let totalFiles = 0
+  for (const p of allPaths) {
+    const cat = classifyChangedFile(p)
+    const lines = fileLineMap.get(p)
+    const ins = lines ? lines.insertions : (normUntrackedLines.get(p) ?? 0)
+    const del = lines ? lines.deletions : 0
+    acc[cat].files++
+    acc[cat].insertions += ins
+    acc[cat].deletions += del
+    acc[cat].lines += ins + del
+    totalFiles++
+    totalLines += ins + del
+  }
+  if (totalFiles === 0 && totalLines === 0) return []
+
+  const order: ChangeCategoryKey[] = ['source', 'test', 'doc']
+  return order.map((key) => {
+    const c = acc[key]
+    const denom = totalLines > 0 ? totalLines : totalFiles
+    const num = totalLines > 0 ? c.lines : c.files
+    const sharePct = denom > 0 ? Math.round((num / denom) * 1000) / 10 : 0
+    return {
+      key,
+      files: c.files,
+      insertions: c.insertions,
+      deletions: c.deletions,
+      lines: c.lines,
+      sharePct,
+    }
+  })
+}
+
+function cloneChangeBreakdown(items: readonly ChangeCategoryStatsDto[]): ChangeCategoryStatsDto[] {
+  return items.map((c) => ({
+    key: c.key,
+    files: c.files,
+    insertions: c.insertions,
+    deletions: c.deletions,
+    lines: c.lines,
+    sharePct: c.sharePct,
+  }))
+}
+
+function cloneChangeNodes(nodes: readonly ChangeSpaceNodeDto[]): ChangeSpaceNodeDto[] {
+  return nodes.map((n) => ({
+    name: n.name,
+    relPath: n.relPath,
+    files: n.files,
+    insertions: n.insertions,
+    deletions: n.deletions,
+    lines: n.lines,
+    sharePct: n.sharePct,
+    kind: n.kind,
+    category: n.category,
+    untracked: n.untracked,
+    children: cloneChangeNodes(n.children),
+  }))
+}
+
+function mergeChangeCategory(items: ReadonlyArray<{ category: ChangeCategoryKey | 'mixed' }>): ChangeCategoryKey | 'mixed' {
+  if (items.length === 0) return 'mixed'
+  const first = items[0].category
+  if (first === 'mixed') return 'mixed'
+  for (let i = 1; i < items.length; i++) {
+    if (items[i].category !== first) return 'mixed'
+  }
+  return first
+}
+
+async function measureUntrackedLines(
+  rootPath: string,
+  untrackedPaths: readonly string[]
+): Promise<Map<string, number>> {
+  const out = new Map<string, number>()
+  const targets = untrackedPaths.slice(0, MAX_UNTRACKED_LINE_SCAN)
+  for (let i = 0; i < targets.length; i += UNTRACKED_SCAN_CONCURRENCY) {
+    const chunk = targets.slice(i, i + UNTRACKED_SCAN_CONCURRENCY)
+    await Promise.all(
+      chunk.map(async (rawRel) => {
+        const rel = normalizeGitDiffPath(rawRel)
+        if (!rel) return
+        try {
+          const full = path.join(rootPath, rel)
+          const st = await fs.lstat(full)
+          if (!st.isFile() || st.size <= 0 || st.size > MAX_UNTRACKED_FILE_BYTES) return
+          const buf = await fs.readFile(full)
+          if (buf.length === 0) return
+          const probeLen = Math.min(buf.length, 4096)
+          for (let j = 0; j < probeLen; j++) {
+            if (buf[j] === 0x00) return
+          }
+          let lines = 0
+          for (let j = 0; j < buf.length; j++) {
+            if (buf[j] === 0x0a) lines++
+          }
+          if (buf[buf.length - 1] !== 0x0a) lines++
+          out.set(rel, lines)
+        } catch {
+          // Ignore unreachable or non-existent paths (e.g. unit test mocks)
+        }
+      })
+    )
+  }
+  return out
+}
+
+export function buildChangeTree(
+  fileLineMap: ReadonlyMap<string, { insertions: number; deletions: number }>,
+  trackedChangedPaths: readonly string[],
+  untrackedPaths: readonly string[],
+  untrackedLineMap?: ReadonlyMap<string, number>,
+  untrackedDirPaths?: ReadonlySet<string>
+): ChangeSpaceNodeDto[] {
+  const trackedSet = new Set<string>()
+  const normLineMap = new Map<string, { insertions: number; deletions: number }>()
+  for (const [k, v] of fileLineMap.entries()) {
+    const norm = normalizeGitDiffPath(k)
+    if (!norm) continue
+    trackedSet.add(norm)
+    const cur = normLineMap.get(norm)
+    if (cur) {
+      cur.insertions += v.insertions
+      cur.deletions += v.deletions
+    } else {
+      normLineMap.set(norm, { insertions: v.insertions, deletions: v.deletions })
+    }
+  }
+  for (const p of trackedChangedPaths) {
+    const norm = normalizeGitDiffPath(p)
+    if (norm) trackedSet.add(norm)
+  }
+
+  const allPaths = new Set<string>(trackedSet)
+  for (const p of untrackedPaths) {
+    const norm = normalizeGitDiffPath(p)
+    if (norm) allPaths.add(norm)
+  }
+  if (allPaths.size === 0) return []
+
+  const normUntrackedLines = new Map<string, number>()
+  if (untrackedLineMap) {
+    for (const [k, v] of untrackedLineMap.entries()) {
+      const norm = normalizeGitDiffPath(k)
+      if (norm && Number.isFinite(v) && v >= 0) normUntrackedLines.set(norm, v)
+    }
+  }
+
+  const dirSet = new Set<string>()
+  if (untrackedDirPaths) {
+    for (const d of untrackedDirPaths) {
+      const norm = normalizeGitDiffPath(d)
+      if (norm) dirSet.add(norm)
+    }
+  }
+
+  interface FileStat {
+    relPath: string
+    insertions: number
+    deletions: number
+    lines: number
+    kind: 'dir' | 'file'
+    category: ChangeCategoryKey
+    untracked: boolean
+  }
+
+  const fileStats: FileStat[] = []
+  let totalLines = 0
+  for (const p of allPaths) {
+    const isTracked = trackedSet.has(p)
+    const trackedLines = isTracked ? normLineMap.get(p) : undefined
+    const insertions = isTracked ? (trackedLines ? trackedLines.insertions : 0) : (normUntrackedLines.get(p) ?? 0)
+    const deletions = isTracked ? (trackedLines ? trackedLines.deletions : 0) : 0
+    const lines = insertions + deletions
+    totalLines += lines
+    fileStats.push({
+      relPath: p,
+      insertions,
+      deletions,
+      lines,
+      kind: !isTracked && dirSet.has(p) ? 'dir' : 'file',
+      category: classifyChangedFile(p),
+      untracked: !isTracked,
+    })
+  }
+
+  const totalFiles = fileStats.length
+  if (totalFiles === 0) return []
+  const useLines = totalLines > 0
+  const denom = Math.max(1, useLines ? totalLines : totalFiles)
+  const share = (lines: number, files: number) => Math.round(((useLines ? lines : files) / denom) * 1000) / 10
+  const sortNodes = <T extends { lines: number; files: number; relPath: string }>(arr: T[]) => {
+    arr.sort((a, b) => (useLines ? b.lines - a.lines : 0) || b.files - a.files || a.relPath.localeCompare(b.relPath))
+  }
+  const mergeTailNodes = (tail: readonly ChangeSpaceNodeDto[], name: string, relPath: string): ChangeSpaceNodeDto => {
+    let remFiles = 0
+    let remIns = 0
+    let remDel = 0
+    let remLines = 0
+    for (const item of tail) {
+      remFiles += item.files
+      remIns += item.insertions
+      remDel += item.deletions
+      remLines += item.lines
+    }
+    return {
+      name,
+      relPath,
+      files: remFiles,
+      insertions: remIns,
+      deletions: remDel,
+      lines: remLines,
+      sharePct: share(remLines, remFiles),
+      kind: 'other',
+      category: mergeChangeCategory(tail),
+      untracked: tail.every((item) => item.untracked),
+      children: [],
+    }
+  }
+
+  const topEntries: ChangeSpaceNodeDto[] = []
+  const grouped = new Map<string, Array<{ leafName: string; stat: FileStat }>>()
+
+  for (const stat of fileStats) {
+    const parts = stat.relPath.split('/').filter(Boolean)
+    if (parts.length <= 1) {
+      topEntries.push({
+        name: stat.relPath,
+        relPath: stat.relPath,
+        files: 1,
+        insertions: stat.insertions,
+        deletions: stat.deletions,
+        lines: stat.lines,
+        sharePct: share(stat.lines, 1),
+        kind: stat.kind,
+        category: stat.category,
+        untracked: stat.untracked,
+        children: [],
+      })
+    } else {
+      const dirParts = parts.slice(0, -1)
+      const groupPath = dirParts.slice(0, 2).join('/')
+      const leafName = parts.slice(Math.min(dirParts.length, 2)).join('/')
+      let arr = grouped.get(groupPath)
+      if (!arr) {
+        arr = []
+        grouped.set(groupPath, arr)
+      }
+      arr.push({ leafName, stat })
+    }
+  }
+
+  for (const [groupPath, entries] of grouped.entries()) {
+    const allChildren: ChangeSpaceNodeDto[] = entries.map(({ leafName, stat }) => ({
+      name: leafName,
+      relPath: stat.relPath,
+      files: 1,
+      insertions: stat.insertions,
+      deletions: stat.deletions,
+      lines: stat.lines,
+      sharePct: share(stat.lines, 1),
+      kind: stat.kind,
+      category: stat.category,
+      untracked: stat.untracked,
+      children: [],
+    }))
+    sortNodes(allChildren)
+
+    let groupIns = 0
+    let groupDel = 0
+    let groupLines = 0
+    for (const ch of allChildren) {
+      groupIns += ch.insertions
+      groupDel += ch.deletions
+      groupLines += ch.lines
+    }
+
+    const keptChildren = allChildren.slice(0, MAX_CHANGE_FILES_PER_GROUP)
+    if (allChildren.length > MAX_CHANGE_FILES_PER_GROUP) {
+      keptChildren.push(
+        mergeTailNodes(allChildren.slice(MAX_CHANGE_FILES_PER_GROUP), '其他文件', `${groupPath}/(other)`)
+      )
+    }
+
+    topEntries.push({
+      name: groupPath,
+      relPath: groupPath,
+      files: allChildren.length,
+      insertions: groupIns,
+      deletions: groupDel,
+      lines: groupLines,
+      sharePct: share(groupLines, allChildren.length),
+      kind: 'dir',
+      category: mergeChangeCategory(allChildren),
+      untracked: allChildren.every((item) => item.untracked),
+      children: keptChildren,
+    })
+  }
+
+  sortNodes(topEntries)
+  const keptTop = topEntries.slice(0, MAX_CHANGE_GROUPS)
+  if (topEntries.length > MAX_CHANGE_GROUPS) {
+    keptTop.push(mergeTailNodes(topEntries.slice(MAX_CHANGE_GROUPS), '其他', '(other)'))
+  }
+  return keptTop
 }
 
 export function parseDuSkBytes(stdout: string): number | null {
@@ -256,6 +676,33 @@ export class WorktreeSpaceCollector {
     return this.historyByPath.get(cleanPath) ?? []
   }
 
+  removePath(targetPath: string): boolean {
+    const clean = targetPath.trim().replace(/\/+$/, '')
+    const c1 = this.cache.delete(clean)
+    const c2 = this.cache.delete(targetPath)
+    const h1 = this.historyByPath.delete(clean)
+    const h2 = this.historyByPath.delete(targetPath)
+    return c1 || c2 || h1 || h2
+  }
+
+  pruneHistoryBefore(cutoffMs: number): number {
+    let removed = 0
+    for (const [k, pts] of [...this.historyByPath.entries()]) {
+      const kept = pts.filter((p) => p.timestamp >= cutoffMs)
+      if (kept.length !== pts.length) {
+        removed += pts.length - kept.length
+        if (kept.length === 0) this.historyByPath.delete(k)
+        else this.historyByPath.set(k, kept)
+      }
+    }
+    return removed
+  }
+
+  clearHistory(): void {
+    this.cache.clear()
+    this.historyByPath.clear()
+  }
+
   private pushHistoryPoint(cleanPath: string, pt: WorktreeSpacePoint): WorktreeSpacePoint[] {
     let arr = this.historyByPath.get(cleanPath)
     if (arr) {
@@ -351,6 +798,8 @@ export class WorktreeSpaceCollector {
         untrackedFiles: 0,
         filesChangedDelta: null,
         linesDelta: null,
+        changeBreakdown: [],
+        changeTree: [],
         diskBytes: null,
         diskDeltaBytes: null,
         diskSessionDeltaBytes: null,
@@ -395,6 +844,8 @@ export class WorktreeSpaceCollector {
     if (diffFresh && prev) {
       base = {
         ...prev.data,
+        changeBreakdown: cloneChangeBreakdown(prev.data.changeBreakdown ?? []),
+        changeTree: cloneChangeNodes(prev.data.changeTree ?? []),
         diskBreakdown: cloneDiskNodes(prev.data.diskBreakdown ?? []),
         history: existingHistory.map((p) => ({ ...p })),
         pollIntervalSec,
@@ -402,24 +853,49 @@ export class WorktreeSpaceCollector {
     } else {
       const [branchRes, unstagedRes, stagedRes, statusRes] = await Promise.all([
         this.runner('git', ['-C', cleanPath, 'rev-parse', '--abbrev-ref', 'HEAD'], GIT_TIMEOUT_MS),
-        this.runner('git', ['-C', cleanPath, 'diff', '--shortstat'], GIT_TIMEOUT_MS),
-        this.runner('git', ['-C', cleanPath, 'diff', '--cached', '--shortstat'], GIT_TIMEOUT_MS),
-        this.runner('git', ['-C', cleanPath, 'status', '--porcelain', '--untracked-files=normal'], GIT_TIMEOUT_MS),
+        this.runner('git', ['-C', cleanPath, '-c', 'core.quotePath=false', 'diff', '--numstat', '--shortstat'], GIT_TIMEOUT_MS),
+        this.runner('git', ['-C', cleanPath, '-c', 'core.quotePath=false', 'diff', '--cached', '--numstat', '--shortstat'], GIT_TIMEOUT_MS),
+        this.runner('git', ['-C', cleanPath, '-c', 'core.quotePath=false', 'status', '--porcelain', '--untracked-files=normal'], GIT_TIMEOUT_MS),
       ])
 
       const isGitRepo = branchRes.ok || statusRes.ok
       const unstaged = unstagedRes.ok ? parseGitShortstat(unstagedRes.stdout) : { files: 0, insertions: 0, deletions: 0 }
       const staged = stagedRes.ok ? parseGitShortstat(stagedRes.stdout) : { files: 0, insertions: 0, deletions: 0 }
 
+      const fileLineMap = new Map<string, { insertions: number; deletions: number }>()
+      const mergeNumstat = (stdout: string) => {
+        for (const row of parseGitNumstat(stdout)) {
+          const cur = fileLineMap.get(row.path)
+          if (cur) {
+            cur.insertions += row.insertions
+            cur.deletions += row.deletions
+          } else {
+            fileLineMap.set(row.path, { insertions: row.insertions, deletions: row.deletions })
+          }
+        }
+      }
+      if (unstagedRes.ok) mergeNumstat(unstagedRes.stdout)
+      if (stagedRes.ok) mergeNumstat(stagedRes.stdout)
+
       let untrackedFiles = 0
       const trackedChangedPaths = new Set<string>()
+      const untrackedPaths: string[] = []
+      const untrackedDirPaths = new Set<string>()
       if (statusRes.ok) {
         for (const line of statusRes.stdout.split('\n')) {
           if (!line) continue
           if (line.startsWith('?? ')) {
             untrackedFiles++
+            const rawEntry = line.slice(3).trim().replace(/^["']|["']$/g, '')
+            const isDir = rawEntry.endsWith('/')
+            const norm = normalizeGitDiffPath(line.slice(3))
+            if (norm) {
+              untrackedPaths.push(norm)
+              if (isDir) untrackedDirPaths.add(norm)
+            }
           } else if (line.length > 3) {
-            trackedChangedPaths.add(line.slice(3))
+            const norm = normalizeGitDiffPath(line.slice(3))
+            if (norm) trackedChangedPaths.add(norm)
           }
         }
       }
@@ -427,6 +903,17 @@ export class WorktreeSpaceCollector {
       const filesChanged = Math.max(trackedChangedPaths.size, unstaged.files, staged.files)
       const insertions = unstaged.insertions + staged.insertions
       const deletions = unstaged.deletions + staged.deletions
+      const untrackedFilePaths = untrackedPaths.filter((p) => !untrackedDirPaths.has(p))
+      const untrackedLineMap =
+        isGitRepo && untrackedFilePaths.length > 0
+          ? await measureUntrackedLines(cleanPath, untrackedFilePaths)
+          : new Map<string, number>()
+      const changeBreakdown = isGitRepo
+        ? buildChangeBreakdown(fileLineMap, [...trackedChangedPaths, ...untrackedPaths], untrackedLineMap)
+        : []
+      const changeTree = isGitRepo
+        ? buildChangeTree(fileLineMap, [...trackedChangedPaths], untrackedPaths, untrackedLineMap, untrackedDirPaths)
+        : []
 
       const diskBytes = prev?.data.diskBytes ?? lastHistPt?.diskBytes ?? null
       const diskMeasuredAt = prev?.data.diskMeasuredAt ?? lastHistPt?.timestamp ?? null
@@ -449,6 +936,8 @@ export class WorktreeSpaceCollector {
         untrackedFiles,
         filesChangedDelta,
         linesDelta,
+        changeBreakdown,
+        changeTree,
         diskBytes,
         diskDeltaBytes,
         diskSessionDeltaBytes,
@@ -510,6 +999,8 @@ export class WorktreeSpaceCollector {
     this.cache.set(cleanPath, { diffAt: diffFresh && prev ? prev.diffAt : now, data: base })
     return {
       ...base,
+      changeBreakdown: cloneChangeBreakdown(base.changeBreakdown),
+      changeTree: cloneChangeNodes(base.changeTree),
       diskBreakdown: cloneDiskNodes(base.diskBreakdown),
       history: base.history.map((p) => ({ ...p })),
     }

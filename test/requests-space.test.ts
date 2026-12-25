@@ -1,7 +1,18 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { assert, test } from 'orca/testing'
 import type { ParsedSessionFile } from '../src/domain/model'
 import { decodeCursor, encodeCursor, queryRequests, querySessions } from '../src/domain/requests'
-import { parseDuDepthOutput, parseDuSkBytes, parseGitShortstat, WorktreeSpaceCollector } from '../src/worker/collectors/worktree-space'
+import {
+  buildChangeTree,
+  classifyChangedFile,
+  parseDuDepthOutput,
+  parseDuSkBytes,
+  parseGitNumstat,
+  parseGitShortstat,
+  WorktreeSpaceCollector,
+} from '../src/worker/collectors/worktree-space'
 
 function assertNoUndefined(value: unknown, p = 'root'): void {
   if (value === undefined) assert.fail(`Unexpected undefined at ${p}`)
@@ -239,6 +250,104 @@ test('queryRequests and querySessions paginate, sort, filter by sessionId, and e
   assertNoUndefined(titledSessions)
 })
 
+test('queryRequests supports knownRevision unchanged/delta/reset fast paths and offset pagination', () => {
+  const now = Date.parse('2026-12-23T06:00:00Z')
+  const files: ParsedSessionFile[] = [
+    {
+      filePath: '/tmp/delta-c.jsonl',
+      provider: 'codex',
+      mtimeMs: now,
+      size: 2000,
+      byteOffset: 2000,
+      parseErrors: 0,
+      session: {
+        provider: 'codex',
+        sessionId: 'sess_delta',
+        parentSessionId: null,
+        cwd: '/workspace/demo',
+        branch: 'main',
+        models: ['gpt-5'],
+        contextWindow: 200_000,
+        peakContextUsed: 50_000,
+        transcriptBytes: 2000,
+        artifactsBytes: 0,
+        startedAt: now - 60_000,
+        endedAt: now,
+      },
+      requests: Array.from({ length: 6 }, (_, i) => ({
+        requestId: `codex:sess_delta:${i + 1}`,
+        provider: 'codex' as const,
+        sessionId: 'sess_delta',
+        timestamp: now - (6 - i) * 5_000,
+        model: 'gpt-5',
+        inputTokens: 1000,
+        outputTokens: 200,
+        cacheReadTokens: 500,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        durationMs: 2000,
+        durationKind: 'reported' as const,
+        contextUsed: (i + 1) * 10_000,
+        summary: 'codex:token_count',
+      })),
+    },
+  ]
+
+  const baseMeta = { historyDays: 14, activeWorkspacePath: '/workspace/demo', revision: 5 }
+
+  // unchanged fast path
+  const unchanged = queryRequests(
+    files,
+    { scope: 'all', knownRevision: 5, sort: 'time_desc', limit: 50 },
+    { ...baseMeta, delta: { kind: 'unchanged' } },
+    now
+  )
+  assert.equal(unchanged.unchanged, true)
+  assert.equal(unchanged.mode, 'delta')
+  assert.equal(unchanged.revision, 5)
+  assert.deepEqual(unchanged.items, [])
+  assertNoUndefined(unchanged)
+
+  // delta fast path: only last 2 items appended (startIndex = 4)
+  const full = queryRequests(files, { scope: 'all', sort: 'time_desc', limit: 50 }, baseMeta, now)
+  const deltaRes = queryRequests(
+    files,
+    { scope: 'all', knownRevision: 4, sort: 'time_desc', limit: 50 },
+    { ...baseMeta, delta: { kind: 'delta', fileStartIndices: new Map([['/tmp/delta-c.jsonl', 4]]) } },
+    now
+  )
+  assert.equal(deltaRes.unchanged, false)
+  assert.equal(deltaRes.mode, 'delta')
+  assert.equal(deltaRes.revision, 5)
+  assert.equal(deltaRes.totalMatched, 6)
+  assert.equal(deltaRes.items.length, 2)
+  assert.deepEqual(
+    deltaRes.items.map((r) => [r.requestId, r.contextDelta]),
+    full.items.slice(0, 2).map((r) => [r.requestId, r.contextDelta])
+  )
+  assertNoUndefined(deltaRes)
+
+  // reset falls back to full mode
+  const resetRes = queryRequests(
+    files,
+    { scope: 'all', knownRevision: 1, sort: 'time_desc', limit: 50 },
+    { ...baseMeta, delta: { kind: 'reset' } },
+    now
+  )
+  assert.equal(resetRes.unchanged, false)
+  assert.equal(resetRes.mode, 'full')
+  assert.equal(resetRes.items.length, 6)
+  assertNoUndefined(resetRes)
+
+  // offset pagination matches cursor pagination
+  const byCursor = queryRequests(files, { scope: 'all', sort: 'time_desc', limit: 2, cursor: encodeCursor(2) }, baseMeta, now)
+  const byOffset = queryRequests(files, { scope: 'all', sort: 'time_desc', limit: 2, offset: 2 }, baseMeta, now)
+  assert.deepEqual(byOffset.items, byCursor.items)
+  assert.equal(byOffset.nextCursor, byCursor.nextCursor)
+  assert.equal(byOffset.hasMore, byCursor.hasMore)
+  assertNoUndefined(byOffset)
+})
+
 test('WorktreeSpaceCollector skips df completely, tracks disk/diff history deltas, dedupes in-flight du, and roundtrips history', async () => {
   assert.deepEqual(parseGitShortstat(' 3 files changed, 42 insertions(+), 7 deletions(-)\n'), {
     files: 3,
@@ -357,4 +466,312 @@ test('WorktreeSpaceCollector skips df completely, tracks disk/diff history delta
   assert.equal(fbRes.diskBytes, 512 * 1024)
   assert.deepEqual(fbRes.diskBreakdown, [])
   assertNoUndefined(fbRes)
+})
+
+test('WorktreeSpaceCollector classifies source/test/doc changes across staged, unstaged, renamed, binary, and untracked files', async () => {
+  assert.equal(classifyChangedFile('src/worker/index.ts'), 'source')
+  assert.equal(classifyChangedFile('test/requests-space.test.ts'), 'test')
+  assert.equal(classifyChangedFile('src/foo/bar.spec.tsx'), 'test')
+  assert.equal(classifyChangedFile('src/__tests__/a.ts'), 'test')
+  assert.equal(classifyChangedFile('py/test_runner.py'), 'test')
+  assert.equal(classifyChangedFile('java/OrderTests.java'), 'test')
+  assert.equal(classifyChangedFile('docs/prd.md'), 'doc')
+  assert.equal(classifyChangedFile('README.md'), 'doc')
+  assert.equal(classifyChangedFile('LICENSE'), 'doc')
+  assert.equal(classifyChangedFile('src/{old => new}/app.ts'), 'source')
+  assert.equal(classifyChangedFile('old.md => docs/new.md'), 'doc')
+
+  const numstatOut = [
+    '10\t2\tsrc/app.ts',
+    '4\t1\tsrc/{old => new}/util.ts',
+    '20\t5\ttest/app.test.ts',
+    '-\t-\tassets/logo.png',
+    '8\t2\tREADME.md',
+    ' 4 files changed, 42 insertions(+), 10 deletions(-)',
+  ].join('\n')
+  const parsed = parseGitNumstat(numstatOut)
+  assert.equal(parsed.length, 5)
+  assert.deepEqual(parsed[1], { path: 'src/new/util.ts', insertions: 4, deletions: 1 })
+  assert.deepEqual(parsed[3], { path: 'assets/logo.png', insertions: 0, deletions: 0 })
+
+  const collector = new WorktreeSpaceCollector(async (_cmd, args) => {
+    if (args.includes('rev-parse')) return { ok: true, stdout: 'feat/cd\n' }
+    if (args.includes('--cached')) {
+      return {
+        ok: true,
+        stdout: ['5\t1\tsrc/app.ts', '3\t0\tdocs/guide.txt', ' 2 files changed, 8 insertions(+), 1 deletion(-)'].join('\n') + '\n',
+      }
+    }
+    if (args.includes('--numstat')) {
+      return {
+        ok: true,
+        stdout: [numstatOut].join('\n') + '\n',
+      }
+    }
+    if (args.includes('--porcelain')) {
+      return {
+        ok: true,
+        stdout: [
+          'MM src/app.ts',
+          'R  src/old/util.ts -> src/new/util.ts',
+          'M  test/app.test.ts',
+          'M  README.md',
+          'M  assets/logo.png',
+          'A  docs/guide.txt',
+          '?? notes/todo.md',
+          '?? tests/e2e/login.ts',
+        ].join('\n') + '\n',
+      }
+    }
+    return { ok: false, stdout: '' }
+  })
+
+  const res = await collector.measure('/workspace/demo', { includeDisk: false })
+  assert.equal(res.isGitRepo, true)
+  assert.equal(res.changeBreakdown.length, 3)
+  assert.deepEqual(
+    res.changeBreakdown.map((c) => c.key),
+    ['source', 'test', 'doc']
+  )
+  const byKey = new Map(res.changeBreakdown.map((c) => [c.key, c]))
+  // source: src/app.ts (10+5, 2+1), src/new/util.ts (4,1), assets/logo.png (0,0) => 3 files, +19/-4 = 23 lines
+  assert.deepEqual(byKey.get('source'), { key: 'source', files: 3, insertions: 19, deletions: 4, lines: 23, sharePct: 37.7 })
+  // test: test/app.test.ts (20,5), tests/e2e/login.ts (0,0) => 2 files, +20/-5 = 25 lines
+  assert.deepEqual(byKey.get('test'), { key: 'test', files: 2, insertions: 20, deletions: 5, lines: 25, sharePct: 41 })
+  // doc: README.md (8,2), docs/guide.txt (3,0), notes/todo.md (0,0) => 3 files, +11/-2 = 13 lines
+  assert.deepEqual(byKey.get('doc'), { key: 'doc', files: 3, insertions: 11, deletions: 2, lines: 13, sharePct: 21.3 })
+  assertNoUndefined(res)
+
+  // Cache hit returns cloned breakdown (mutating returned copy doesn't corrupt cache)
+  res.changeBreakdown[0].files = 999
+  const resCached = await collector.measure('/workspace/demo', { includeDisk: false })
+  assert.equal(resCached.changeBreakdown[0].files, 3)
+
+  // Untracked-only workspace falls back to file-count sharePct
+  const untrackedOnly = new WorktreeSpaceCollector(async (_cmd, args) => {
+    if (args.includes('rev-parse')) return { ok: true, stdout: 'main\n' }
+    if (args.includes('--numstat')) return { ok: true, stdout: '' }
+    if (args.includes('--porcelain')) {
+      return { ok: true, stdout: '?? src/a.ts\n?? src/b.ts\n?? README.md\n?? test/a.test.ts\n' }
+    }
+    return { ok: false, stdout: '' }
+  })
+  const uRes = await untrackedOnly.measure('/workspace/u', { includeDisk: false })
+  assert.deepEqual(
+    uRes.changeBreakdown.map((c) => [c.key, c.files, c.sharePct]),
+    [
+      ['source', 2, 50],
+      ['test', 1, 25],
+      ['doc', 1, 25],
+    ]
+  )
+  assertNoUndefined(uRes)
+})
+
+test('buildChangeTree groups changed files by depth-2 directory, merges tails, counts untracked text lines, and preserves cache immutability', async () => {
+  const fileLineMap = new Map([
+    ['src/panel/index.html', { insertions: 40, deletions: 10 }],
+    ['src/panel/styles.css', { insertions: 10, deletions: 0 }],
+    ['src/worker/collectors/worktree-space.ts', { insertions: 30, deletions: 5 }],
+    ['src/worker/collectors/helper.test.ts', { insertions: 10, deletions: 5 }],
+    ['src/protocol.ts', { insertions: 20, deletions: 0 }],
+    ['README.md', { insertions: 8, deletions: 2 }],
+    ['assets/logo.png', { insertions: 0, deletions: 0 }],
+  ])
+  const untrackedLines = new Map([['docs/notes.txt', 15]])
+  const tree = buildChangeTree(
+    fileLineMap,
+    ['src/panel/index.html', 'assets/logo.png'],
+    ['docs/notes.txt'],
+    untrackedLines
+  )
+  assertNoUndefined(tree)
+  assert.equal(tree[0].name, 'src/panel')
+  assert.equal(tree[0].kind, 'dir')
+  assert.equal(tree[0].category, 'source')
+  assert.equal(tree[0].lines, 60)
+  assert.deepEqual(
+    tree[0].children.map((c) => c.name),
+    ['index.html', 'styles.css']
+  )
+
+  const workerGroup = tree.find((n) => n.relPath === 'src/worker')
+  assert.ok(workerGroup)
+  assert.equal(workerGroup!.category, 'mixed')
+  assert.deepEqual(
+    workerGroup!.children.map((c) => c.name),
+    ['collectors/worktree-space.ts', 'collectors/helper.test.ts']
+  )
+
+  const srcGroup = tree.find((n) => n.relPath === 'src')
+  assert.ok(srcGroup)
+  assert.equal(srcGroup!.children[0].name, 'protocol.ts')
+
+  const readmeNode = tree.find((n) => n.relPath === 'README.md')
+  assert.ok(readmeNode)
+  assert.equal(readmeNode!.kind, 'file')
+  assert.equal(readmeNode!.category, 'doc')
+
+  const docsGroup = tree.find((n) => n.relPath === 'docs')
+  assert.ok(docsGroup)
+  assert.equal(docsGroup!.untracked, true)
+  assert.equal(docsGroup!.insertions, 15)
+  assert.equal(docsGroup!.deletions, 0)
+
+  const assetsGroup = tree.find((n) => n.relPath === 'assets')
+  assert.ok(assetsGroup)
+  assert.equal(assetsGroup!.lines, 0)
+
+  // Overflow: 12 files in one dir -> 10 + 1 merged '其他文件'
+  const bigLines = new Map<string, { insertions: number; deletions: number }>()
+  for (let i = 0; i < 12; i++) {
+    bigLines.set(`pkg/big/f${String(i).padStart(2, '0')}.ts`, { insertions: 20 - i, deletions: 0 })
+  }
+  // Overflow: 13 extra root files -> total 14 groups -> 12 + 1 merged '其他'
+  for (let i = 0; i < 13; i++) {
+    bigLines.set(`root${String(i).padStart(2, '0')}.ts`, { insertions: 5, deletions: 0 })
+  }
+  const bigTree = buildChangeTree(bigLines, [], [])
+  assertNoUndefined(bigTree)
+  assert.equal(bigTree.length, 13)
+  assert.equal(bigTree[12].relPath, '(other)')
+  assert.equal(bigTree[12].kind, 'other')
+  assert.equal(bigTree[12].files, 2)
+  assert.equal(bigTree[0].relPath, 'pkg/big')
+  assert.equal(bigTree[0].children.length, 11)
+  assert.equal(bigTree[0].children[10].relPath, 'pkg/big/(other)')
+  assert.equal(bigTree[0].children[10].name, '其他文件')
+  assert.equal(bigTree[0].children[10].files, 2)
+
+  // Real temp-dir untracked file line counting without mutating git-diff summary or changeBreakdown
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-space-tree-'))
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'notes', 'subdir'), { recursive: true })
+    fs.mkdirSync(path.join(tmpDir, 'assets'), { recursive: true })
+    fs.writeFileSync(path.join(tmpDir, 'notes', 'todo.md'), 'line1\nline2\nline3', 'utf8')
+    fs.writeFileSync(path.join(tmpDir, 'assets', 'bin.dat'), Buffer.from([0x61, 0x00, 0x62, 0x0a]))
+
+    const collector = new WorktreeSpaceCollector(async (_cmd, args) => {
+      if (args.includes('rev-parse')) return { ok: true, stdout: 'feat/tree\n' }
+      if (args.includes('--cached')) return { ok: true, stdout: '' }
+      if (args.includes('--numstat')) {
+        return { ok: true, stdout: '5\t1\tsrc/app.ts\n 1 file changed, 5 insertions(+), 1 deletion(-)\n' }
+      }
+      if (args.includes('--porcelain')) {
+        return {
+          ok: true,
+          stdout: ' M src/app.ts\n?? notes/todo.md\n?? assets/bin.dat\n?? notes/subdir/\n',
+        }
+      }
+      return { ok: false, stdout: '' }
+    })
+
+    const res = await collector.measure(tmpDir, { includeDisk: false })
+    assertNoUndefined(res)
+    assert.equal(res.insertions, 5)
+    assert.equal(res.deletions, 1)
+    const docCat = res.changeBreakdown.find((c) => c.key === 'doc')
+    assert.ok(docCat)
+    assert.equal(docCat!.lines, 3)
+    assert.equal(docCat!.insertions, 3)
+    assert.equal(docCat!.deletions, 0)
+
+    const notesGroup = res.changeTree.find((n) => n.relPath === 'notes')
+    assert.ok(notesGroup)
+    const todoLeaf = notesGroup!.children.find((c) => c.relPath === 'notes/todo.md')
+    assert.ok(todoLeaf)
+    assert.equal(todoLeaf!.untracked, true)
+    assert.equal(todoLeaf!.insertions, 3)
+    assert.equal(todoLeaf!.deletions, 0)
+    assert.equal(todoLeaf!.lines, 3)
+    const subdirLeaf = notesGroup!.children.find((c) => c.relPath === 'notes/subdir')
+    assert.ok(subdirLeaf)
+    assert.equal(subdirLeaf!.kind, 'dir')
+    assert.equal(subdirLeaf!.untracked, true)
+
+    const binGroup = res.changeTree.find((n) => n.relPath === 'assets')
+    assert.ok(binGroup)
+    assert.equal(binGroup!.children[0].lines, 0)
+
+    // Cache immutability
+    res.changeTree[0].files = 999
+    const cached = await collector.measure(tmpDir, { includeDisk: false })
+    assert.notEqual(cached.changeTree[0].files, 999)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+
+  // Untracked-only mock fallback uses file-count sharePct
+  const untrackedOnly = new WorktreeSpaceCollector(async (_cmd, args) => {
+    if (args.includes('rev-parse')) return { ok: true, stdout: 'main\n' }
+    if (args.includes('--numstat')) return { ok: true, stdout: '' }
+    if (args.includes('--porcelain')) {
+      return { ok: true, stdout: '?? src/a.ts\n?? src/b.ts\n?? README.md\n?? test/a.test.ts\n' }
+    }
+    return { ok: false, stdout: '' }
+  })
+  const uRes = await untrackedOnly.measure('/nonexistent/insighter-mock-u', { includeDisk: false })
+  assertNoUndefined(uRes)
+  assert.deepEqual(
+    uRes.changeTree.map((n) => [n.relPath, n.files, n.sharePct]),
+    [
+      ['src', 2, 50],
+      ['README.md', 1, 25],
+      ['test', 1, 25],
+    ]
+  )
+})
+
+test('WorktreeSpaceCollector disables git quotePath and keeps Chinese/untracked lines consistent across breakdown and tree', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-zh-paths-'))
+  const seenArgs: string[][] = []
+  try {
+    fs.mkdirSync(path.join(tmpDir, '笔记'), { recursive: true })
+    fs.writeFileSync(path.join(tmpDir, '笔记', '待办.md'), '第一行\n第二行\n', 'utf8')
+
+    const collector = new WorktreeSpaceCollector(async (_cmd, args) => {
+      seenArgs.push(args)
+      if (args.includes('rev-parse')) return { ok: true, stdout: 'feat/中文分支\n' }
+      if (args.includes('--cached')) return { ok: true, stdout: '' }
+      if (args.includes('--numstat')) {
+        return { ok: true, stdout: '10\t2\tdocs/设计文档.md\n 1 file changed, 10 insertions(+), 2 deletions(-)\n' }
+      }
+      if (args.includes('--porcelain')) {
+        return { ok: true, stdout: ' M docs/设计文档.md\n?? 笔记/待办.md\n' }
+      }
+      return { ok: false, stdout: '' }
+    })
+
+    const res = await collector.measure(tmpDir, { includeDisk: false })
+    assertNoUndefined(res)
+    const pathCmds = seenArgs.filter((a) => a.includes('diff') || a.includes('status'))
+    assert.equal(pathCmds.length, 3)
+    for (const args of pathCmds) {
+      const idx = args.indexOf('-c')
+      assert.ok(idx >= 0 && args[idx + 1] === 'core.quotePath=false', `Expected -c core.quotePath=false in ${args.join(' ')}`)
+    }
+
+    assert.equal(res.insertions, 10)
+    assert.equal(res.deletions, 2)
+    const docsGroup = res.changeTree.find((n) => n.relPath === 'docs')
+    assert.ok(docsGroup)
+    assert.equal(docsGroup!.children[0].name, '设计文档.md')
+    assert.equal(docsGroup!.children[0].lines, 12)
+
+    const notesGroup = res.changeTree.find((n) => n.relPath === '笔记')
+    assert.ok(notesGroup)
+    assert.equal(notesGroup!.children[0].name, '待办.md')
+    assert.equal(notesGroup!.children[0].untracked, true)
+    assert.equal(notesGroup!.children[0].lines, 2)
+
+    const docCat = res.changeBreakdown.find((c) => c.key === 'doc')
+    assert.ok(docCat)
+    assert.equal(docCat!.insertions, 12)
+    assert.equal(docCat!.deletions, 2)
+    assert.equal(docCat!.lines, 14)
+    const treeTotalLines = res.changeTree.reduce((sum, n) => sum + n.lines, 0)
+    assert.equal(treeTotalLines, 14)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
 })

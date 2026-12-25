@@ -10,8 +10,17 @@
  */
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import type { AgentSession, AgyCarryState, ParsedSessionFile, RequestRecord, SessionStatus } from '../../../domain/model'
+import type {
+  AgentSession,
+  AgyCarryState,
+  AgyOpenTurnCarry,
+  ParsedSessionFile,
+  RequestRecord,
+  SessionStatus,
+  TurnTimingRecord,
+} from '../../../domain/model'
 import { STEP_DELTA_CAP_MS } from '../../../domain/metrics'
+import { LLM_STEP_CAP_MS, TOOL_STEP_CAP_MS, TURN_MAX_OPEN_GAP_MS } from '../../../domain/time-utils'
 import { parseTimestampMs, streamCompleteJsonlLines } from './jsonl-stream'
 import {
   getSqliteMode as getAgySqliteMode,
@@ -179,6 +188,52 @@ function extractToolSummary(toolCalls: unknown): string {
   return names.length > 0 ? `agy:${names.join(',')}` : 'agy:planner'
 }
 
+function hasAskQuestionCall(toolCalls: unknown): boolean {
+  if (!Array.isArray(toolCalls)) return false
+  for (const tc of toolCalls) {
+    if (tc && typeof tc === 'object' && (tc as Record<string, unknown>).name === 'ask_question') {
+      return true
+    }
+  }
+  return false
+}
+
+function cloneAgyOpenTurn(ot: AgyOpenTurnCarry | null | undefined): AgyOpenTurnCarry | null {
+  if (!ot) return null
+  return { ...ot, models: [...ot.models] }
+}
+
+function finalizeAgyOpenTurn(open: AgyOpenTurnCarry): TurnTimingRecord | null {
+  const span = Math.max(0, open.lastStepTs - open.startedAt)
+  const turnTotalMs = Math.max(span, open.llmMs + open.toolMs + open.inTurnWaitMs)
+  if (turnTotalMs === 0 && open.models.length === 0) return null
+  const inTurnWaitMs = Math.max(0, turnTotalMs - open.llmMs - open.toolMs)
+  return {
+    startedAt: open.startedAt,
+    endedAt: Math.max(open.lastStepTs, open.startedAt + turnTotalMs),
+    llmMs: Math.round(open.llmMs),
+    toolMs: Math.round(open.toolMs),
+    inTurnWaitMs: Math.round(inTurnWaitMs),
+    models: [...open.models],
+  }
+}
+
+function attributeAgyPhaseDelta(open: AgyOpenTurnCarry, ts: number): void {
+  const d = Math.max(0, ts - open.phaseStartTs)
+  if (d <= 0) return
+  if (open.pendingPhase === 'tool') {
+    const toolPart = Math.min(d, TOOL_STEP_CAP_MS)
+    open.toolMs += toolPart
+    open.inTurnWaitMs += d - toolPart
+  } else if (open.pendingPhase === 'wait') {
+    open.inTurnWaitMs += d
+  } else if (open.pendingPhase === 'llm') {
+    const llmPart = Math.min(d, LLM_STEP_CAP_MS)
+    open.llmMs += llmPart
+    open.inTurnWaitMs += d - llmPart
+  }
+}
+
 export async function parseAgyFile(
   filePath: string,
   stat: { mtimeMs: number; size: number },
@@ -232,7 +287,15 @@ export async function parseAgyFile(
   }
 
   const requests: RequestRecord[] = canAppend ? [...prev!.requests] : []
-  const carry: AgyCarryState = canAppend ? { ...prev!.agyCarry! } : { lastTimestampMs: null, seq: 0, lastStepStatus: null }
+  const completedTurns: TurnTimingRecord[] = canAppend
+    ? [...(prev!.turns ?? [])].slice(
+        0,
+        prev!.agyCarry?.openTurn ? Math.max(0, (prev!.turns?.length ?? 0) - 1) : undefined
+      )
+    : []
+  const carry: AgyCarryState = canAppend
+    ? { ...prev!.agyCarry!, openTurn: cloneAgyOpenTurn(prev!.agyCarry!.openTurn) }
+    : { lastTimestampMs: null, seq: 0, lastStepStatus: null, openTurn: null }
   const modelSet = new Set(session.models)
   let parseErrors = canAppend ? prev!.parseErrors : 0
 
@@ -247,11 +310,54 @@ export async function parseAgyFile(
     }
 
     if (o.type !== 'PLANNER_RESPONSE') {
-      if (!session.title && o.type === 'USER_INPUT') {
-        const fallback = sanitizeSessionTitle(
-          typeof o.content === 'string' ? o.content : typeof o.user_input === 'string' ? o.user_input : null
-        )
-        if (fallback) session.title = fallback
+      if (o.type === 'USER_INPUT') {
+        if (!session.title) {
+          const fallback = sanitizeSessionTitle(
+            typeof o.content === 'string' ? o.content : typeof o.user_input === 'string' ? o.user_input : null
+          )
+          if (fallback) session.title = fallback
+        }
+        if (ts !== null) {
+          if (carry.openTurn) {
+            const fin = finalizeAgyOpenTurn(carry.openTurn)
+            if (fin) completedTurns.push(fin)
+          }
+          carry.openTurn = {
+            startedAt: ts,
+            lastStepTs: ts,
+            phaseStartTs: ts,
+            pendingPhase: 'llm',
+            llmMs: 0,
+            toolMs: 0,
+            inTurnWaitMs: 0,
+            models: [],
+          }
+        }
+      } else if (o.type === 'SYSTEM_MESSAGE' && ts !== null) {
+        if (carry.openTurn && ts - carry.openTurn.lastStepTs > TURN_MAX_OPEN_GAP_MS) {
+          const fin = finalizeAgyOpenTurn(carry.openTurn)
+          if (fin) completedTurns.push(fin)
+          carry.openTurn = null
+        }
+        if (!carry.openTurn) {
+          carry.openTurn = {
+            startedAt: ts,
+            lastStepTs: ts,
+            phaseStartTs: ts,
+            pendingPhase: 'llm',
+            llmMs: 0,
+            toolMs: 0,
+            inTurnWaitMs: 0,
+            models: [],
+          }
+        }
+      } else if (o.type === 'GENERIC' && ts !== null && carry.openTurn) {
+        if (carry.openTurn.pendingPhase === 'llm') {
+          attributeAgyPhaseDelta(carry.openTurn, ts)
+          carry.openTurn.pendingPhase = 'tool'
+          carry.openTurn.phaseStartTs = ts
+        }
+        if (ts > carry.openTurn.lastStepTs) carry.openTurn.lastStepTs = ts
       }
       if (ts !== null) carry.lastTimestampMs = ts
       return
@@ -260,16 +366,55 @@ export async function parseAgyFile(
     const model = typeof o.model === 'string' && o.model ? o.model : null
     if (model) modelSet.add(model)
 
+    const hasTools = Array.isArray(o.tool_calls) && o.tool_calls.length > 0
+    const reqTs = ts ?? carry.lastTimestampMs ?? stat.mtimeMs
+    const outTok = num(o.output_tokens)
+
+    if (carry.openTurn && reqTs - carry.openTurn.lastStepTs > TURN_MAX_OPEN_GAP_MS) {
+      const fin = finalizeAgyOpenTurn(carry.openTurn)
+      if (fin) completedTurns.push(fin)
+      carry.openTurn = null
+    }
+    if (!carry.openTurn) {
+      carry.openTurn = {
+        startedAt: reqTs,
+        lastStepTs: reqTs,
+        phaseStartTs: reqTs,
+        pendingPhase: null,
+        llmMs: 0,
+        toolMs: 0,
+        inTurnWaitMs: 0,
+        models: [],
+      }
+    } else {
+      attributeAgyPhaseDelta(carry.openTurn, reqTs)
+    }
+    if (model && !carry.openTurn.models.includes(model)) carry.openTurn.models.push(model)
+    if (reqTs > carry.openTurn.lastStepTs) carry.openTurn.lastStepTs = reqTs
+
+    if (hasTools) {
+      carry.openTurn.pendingPhase = hasAskQuestionCall(o.tool_calls) ? 'wait' : 'llm'
+      carry.openTurn.phaseStartTs = reqTs
+    } else {
+      if (carry.openTurn.lastStepTs === carry.openTurn.startedAt && carry.openTurn.llmMs === 0 && carry.openTurn.toolMs === 0) {
+        const est = Math.min(30_000, Math.max(1000, Math.round((outTok / 60) * 1000)))
+        carry.openTurn.llmMs = est
+        carry.openTurn.lastStepTs = carry.openTurn.startedAt + est
+      }
+      const fin = finalizeAgyOpenTurn(carry.openTurn)
+      if (fin) completedTurns.push(fin)
+      carry.openTurn = null
+    }
+
     // Phase 0 G5: Agy `input_tokens` EXCLUDES `cache_read_tokens`.
     const inputTokens = num(o.input_tokens)
     const cacheReadTokens = num(o.cache_read_tokens)
-    const outputTokens = num(o.output_tokens)
+    const outputTokens = outTok
     if (inputTokens === 0 && cacheReadTokens === 0 && outputTokens === 0) {
       if (ts !== null) carry.lastTimestampMs = ts
       return
     }
 
-    const reqTs = ts ?? carry.lastTimestampMs ?? stat.mtimeMs
     const rawDelta = carry.lastTimestampMs !== null && reqTs >= carry.lastTimestampMs ? reqTs - carry.lastTimestampMs : null
     const durationMs = rawDelta !== null && rawDelta > 0 ? Math.min(rawDelta, STEP_DELTA_CAP_MS) : null
     carry.lastTimestampMs = reqTs
@@ -305,6 +450,12 @@ export async function parseAgyFile(
   const derivedStatus = dbStatus ?? statusFromAgyStep(carry.lastStepStatus)
   if (derivedStatus) session.lastStatus = derivedStatus
 
+  const outputTurns = [...completedTurns]
+  if (carry.openTurn) {
+    const snap = finalizeAgyOpenTurn(carry.openTurn)
+    if (snap) outputTurns.push(snap)
+  }
+
   return {
     filePath,
     provider: 'agy',
@@ -313,6 +464,7 @@ export async function parseAgyFile(
     byteOffset: readRes.nextOffset,
     session,
     requests,
+    turns: outputTurns,
     parseErrors,
     agyCarry: carry,
   }

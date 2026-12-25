@@ -163,8 +163,50 @@ test('bodapiPreset detects bodapi runs, computes Wave retrospective, and respect
     warnings: [],
   }
 
+  const subFile: ParsedSessionFile = {
+    filePath: '/tmp/agy-s1-sub.jsonl',
+    provider: 'agy',
+    mtimeMs: Date.parse('2026-12-23T05:06:00Z'),
+    size: 1024,
+    byteOffset: 1024,
+    parseErrors: 0,
+    session: {
+      provider: 'agy',
+      sessionId: 's1_sub',
+      parentSessionId: 's1',
+      cwd: '/workspace/bodapi-w4',
+      branch: 'main',
+      models: ['gemini-4-neon-high'],
+      contextWindow: 200_000,
+      peakContextUsed: 10_000,
+      transcriptBytes: 1024,
+      artifactsBytes: 0,
+      startedAt: Date.parse('2026-12-23T05:01:00Z'),
+      endedAt: Date.parse('2026-12-23T05:04:00Z'),
+      title: 'Subagent Helper',
+    },
+    requests: [
+      {
+        requestId: 'agy:s1_sub:1',
+        provider: 'agy',
+        sessionId: 's1_sub',
+        timestamp: Date.parse('2026-12-23T05:02:00Z'),
+        model: 'gemini-4-neon-high',
+        inputTokens: 1000,
+        outputTokens: 500,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        durationMs: 20_000,
+        durationKind: 'step_delta',
+        contextUsed: 1000,
+        summary: 'agy:planner',
+      },
+    ],
+  }
   const files = [
     mkFile('s1', 'agy', 'gemini-4-neon-high', 100_000),
+    subFile,
     mkFile('s2', 'codex', 'gpt-5', 50_000),
   ]
 
@@ -210,6 +252,10 @@ test('bodapiPreset detects bodapi runs, computes Wave retrospective, and respect
     assert.ok(r.bottlenecks[i - 1].wallMs >= r.bottlenecks[i].wallMs)
   }
   assert.ok(enriched.timeline.lanes.some((l) => Boolean(l.presetMeta?.role)))
+  const subLane = enriched.timeline.lanes.find((l) => l.kind === 'subagent')
+  assert.ok(subLane, 'Expected subagent lane in bodapi enriched timeline')
+  assert.equal(subLane!.presetMeta, undefined)
+  assert.ok(!r.bottlenecks.some((b) => b.nodeId === subLane!.nodeId), 'Expected bottlenecks to exclude subagent lanes')
 
   assertNoUndefined(enriched)
   assert.ok(Buffer.byteLength(JSON.stringify(enriched), 'utf8') < 1_048_576)

@@ -7,7 +7,22 @@
  * - `message.durationMs` is natively reported per assistant message.
  */
 import path from 'node:path'
-import type { AgentSession, ParsedSessionFile, PiCarryState, RequestRecord } from '../../../domain/model'
+import type {
+  AgentSession,
+  ParsedSessionFile,
+  PiCarryState,
+  PiOpenTurnCarry,
+  RequestRecord,
+  TurnTimingRecord,
+} from '../../../domain/model'
+import {
+  LLM_STEP_CAP_MS,
+  mergeIntervals,
+  subtractIntervals,
+  sumIntervalsMs,
+  TOOL_STEP_CAP_MS,
+  TURN_MAX_OPEN_GAP_MS,
+} from '../../../domain/time-utils'
 import { parseTimestampMs, streamCompleteJsonlLines } from './jsonl-stream'
 import { sanitizeSessionTitle } from './title-utils'
 
@@ -37,15 +52,87 @@ const PI_SKIP_TOOL_RESULT = Buffer.from('"role":"toolResult"')
 const PI_SKIP_CUSTOM = Buffer.from('"type":"custom"')
 const PI_KEEP_ASSISTANT = Buffer.from('"role":"assistant"')
 const PI_KEEP_SESSION = Buffer.from('"type":"session"')
+const PI_ISO_TS_RE = /"timestamp":"([^"]+)"/
+const PI_NUM_TS_RE = /"timestamp":(\d{10,14})/
+const PI_DUR_RE = /"durationMs":(\d+(?:\.\d+)?)/
 
-function shouldSkipPiLine(lineBuf: Buffer): boolean {
+function clonePiOpenTurn(ot: PiOpenTurnCarry | null | undefined): PiOpenTurnCarry | null {
+  if (!ot) return null
+  return {
+    startedAt: ot.startedAt,
+    lastEventTs: ot.lastEventTs,
+    llmIntervals: ot.llmIntervals.map((iv) => ({ ...iv })),
+    toolIntervals: ot.toolIntervals.map((iv) => ({ ...iv })),
+    models: [...ot.models],
+  }
+}
+
+function finalizePiOpenTurn(open: PiOpenTurnCarry): TurnTimingRecord | null {
+  const mergedLlm = mergeIntervals(open.llmIntervals)
+  const cleanTools = subtractIntervals(open.toolIntervals, mergedLlm)
+  const llmMs = Math.round(sumIntervalsMs(mergedLlm))
+  const toolMs = Math.round(sumIntervalsMs(cleanTools))
+  const span = Math.max(0, open.lastEventTs - open.startedAt)
+  const turnTotalMs = Math.max(span, llmMs + toolMs)
+  if (turnTotalMs === 0 && open.models.length === 0) return null
+  const inTurnWaitMs = Math.max(0, turnTotalMs - llmMs - toolMs)
+  return {
+    startedAt: open.startedAt,
+    endedAt: Math.max(open.lastEventTs, open.startedAt + turnTotalMs),
+    llmMs,
+    toolMs,
+    inTurnWaitMs,
+    models: [...open.models],
+  }
+}
+
+function inspectPiToolResultTiming(
+  lineBuf: Buffer,
+  carry: PiCarryState,
+  completedTurns: TurnTimingRecord[]
+): void {
+  const head = lineBuf.subarray(0, Math.min(lineBuf.length, 240)).toString('utf8')
+  const tail = lineBuf.subarray(Math.max(0, lineBuf.length - 200)).toString('utf8')
+  const durMatch = PI_DUR_RE.exec(tail) ?? PI_DUR_RE.exec(head)
+  if (!durMatch) return
+  const dur = Number(durMatch[1])
+  if (!Number.isFinite(dur) || dur <= 0) return
+  const isoMatch = PI_ISO_TS_RE.exec(head)
+  const numMatch = isoMatch ? null : PI_NUM_TS_RE.exec(tail)
+  const ts = isoMatch ? parseTimestampMs(isoMatch[1]) : numMatch ? parseTimestampMs(Number(numMatch[1])) : null
+  if (ts === null) return
+
+  const boundedDur = Math.min(dur, TOOL_STEP_CAP_MS)
+  const startMs = Math.max(0, ts - boundedDur)
+  if (carry.openTurn && startMs - carry.openTurn.lastEventTs > TURN_MAX_OPEN_GAP_MS) {
+    const fin = finalizePiOpenTurn(carry.openTurn)
+    if (fin) completedTurns.push(fin)
+    carry.openTurn = null
+  }
+  if (!carry.openTurn) {
+    carry.openTurn = { startedAt: startMs, lastEventTs: ts, llmIntervals: [], toolIntervals: [], models: [] }
+  }
+  carry.openTurn.toolIntervals.push({ startMs, endMs: ts })
+  if (startMs < carry.openTurn.startedAt) carry.openTurn.startedAt = startMs
+  if (ts > carry.openTurn.lastEventTs) carry.openTurn.lastEventTs = ts
+}
+
+function shouldSkipPiLine(
+  lineBuf: Buffer,
+  carry: PiCarryState,
+  completedTurns: TurnTimingRecord[]
+): boolean {
   let start = 0
   let end = lineBuf.length - 1
   while (start <= end && lineBuf[start] <= 0x20) start++
   while (end >= start && lineBuf[end] <= 0x20) end--
   if (end <= start || lineBuf[start] !== 0x7b || lineBuf[end] !== 0x7d) return false
-  if (!lineBuf.includes(PI_SKIP_TOOL_RESULT) && !lineBuf.includes(PI_SKIP_CUSTOM)) return false
+  const isToolResult = lineBuf.includes(PI_SKIP_TOOL_RESULT)
+  if (!isToolResult && !lineBuf.includes(PI_SKIP_CUSTOM)) return false
   if (lineBuf.includes(PI_KEEP_ASSISTANT) || lineBuf.includes(PI_KEEP_SESSION)) return false
+  if (isToolResult) {
+    inspectPiToolResultTiming(lineBuf, carry, completedTurns)
+  }
   return true
 }
 
@@ -75,7 +162,18 @@ export async function parsePiFile(
       }
 
   const requests: RequestRecord[] = canAppend ? [...prev!.requests] : []
-  const carry: PiCarryState = canAppend ? { ...prev!.piCarry! } : { seq: 0, lastStopReason: null }
+  const completedTurns: TurnTimingRecord[] = canAppend
+    ? [...(prev!.turns ?? [])].slice(
+        0,
+        prev!.piCarry?.openTurn ? Math.max(0, (prev!.turns?.length ?? 0) - 1) : undefined
+      )
+    : []
+  const carry: PiCarryState = canAppend
+    ? {
+        ...prev!.piCarry!,
+        openTurn: clonePiOpenTurn(prev!.piCarry!.openTurn),
+      }
+    : { seq: 0, lastStopReason: null, openTurn: null, lastAssistantTs: null }
   const modelSet = new Set(session.models)
   let parseErrors = canAppend ? prev!.parseErrors : 0
 
@@ -112,9 +210,19 @@ export async function parsePiFile(
 
     if (type === 'message') {
       const msg = asObj(o.message)
-      if (msg && msg.role === 'user' && !carry.hasExplicitName && !session.title) {
-        const fallback = extractPiUserTitle(msg.content)
-        if (fallback) session.title = fallback
+      if (msg && msg.role === 'user') {
+        if (!carry.hasExplicitName && !session.title) {
+          const fallback = extractPiUserTitle(msg.content)
+          if (fallback) session.title = fallback
+        }
+        const uTs = parseTimestampMs(o.timestamp ?? msg.timestamp)
+        if (uTs !== null) {
+          if (carry.openTurn) {
+            const fin = finalizePiOpenTurn(carry.openTurn)
+            if (fin) completedTurns.push(fin)
+          }
+          carry.openTurn = { startedAt: uTs, lastEventTs: uTs, llmIntervals: [], toolIntervals: [], models: [] }
+        }
         return
       }
       if (!msg || msg.role !== 'assistant') return
@@ -136,6 +244,12 @@ export async function parsePiFile(
       const reasoningTokens = num(usage.reasoning)
       if (inputTokens === 0 && outputTokens === 0 && cacheReadTokens === 0 && cacheWriteTokens === 0) return
 
+      const costObj = asObj(usage.cost)
+      const reportedCostUsd =
+        costObj && typeof costObj.total === 'number' && Number.isFinite(costObj.total) && costObj.total >= 0
+          ? costObj.total
+          : null
+
       const durationMs = typeof msg.durationMs === 'number' && Number.isFinite(msg.durationMs) && msg.durationMs >= 0
         ? msg.durationMs
         : null
@@ -152,7 +266,33 @@ export async function parsePiFile(
       if (session.startedAt === null || ts < session.startedAt) session.startedAt = ts
       if (session.endedAt === null || ts > session.endedAt) session.endedAt = ts
 
-      requests.push({
+      const rawLlmDur =
+        durationMs !== null && durationMs > 0
+          ? Math.min(durationMs, LLM_STEP_CAP_MS)
+          : carry.lastAssistantTs !== null && ts > carry.lastAssistantTs
+            ? Math.min(ts - carry.lastAssistantTs, LLM_STEP_CAP_MS)
+            : 0
+      carry.lastAssistantTs = ts
+      const llmStart = Math.max(0, ts - rawLlmDur)
+      if (carry.openTurn && llmStart - carry.openTurn.lastEventTs > TURN_MAX_OPEN_GAP_MS) {
+        const fin = finalizePiOpenTurn(carry.openTurn)
+        if (fin) completedTurns.push(fin)
+        carry.openTurn = null
+      }
+      if (!carry.openTurn) {
+        carry.openTurn = { startedAt: llmStart, lastEventTs: ts, llmIntervals: [], toolIntervals: [], models: [] }
+      }
+      if (llmStart < carry.openTurn.startedAt) carry.openTurn.startedAt = llmStart
+      if (ts > carry.openTurn.lastEventTs) carry.openTurn.lastEventTs = ts
+      if (rawLlmDur > 0) carry.openTurn.llmIntervals.push({ startMs: llmStart, endMs: ts })
+      if (model && !carry.openTurn.models.includes(model)) carry.openTurn.models.push(model)
+      if (stopReason === 'stop' || stopReason === 'endTurn' || /error|abort|fail/i.test(stopReason)) {
+        const fin = finalizePiOpenTurn(carry.openTurn)
+        if (fin) completedTurns.push(fin)
+        carry.openTurn = null
+      }
+
+      const rec: RequestRecord = {
         requestId: `pi:${session.sessionId}:${msgId}`,
         provider: 'pi',
         sessionId: session.sessionId,
@@ -167,9 +307,11 @@ export async function parsePiFile(
         durationKind: durationMs !== null ? 'reported' : 'wall_clock',
         contextUsed: contextUsed > 0 ? contextUsed : null,
         summary: `pi:${stopReason}`,
-      })
+      }
+      if (reportedCostUsd !== null) rec.reportedCostUsd = reportedCostUsd
+      requests.push(rec)
     }
-  }, { skipLine: shouldSkipPiLine })
+  }, { skipLine: (lineBuf) => shouldSkipPiLine(lineBuf, carry, completedTurns) })
 
   parseErrors += readRes.parseErrors
   session.models = [...modelSet]
@@ -177,6 +319,12 @@ export async function parsePiFile(
     if (/error|abort|fail/i.test(carry.lastStopReason)) session.lastStatus = 'error'
     else if (carry.lastStopReason === 'toolUse') session.lastStatus = 'active'
     else if (carry.lastStopReason === 'stop' || carry.lastStopReason === 'endTurn') session.lastStatus = 'completed'
+  }
+
+  const outputTurns = [...completedTurns]
+  if (carry.openTurn) {
+    const snap = finalizePiOpenTurn(carry.openTurn)
+    if (snap) outputTurns.push(snap)
   }
 
   return {
@@ -187,6 +335,7 @@ export async function parsePiFile(
     byteOffset: readRes.nextOffset,
     session,
     requests,
+    turns: outputTurns,
     parseErrors,
     piCarry: carry,
   }

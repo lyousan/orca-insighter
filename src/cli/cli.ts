@@ -2,15 +2,19 @@
  * Standalone CLI for Orca Insighter (`bin/orca-insighter.mjs`).
  * Supports `--json` (machine-readable) and compact human/agent text summaries.
  */
+import { normalizeDateRangePreset } from '../domain/activity'
 import { BEST_PRACTICE_PROMPT } from '../domain/best-practice-prompt'
 import { formatTokensCompact } from '../domain/metrics'
+import { formatUsdCompact } from '../domain/pricing'
 import type { AgentProvider, LinkConfidence, SessionStatus } from '../domain/model'
-import type { PresetMode, RequestsSort, SessionsSort } from '../protocol'
+import type { DateRangePreset, OverviewScope, PresetMode, RequestsSort, SessionsSort, StorageCleanupMode } from '../protocol'
 import { InsighterService, type CompactRunRetroResponse } from './runtime'
 
 const VALID_PROVIDERS = ['codex', 'agy', 'pi'] as const
 const VALID_STATUSES = ['active', 'waiting', 'completed', 'error'] as const
 const VALID_CONFS = ['exact', 'inferred', 'unlinked'] as const
+const VALID_SCOPES = ['workspace', 'project', 'all'] as const
+const VALID_CLEANUP_MODES = ['all', 'older_than_7d', 'older_than_30d', 'missing_workspaces'] as const
 
 const HELP_TEXT = `Orca Insighter CLI
 
@@ -18,20 +22,26 @@ Usage: orca-insighter <command> [args] [options]
 
 Commands:
   status                    Index health, Node runtime, sqliteMode, and RSS
-  overview                  Tokens/cache/time KPIs and rankings
-  sessions                  Sessions list with status, link confidence & peak Context
+  catalog                   Discover Orca projects and workspaces (registry + live + logs)
+  overview                  Tokens/cache/cost/turn/parallelism KPIs, rankings & activity summary
+  activity                  Token activity heatmap & stacked bar buckets for a date range
+  sessions                  Sessions list with title, status, cost, turn timing & peak Context
   context <sessionId>       SpaceSniffer/Magpie Context breakdown for one session
-  runs                      Orchestration Runs list with link counts
+  runs                      Orchestration & standalone session subagent runs with link counts
   run <runId>               Run retrospective & latency bottlenecks (use --full for Tree/Timeline)
-  requests                  Paginated per-request usage metrics
-  space                     Git diff stats & optional 2-level directory disk breakdown
+  requests                  Paginated per-request usage metrics (cost, tokensPerSec, context delta)
+  space                     Git diff stats, source/test/doc breakdown & optional 2-level disk breakdown
+  storage                   Global archive size & missing-workspace stats (supports --clean <mode>)
   prompt                    Print the recommended agent/coordinator best-practice prompt
   help                      Show this help message
 
 Common Options:
   --json                    Emit machine-readable JSON
-  --scope <workspace|all>   Query scope (default: workspace when cwd is known)
+  --scope <workspace|project|all>  Query scope (default: workspace when cwd is known)
+  --project <id|name>       Filter Orca project ID or name (implies --scope project)
   --workspace <path>        Override workspace path (default: cwd)
+  --range <preset>          Date range: today|24h|yesterday|7d|30d|all
+  --tz-offset <min>         Local timezone offset minutes (JS getTimezoneOffset convention)
   --days <n>                History window in days (default: 14)
   --agents <csv>            Filter providers: codex,agy,pi
   --statuses <csv>          Filter session statuses: active,waiting,completed,error
@@ -46,6 +56,8 @@ Common Options:
   --preset <mode>           Run retro preset mode: auto|bodapi|off
   --full                    Include full Tree & Timeline for run command
   --disk                    Run du -d 2 -k for space command
+  --clean <mode>            Clean archive (storage only): all|older_than_7d|older_than_30d|missing_workspaces
+  --global-dir <path|none>  Override ~/.orca-insighter archive directory (use "none" to disable)
   --force                   Bypass caches and re-read
 `
 
@@ -149,17 +161,46 @@ export async function runCli(
     return { exitCode: 0, stdout: BEST_PRACTICE_PROMPT, stderr: '' }
   }
 
+  const scopeRaw = getStr(parsed.flags, 'scope')
+  if (scopeRaw && !VALID_SCOPES.includes(scopeRaw as OverviewScope)) {
+    return {
+      exitCode: 1,
+      stdout: '',
+      stderr: `Invalid --scope "${scopeRaw}". Expected one of: ${VALID_SCOPES.join(', ')}\n`,
+    }
+  }
+  const projectId = getStr(parsed.flags, 'project')
+  const scope: OverviewScope | undefined = scopeRaw
+    ? (scopeRaw as OverviewScope)
+    : projectId
+      ? 'project'
+      : undefined
+
+  const rangeRaw = getStr(parsed.flags, 'range')
+  let dateRange: DateRangePreset | undefined
+  if (rangeRaw) {
+    const parsedRange = normalizeDateRangePreset(rangeRaw)
+    if (!parsedRange) {
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: `Invalid --range "${rangeRaw}". Expected one of: today, 24h, yesterday, 7d, 30d, all\n`,
+      }
+    }
+    dateRange = parsedRange
+  }
+  const tzOffsetMin = getInt(parsed.flags, 'tz-offset')
+  const workspacePath = getStr(parsed.flags, 'workspace')
+  const days = getInt(parsed.flags, 'days')
+  const globalDirRaw = getStr(parsed.flags, 'global-dir')
+
   const service =
     opts?.service ??
     new InsighterService({
       defaultWorkspacePath: opts?.cwd ?? process.cwd(),
       refreshTtlMs: 0,
+      ...(globalDirRaw ? { globalDataDir: globalDirRaw === 'none' ? null : globalDirRaw } : {}),
     })
-
-  const scopeRaw = getStr(parsed.flags, 'scope')
-  const scope = scopeRaw === 'all' || scopeRaw === 'workspace' ? scopeRaw : undefined
-  const workspacePath = getStr(parsed.flags, 'workspace')
-  const days = getInt(parsed.flags, 'days')
 
   const emit = (data: unknown, textFn: () => string) => ({
     exitCode: 0,
@@ -179,10 +220,35 @@ export async function runCli(
             `Indexed: ${res.indexedFiles} files, ${res.indexedSessions} sessions, ${res.indexedRequests} requests (errors=${res.parseErrors}, rss=${res.rssMb}MB)`
         )
       }
+      case 'catalog': {
+        const res = await service.getCatalog({ force: parsed.flags.get('force') === true, days })
+        return emit(res, () => {
+          const lines = [
+            `Catalog: ${res.projects.length} projects, ${res.workspaces.length} workspaces (activeProject=${res.activeProjectId ?? '—'}, activeWorkspace=${res.activeWorkspacePath ?? '—'})`,
+          ]
+          if (res.projects.length > 0) {
+            lines.push('  Projects:')
+            for (const p of res.projects.slice(0, 15)) {
+              lines.push(`    - ${p.id} (${p.name}, kind=${p.kind}, ws=${p.workspaceCount})`)
+            }
+          }
+          if (res.workspaces.length > 0) {
+            lines.push('  Workspaces:')
+            for (const w of res.workspaces.slice(0, 20)) {
+              const mark = w.isActive ? '*' : ' '
+              lines.push(`   ${mark} [${w.projectId}] ${w.name} (${w.kind}) ${w.path}`)
+            }
+          }
+          return lines.join('\n')
+        })
+      }
       case 'overview': {
         const res = await service.getOverview({
           scope,
+          projectId,
           workspacePath,
+          dateRange,
+          tzOffsetMin,
           days,
           agents: getCsvEnum<AgentProvider>(parsed.flags, 'agents', VALID_PROVIDERS),
           model: getStr(parsed.flags, 'model') ?? null,
@@ -192,19 +258,66 @@ export async function runCli(
         return emit(res, () => {
           const k = res.kpis
           const hit = k.cacheHitRate === null ? '—' : `${(k.cacheHitRate * 100).toFixed(1)}%`
-          const topAgents = res.rankings.agent.map((r) => `${r.label}: ${formatTokensCompact(r.tokens)} (${r.sharePct}%)`).join(' | ')
-          return (
-            `Overview (${res.scope}, ${res.historyDays}d): ${formatTokensCompact(k.totalTokens)} tok | cache ${hit}\n` +
-            `  in=${formatTokensCompact(k.inputTokens)} cacheR=${formatTokensCompact(k.cacheReadTokens)} cacheW=${formatTokensCompact(k.cacheWriteTokens)} out=${formatTokensCompact(k.outputTokens)}\n` +
-            `  ${k.sessionCount} sessions · ${k.requestCount} requests · wall=${fmtDur(k.wallMs)} active=${fmtDur(k.activeMs)} wait=${fmtDur(k.waitMs)}\n` +
-            (topAgents ? `  Agents: ${topAgents}` : '  Agents: none')
-          )
+          const costStr = k.estimatedCostUsd !== null ? `~${formatUsdCompact(k.estimatedCostUsd)}` : '—'
+          const paraStr = k.parallelismRatio !== null ? `${k.parallelismRatio.toFixed(2)}x` : '—'
+          const windowLabel = res.dateRange ?? `${res.historyDays}d`
+          const scopeLabel = res.scope === 'project' && res.selectedProjectId ? `project:${res.selectedProjectId}` : res.scope
+          const topAgents = res.rankings.agent
+            .map((r) => {
+              const rc = r.estimatedCostUsd !== null ? ` (~${formatUsdCompact(r.estimatedCostUsd)})` : ''
+              return `${r.label}: ${formatTokensCompact(r.tokens)}${rc} (${r.sharePct}%)`
+            })
+            .join(' | ')
+          const lines = [
+            `Overview (${scopeLabel}, ${windowLabel}): ${formatTokensCompact(k.totalTokens)} tok | est ${costStr} | cache ${hit}`,
+            `  in=${formatTokensCompact(k.inputTokens)} cacheR=${formatTokensCompact(k.cacheReadTokens)} cacheW=${formatTokensCompact(k.cacheWriteTokens)} out=${formatTokensCompact(k.outputTokens)}`,
+            `  ${k.sessionCount} sessions · ${k.requestCount} requests · ${k.turnCount} turns · llm=${fmtDur(k.llmMs)} tool=${fmtDur(k.toolMs)} wait=${fmtDur(k.inTurnWaitMs)} (idle excluded=${fmtDur(k.idleMs)})`,
+            `  parallelism: work=${fmtDur(k.agentWorkMs)} effWall=${fmtDur(k.effectiveWallMs)} ratio=${paraStr} maxConc=${k.maxConcurrency}`,
+            topAgents ? `  Agents: ${topAgents}` : '  Agents: none',
+          ]
+          if (res.activity) {
+            const a = res.activity
+            const actCost = a.estimatedCostUsd !== null ? ` ~${formatUsdCompact(a.estimatedCostUsd)}` : ''
+            lines.push(
+              `  Activity (${a.range}): ${formatTokensCompact(a.totalTokens)} tok${actCost} · peak=${formatTokensCompact(a.peakBucketTokens)} · activeBuckets=${a.activeBuckets} · reqs=${a.totalRequests}`
+            )
+          }
+          return lines.join('\n')
+        })
+      }
+      case 'activity': {
+        const res = await service.getTokenActivity({
+          scope,
+          projectId,
+          workspacePath,
+          range: dateRange ?? '7d',
+          tzOffsetMin,
+          days,
+          agents: getCsvEnum<AgentProvider>(parsed.flags, 'agents', VALID_PROVIDERS),
+          model: getStr(parsed.flags, 'model') ?? null,
+          worktree: getStr(parsed.flags, 'worktree') ?? null,
+          sessionId: getStr(parsed.flags, 'session') ?? null,
+        })
+        return emit(res, () => {
+          const costStr = res.estimatedCostUsd !== null ? ` ~${formatUsdCompact(res.estimatedCostUsd)}` : ''
+          const lines = [
+            `Activity (${res.range}, bar=${res.barGranularity}, heatmap=${res.heatmapGranularity}): ${formatTokensCompact(res.totalTokens)} tok${costStr} · peakBar=${formatTokensCompact(res.peakBarTokens)} · active=${res.activeBuckets} · reqs=${res.totalRequests}`,
+          ]
+          const nonZero = res.barBuckets.filter((b) => b.totalTokens > 0).slice(-10)
+          for (const b of nonZero) {
+            const bc = b.estimatedCostUsd !== null ? ` ~${formatUsdCompact(b.estimatedCostUsd)}` : ''
+            lines.push(`  - ${b.label}: ${formatTokensCompact(b.totalTokens)}${bc} (${b.requests}r)`)
+          }
+          return lines.join('\n')
         })
       }
       case 'sessions': {
         const res = await service.getSessions({
           scope,
+          projectId,
           workspacePath,
+          dateRange,
+          tzOffsetMin,
           days,
           agents: getCsvEnum<AgentProvider>(parsed.flags, 'agents', VALID_PROVIDERS),
           statuses: getCsvEnum<SessionStatus>(parsed.flags, 'statuses', VALID_STATUSES),
@@ -220,9 +333,10 @@ export async function runCli(
           ]
           for (const s of res.items.slice(0, 15)) {
             const ctx = s.peakContextUsed !== null ? `ctx=${formatTokensCompact(s.peakContextUsed)}` : 'ctx=—'
+            const cost = s.estimatedCostUsd !== null ? ` ~${formatUsdCompact(s.estimatedCostUsd)}` : ''
             const titleSuffix = s.title ? ` "${s.title}"` : ''
             lines.push(
-              `  [${s.status}] ${s.provider} ${s.sessionId.slice(0, 8)} ${s.primaryModel ?? '—'} · ${formatTokensCompact(s.totalTokens)} · ${ctx} · ${s.requestCount}r · ${s.confidence}${titleSuffix}`
+              `  [${s.status}] ${s.provider} ${s.sessionId.slice(0, 8)} ${s.primaryModel ?? '—'} · ${formatTokensCompact(s.totalTokens)}${cost} · ${ctx} · ${s.requestCount}r/${s.turnCount}t · ${s.confidence}${titleSuffix}`
             )
           }
           return lines.join('\n')
@@ -258,7 +372,10 @@ export async function runCli(
       case 'runs': {
         const res = await service.getRuns({
           scope,
+          projectId,
           workspacePath,
+          dateRange,
+          tzOffsetMin,
           limit: getInt(parsed.flags, 'limit'),
           force: parsed.flags.get('force') === true,
           days,
@@ -266,8 +383,10 @@ export async function runCli(
         return emit(res, () => {
           const lines = [`Runs (${res.runs.length} / ${res.totalRunsCount}, scope=${res.scope})`]
           for (const r of res.runs.slice(0, 15)) {
+            const srcBadge = r.source === 'session' ? '[session] ' : ''
+            const sub = r.subagentCount ? ` subagents=${r.subagentCount}` : ''
             lines.push(
-              `  ${r.runId} · ${r.objective} · workers=${r.workerCount} (exact=${r.exactCount}, inferred=${r.inferredCount}, unlinked=${r.unlinkedCount})`
+              `  ${srcBadge}${r.runId} · ${r.objective} · workers=${r.workerCount}${sub} (exact=${r.exactCount}, inferred=${r.inferredCount}, unlinked=${r.unlinkedCount})`
             )
           }
           return lines.join('\n')
@@ -308,7 +427,10 @@ export async function runCli(
       case 'requests': {
         const res = await service.getRequests({
           scope,
+          projectId,
           workspacePath,
+          dateRange,
+          tzOffsetMin,
           days,
           agents: getCsvEnum<AgentProvider>(parsed.flags, 'agents', VALID_PROVIDERS),
           model: getStr(parsed.flags, 'model') ?? null,
@@ -322,8 +444,9 @@ export async function runCli(
           const lines = [`Requests (${res.items.length} / ${res.totalMatched}, sort=${res.sort}, hasMore=${res.hasMore})`]
           for (const r of res.items.slice(0, 15)) {
             const rate = r.tokensPerSec !== null ? ` rate=${r.tokensPerSec}t/s` : ''
+            const cost = r.estimatedCostUsd !== null ? ` ~${formatUsdCompact(r.estimatedCostUsd)}` : ''
             lines.push(
-              `  ${r.provider} ${r.sessionId.slice(0, 8)} ${r.model ?? '—'} · tok=${formatTokensCompact(r.totalTokens)} ctx=${r.contextUsed !== null ? formatTokensCompact(r.contextUsed) : '—'} dur=${r.durationMs !== null ? fmtDur(r.durationMs) : '—'}${rate}`
+              `  ${r.provider} ${r.sessionId.slice(0, 8)} ${r.model ?? '—'} · tok=${formatTokensCompact(r.totalTokens)}${cost} ctx=${r.contextUsed !== null ? formatTokensCompact(r.contextUsed) : '—'} dur=${r.durationMs !== null ? fmtDur(r.durationMs) : '—'}${rate}`
             )
           }
           return lines.join('\n')
@@ -339,11 +462,51 @@ export async function runCli(
           const lines = [
             `Space (${res.workspacePath ?? 'none'}): branch=${res.branch ?? '—'} changed=${res.filesChanged} (+${res.insertions}/-${res.deletions}) disk=${fmtBytesCompact(res.diskBytes)}`,
           ]
+          if (res.changeBreakdown.length > 0) {
+            const breakdown = res.changeBreakdown
+              .map((c) => `${c.key} ${c.files}f (+${c.insertions}/-${c.deletions}, ${c.sharePct}%)`)
+              .join(' | ')
+            lines.push(`  Changes: ${breakdown}`)
+          }
+          if (res.changeTree.length > 0) {
+            lines.push('  Changed paths:')
+            for (const g of res.changeTree.slice(0, 6)) {
+              lines.push(`    - ${g.name}: ${g.files}f (+${g.insertions}/-${g.deletions}, ${g.sharePct}%)`)
+            }
+          }
           for (const d of res.diskBreakdown.slice(0, 8)) {
             lines.push(`  - ${d.name}: ${fmtBytesCompact(d.bytes)} (${d.sharePct}%)`)
           }
           return lines.join('\n')
         })
+      }
+      case 'storage': {
+        const cleanRaw = parsed.flags.get('clean')
+        if (cleanRaw !== undefined) {
+          const modeStr = typeof cleanRaw === 'string' ? cleanRaw.trim() : ''
+          if (!VALID_CLEANUP_MODES.includes(modeStr as StorageCleanupMode)) {
+            return {
+              exitCode: 1,
+              stdout: '',
+              stderr: `Invalid --clean "${modeStr}". Expected one of: ${VALID_CLEANUP_MODES.join(', ')}\n`,
+            }
+          }
+          const res = await service.cleanupStorage(modeStr as StorageCleanupMode)
+          return emit(
+            res,
+            () =>
+              `Storage cleaned (${res.mode}): removedSessions=${res.removedSessions} removedWorkspaces=${res.removedWorkspaces} freed=${fmtBytesCompact(res.freedBytes)}\n` +
+              `  Remaining: total=${fmtBytesCompact(res.stats.totalBytes)} sessions=${res.stats.archivedSessions} missingWs=${res.stats.missingWorkspaceCount}`
+          )
+        }
+        const res = await service.getStorageStats({ force: parsed.flags.get('force') === true })
+        return emit(
+          res,
+          () =>
+            `Storage (${res.dataDir ?? 'disabled'}): total=${fmtBytesCompact(res.totalBytes)} (archive=${fmtBytesCompact(res.archiveBytes)}, registry=${fmtBytesCompact(res.registryBytes)}, cache=${fmtBytesCompact(res.cacheBytes)})\n` +
+            `  Archived: ${res.archivedSessions} sessions · ${res.archivedRequests} requests | Registry: ${res.registeredProjects} projects · ${res.registeredWorkspaces} workspaces\n` +
+            `  Missing workspaces: ${res.missingWorkspaceCount} (${res.missingWorkspaceSessions} sessions)`
+        )
       }
       default:
         return {

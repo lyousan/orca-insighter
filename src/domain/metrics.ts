@@ -1,29 +1,142 @@
 /**
  * Aggregation & formatting engine for Overview KPIs, dimension rankings, and StatusBarItem.
  */
-import type { AgentProvider, ParsedSessionFile } from './model'
+import type { AgentProvider, ParsedSessionFile, RequestRecord, SessionStatus, TurnTimingRecord } from './model'
+import {
+  estimateRequestCost,
+  formatUsdCompact,
+  getBuiltinPricingIndex,
+  matchModelPricing,
+  type PricingCatalogIndex,
+  type PricingMatchResult,
+  type PricingOverrideRule,
+} from './pricing'
+import { computeParallelism, LLM_STEP_CAP_MS, TURN_IDLE_SPLIT_MS, type TimeInterval } from './time-utils'
 import type {
   OverviewQuery,
   OverviewResponse,
+  OverviewScope,
   RankingDimension,
   RankingRow,
   SessionFilterOption,
   WorkspaceFilterOption,
 } from '../protocol'
+import { computeTokenActivity, resolveDateRangeWindow } from './activity'
+
+export function deriveTurnsFromRequests(requests: readonly RequestRecord[]): TurnTimingRecord[] {
+  if (requests.length === 0) return []
+  const ordered = requests.every((r, i) => i === 0 || r.timestamp >= requests[i - 1].timestamp)
+    ? requests
+    : [...requests].sort((a, b) => a.timestamp - b.timestamp)
+  const out: TurnTimingRecord[] = []
+  let group: RequestRecord[] = [ordered[0]]
+
+  const flush = () => {
+    const first = group[0]
+    const last = group[group.length - 1]
+    let llmMs = 0
+    const models: string[] = []
+    for (const r of group) {
+      if (typeof r.durationMs === 'number' && r.durationMs > 0) {
+        const cap = r.durationKind === 'step_delta' ? Math.min(r.durationMs, STEP_DELTA_CAP_MS) : Math.min(r.durationMs, LLM_STEP_CAP_MS)
+        llmMs += cap
+      }
+      if (r.model && !models.includes(r.model)) models.push(r.model)
+    }
+    const firstDur =
+      typeof first.durationMs === 'number' && first.durationMs > 0
+        ? first.durationKind === 'step_delta'
+          ? Math.min(first.durationMs, STEP_DELTA_CAP_MS)
+          : Math.min(first.durationMs, LLM_STEP_CAP_MS)
+        : 0
+    const startedAt = Math.max(0, first.timestamp - firstDur)
+    const span = Math.max(0, last.timestamp - startedAt)
+    const turnTotalMs = Math.max(span, llmMs)
+    const inTurnWaitMs = Math.max(0, turnTotalMs - llmMs)
+    out.push({
+      startedAt,
+      endedAt: Math.max(last.timestamp, startedAt + turnTotalMs),
+      llmMs: Math.round(llmMs),
+      toolMs: 0,
+      inTurnWaitMs: Math.round(inTurnWaitMs),
+      models,
+    })
+  }
+
+  for (let i = 1; i < ordered.length; i++) {
+    const cur = ordered[i]
+    const prev = ordered[i - 1]
+    if (cur.timestamp - prev.timestamp > TURN_IDLE_SPLIT_MS) {
+      flush()
+      group = [cur]
+    } else {
+      group.push(cur)
+    }
+  }
+  flush()
+  return out
+}
 
 export const STEP_DELTA_CAP_MS = 120_000
 export const SELF_WORKTREE_SENTINEL = '__self__'
 const MAX_RANKING_ROWS = 30
 const MAX_FILTER_OPTIONS = 60
+const MAX_SESSION_FILTER_OPTIONS = 100
+
+export function resolveSessionStatus(
+  file: ParsedSessionFile,
+  liveStatus: { state: string; updatedAt: number } | undefined,
+  nowMs: number
+): SessionStatus {
+  if (liveStatus && nowMs - liveStatus.updatedAt <= 300_000) {
+    if (liveStatus.state === 'working') return 'active'
+    if (liveStatus.state === 'waiting' || liveStatus.state === 'blocked') return 'waiting'
+    if (liveStatus.state === 'done') return 'completed'
+  }
+  if (file.session.lastStatus === 'error') return 'error'
+  if (file.session.lastStatus === 'active' && nowMs - file.mtimeMs <= 300_000) return 'active'
+  if (file.session.lastStatus === 'completed') return 'completed'
+  if (nowMs - file.mtimeMs <= 120_000) return 'active'
+  return 'completed'
+}
+
+function sessionStatusPriority(status: SessionStatus): number {
+  if (status === 'active') return 0
+  if (status === 'waiting') return 1
+  return 2
+}
+
+export interface PricingEvalContext {
+  index: PricingCatalogIndex
+  overrides: readonly PricingOverrideRule[]
+}
 
 export interface OverviewMeta {
   historyDays: number
+  activeProjectId?: string | null
+  selectedProjectId?: string | null
+  selectedWorkspacePath?: string | null
+  projectRootPaths?: readonly string[]
+  excludeRootPaths?: readonly string[]
   activeWorkspacePath: string | null
   activeWorkspaceName: string | null
   activeWorkspaceBranch?: string | null
   childWorktrees?: readonly { path: string; label: string }[]
   workspaceLabels?: ReadonlyMap<string, string>
+  sessionLiveStatuses?: ReadonlyMap<string, { state: string; updatedAt: number }>
+  pricing?: PricingEvalContext
+  expandingHistory?: boolean
+  indexedDays?: number
   indexing: OverviewResponse['indexing']
+}
+
+export interface ScopeSelection {
+  scope: OverviewScope
+  workspacePath: string | null
+  childWorktreePaths: readonly string[]
+  projectRootPaths: readonly string[]
+  excludeRootPaths?: readonly string[]
+  worktreeFilter: string | null
 }
 
 interface BucketAcc {
@@ -35,6 +148,9 @@ interface BucketAcc {
   tokens: number
   requests: number
   sessionIds: Set<string>
+  costUsd: number
+  hasMatchedCost: boolean
+  activeMs: number
 }
 
 export function normalizeWorktreePath(raw: string | null | undefined): string | null {
@@ -45,6 +161,29 @@ export function normalizeWorktreePath(raw: string | null | undefined): string | 
 
 export function matchesPathOrSubdir(cwd: string | null, root: string): boolean {
   return Boolean(cwd && (cwd === root || cwd.startsWith(root + '/')))
+}
+
+export function matchesScopeSelection(sessionCwd: string | null, sel: ScopeSelection): boolean {
+  if (sel.scope === 'workspace') {
+    return matchesWorkspaceScope(
+      sessionCwd,
+      'workspace',
+      sel.workspacePath,
+      sel.childWorktreePaths,
+      sel.worktreeFilter
+    )
+  }
+  if (sel.scope === 'project') {
+    const inProj = sel.excludeRootPaths
+      ? !sel.excludeRootPaths.some((r) => matchesPathOrSubdir(sessionCwd, r))
+      : sel.projectRootPaths.some((r) => matchesPathOrSubdir(sessionCwd, r))
+    if (!inProj) return false
+    if (sel.worktreeFilter && sel.worktreeFilter !== SELF_WORKTREE_SENTINEL) {
+      return matchesPathOrSubdir(sessionCwd, sel.worktreeFilter)
+    }
+    return true
+  }
+  return matchesWorkspaceScope(sessionCwd, 'all', null, [], sel.worktreeFilter)
 }
 
 export function matchesWorkspaceScope(
@@ -107,6 +246,8 @@ function addToBucket(
     tokens: number
     sessionId: string
     preferLabel?: boolean
+    costUsd?: number | null
+    activeMs?: number
   }
 ): void {
   let b = map.get(key)
@@ -120,6 +261,9 @@ function addToBucket(
       tokens: 0,
       requests: 0,
       sessionIds: new Set<string>(),
+      costUsd: 0,
+      hasMatchedCost: false,
+      activeMs: 0,
     }
     map.set(key, b)
   } else if (opts.preferLabel && !b.hasPreferredLabel) {
@@ -130,6 +274,13 @@ function addToBucket(
   b.tokens += opts.tokens
   b.requests++
   b.sessionIds.add(opts.sessionId)
+  if (typeof opts.costUsd === 'number' && Number.isFinite(opts.costUsd)) {
+    b.costUsd += opts.costUsd
+    b.hasMatchedCost = true
+  }
+  if (typeof opts.activeMs === 'number' && opts.activeMs > 0) {
+    b.activeMs += opts.activeMs
+  }
 }
 
 function finalizeRanking(map: Map<string, BucketAcc>, totalTokens: number): RankingRow[] {
@@ -144,6 +295,8 @@ function finalizeRanking(map: Map<string, BucketAcc>, totalTokens: number): Rank
         requests: b.requests,
         sessions: b.sessionIds.size,
         sharePct: totalTokens > 0 ? Math.round((b.tokens / totalTokens) * 1000) / 10 : 0,
+        estimatedCostUsd: b.hasMatchedCost ? Math.round(b.costUsd * 1_000_000) / 1_000_000 : null,
+        activeMs: Math.round(b.activeMs),
       }
       if (b.sublabel !== undefined) row.sublabel = b.sublabel
       if (b.provider !== undefined) row.provider = b.provider
@@ -157,11 +310,29 @@ export function computeOverview(
   meta: OverviewMeta,
   nowMs = Date.now()
 ): OverviewResponse {
-  const days = Math.max(1, Math.min(365, Math.round(query?.days ?? meta.historyDays)))
-  const cutoffMs = nowMs - days * 86_400_000
-  const requestedScope = query?.scope ?? (meta.activeWorkspacePath ? 'workspace' : 'all')
-  const scope = requestedScope === 'workspace' && meta.activeWorkspacePath ? 'workspace' : 'all'
-  const wsFilter = scope === 'workspace' ? normalizeWorktreePath(meta.activeWorkspacePath) : null
+  const window = resolveDateRangeWindow(
+    {
+      dateRange: query?.dateRange,
+      days: query?.days,
+      historyDays: meta.historyDays,
+      tzOffsetMin: query?.tzOffsetMin,
+    },
+    nowMs
+  )
+  const days = window.requiredDays
+  const cutoffMs = window.sinceMs
+  const untilMs = window.untilMs
+  const effectiveWsPath = normalizeWorktreePath(
+    query?.workspacePath ?? meta.selectedWorkspacePath ?? meta.activeWorkspacePath
+  )
+  const requestedScope: OverviewScope = query?.scope ?? (effectiveWsPath ? 'workspace' : 'all')
+  const scope: OverviewScope =
+    requestedScope === 'workspace' && effectiveWsPath
+      ? 'workspace'
+      : requestedScope === 'project'
+        ? 'project'
+        : 'all'
+  const wsFilter = scope === 'workspace' ? effectiveWsPath : null
   const validProviders = new Set<AgentProvider>(['codex', 'pi', 'agy'])
   const multiAgents = Array.isArray(query?.agents)
     ? query!.agents!.filter((a): a is AgentProvider => validProviders.has(a))
@@ -186,6 +357,26 @@ export function computeOverview(
     normalizedChildWorktrees.push({ path: norm, label: ch.label || shortPathLabel(norm) })
   }
   const childWorktreePaths = normalizedChildWorktrees.map((c) => c.path)
+  const projectRootPaths = (meta.projectRootPaths ?? [])
+    .map((p) => normalizeWorktreePath(p))
+    .filter((p): p is string => Boolean(p))
+  const excludeRootPaths = meta.excludeRootPaths
+    ? meta.excludeRootPaths
+        .map((p) => normalizeWorktreePath(p))
+        .filter((p): p is string => Boolean(p))
+    : undefined
+  const topScopeSel: ScopeSelection = {
+    scope,
+    workspacePath: wsFilter,
+    childWorktreePaths,
+    projectRootPaths,
+    excludeRootPaths,
+    worktreeFilter: null,
+  }
+  const fullScopeSel: ScopeSelection = {
+    ...topScopeSel,
+    worktreeFilter,
+  }
 
   const modelOptions = new Set<string>()
   const allWorktreeOptions = new Set<string>()
@@ -203,8 +394,33 @@ export function computeOverview(
   let outputTokens = 0
   let reasoningTokens = 0
 
-  let wallMs = 0
-  let activeMs = 0
+  let inputCostUsd = 0
+  let cacheReadCostUsd = 0
+  let cacheWriteCostUsd = 0
+  let outputCostUsd = 0
+  let matchedCostTokens = 0
+  let hasAnyMatchedCost = false
+  const unmatchedModelsSet = new Set<string>()
+  const pricingIndex = meta.pricing?.index ?? getBuiltinPricingIndex()
+  const pricingOverrides = meta.pricing?.overrides ?? []
+  const matchCache = new Map<string, PricingMatchResult>()
+  const getMatch = (m: string | null): PricingMatchResult => {
+    const key = m ?? ''
+    let hit = matchCache.get(key)
+    if (!hit) {
+      hit = matchModelPricing(m, pricingIndex, pricingOverrides)
+      matchCache.set(key, hit)
+    }
+    return hit
+  }
+
+  let turnTotalMs = 0
+  let llmMs = 0
+  let toolMs = 0
+  let inTurnWaitMs = 0
+  let idleMs = 0
+  let turnCount = 0
+  const activeWorkIntervals: TimeInterval[] = []
   let parseErrors = 0
   let requestCount = 0
   const matchedSessions = new Set<string>()
@@ -220,9 +436,11 @@ export function computeOverview(
     parseErrors += file.parseErrors
     const sessionLastTs = file.session.endedAt ?? file.mtimeMs
     if (sessionLastTs < cutoffMs) continue
+    if (untilMs !== null && file.session.startedAt !== null && file.session.startedAt >= untilMs) continue
 
     const sessionCwd = normalizeWorktreePath(file.session.cwd)
-    if (scope === 'all' && sessionCwd) {
+    const inTopScope = matchesScopeSelection(sessionCwd, topScopeSel)
+    if ((scope === 'all' || (scope === 'project' && inTopScope)) && sessionCwd) {
       allWorktreeOptions.add(sessionCwd)
     }
     if (scope === 'workspace' && wsFilter && sessionCwd && sessionCwd.startsWith(wsFilter + '/') && !childOptionMap.has(sessionCwd)) {
@@ -233,7 +451,6 @@ export function computeOverview(
       })
     }
 
-    const inTopScope = matchesWorkspaceScope(sessionCwd, scope, wsFilter, childWorktreePaths, null)
     if (!inTopScope) continue
 
     for (const m of file.session.models) {
@@ -246,32 +463,62 @@ export function computeOverview(
     const optLabel = sessionTitle
       ? `${providerShortLabel(file.provider)} · ${sessionTitle}`
       : `${providerShortLabel(file.provider)} · ${shortSession8}${shortMod ? ' · ' + shortMod : ''}`
+    const sessionStatus = resolveSessionStatus(
+      file,
+      meta.sessionLiveStatuses?.get(file.session.sessionId),
+      nowMs
+    )
     const prevOpt = sessionOptionMap.get(file.session.sessionId)
-    if (!prevOpt || sessionLastTs > prevOpt.ts) {
+    if (!prevOpt) {
       sessionOptionMap.set(file.session.sessionId, {
         ts: sessionLastTs,
         option: {
           sessionId: file.session.sessionId,
           label: optLabel,
           provider: file.provider,
+          status: sessionStatus,
+          lastActivityAt: sessionLastTs,
+          model: file.session.models[0] ?? null,
+          branch: file.session.branch ?? null,
+        },
+      })
+    } else {
+      const nextTs = Math.max(prevOpt.ts, sessionLastTs)
+      const nextStatus =
+        sessionStatusPriority(sessionStatus) < sessionStatusPriority(prevOpt.option.status)
+          ? sessionStatus
+          : prevOpt.option.status
+      const useCur = sessionLastTs > prevOpt.ts
+      sessionOptionMap.set(file.session.sessionId, {
+        ts: nextTs,
+        option: {
+          sessionId: file.session.sessionId,
+          label: useCur ? optLabel : prevOpt.option.label,
+          provider: useCur ? file.provider : prevOpt.option.provider,
+          status: nextStatus,
+          lastActivityAt: nextTs,
+          model: useCur ? (file.session.models[0] ?? prevOpt.option.model) : (prevOpt.option.model ?? file.session.models[0] ?? null),
+          branch: useCur ? (file.session.branch ?? prevOpt.option.branch) : (prevOpt.option.branch ?? file.session.branch ?? null),
         },
       })
     }
 
-    if (!matchesWorkspaceScope(sessionCwd, scope, wsFilter, childWorktreePaths, worktreeFilter)) continue
+    if (!matchesScopeSelection(sessionCwd, fullScopeSel)) continue
     if (agentSet && !agentSet.has(file.provider)) continue
     if (sessionFilter && file.session.sessionId !== sessionFilter) continue
 
     let sessionMatched = false
     let sessFirstTs: number | null = null
     let sessLastTs: number | null = null
-    let sessActiveMs = 0
+    const matchedReqs: RequestRecord[] = []
 
     for (const req of file.requests) {
       if (req.timestamp < cutoffMs) continue
+      if (untilMs !== null && req.timestamp >= untilMs) continue
       if (modelFilter && req.model !== modelFilter) continue
 
       sessionMatched = true
+      matchedReqs.push(req)
       requestCount++
       if (req.model) modelOptions.add(req.model)
 
@@ -282,12 +529,27 @@ export function computeOverview(
       outputTokens += req.outputTokens
       reasoningTokens += req.reasoningTokens
 
+      const match = getMatch(req.model)
+      const cost = estimateRequestCost(req, match)
+      if (cost.totalUsd !== null) {
+        hasAnyMatchedCost = true
+        matchedCostTokens += reqTokens
+        inputCostUsd += cost.inputUsd
+        cacheReadCostUsd += cost.cacheReadUsd
+        cacheWriteCostUsd += cost.cacheWriteUsd
+        outputCostUsd += cost.outputUsd
+      } else if (req.model && req.model.trim()) {
+        unmatchedModelsSet.add(req.model.trim())
+      }
+
       if (sessFirstTs === null || req.timestamp < sessFirstTs) sessFirstTs = req.timestamp
       if (sessLastTs === null || req.timestamp > sessLastTs) sessLastTs = req.timestamp
-      if (typeof req.durationMs === 'number' && req.durationMs > 0) {
-        const bounded = req.durationKind === 'step_delta' ? Math.min(req.durationMs, STEP_DELTA_CAP_MS) : req.durationMs
-        sessActiveMs += bounded
-      }
+      const boundedReqMs =
+        typeof req.durationMs === 'number' && req.durationMs > 0
+          ? req.durationKind === 'step_delta'
+            ? Math.min(req.durationMs, STEP_DELTA_CAP_MS)
+            : req.durationMs
+          : 0
 
       const worktreeKey = sessionCwd ?? '(unknown)'
       const worktreeLbl = sessionCwd ? (meta.workspaceLabels?.get(sessionCwd) ?? shortPathLabel(sessionCwd)) : '未知工作区'
@@ -299,16 +561,22 @@ export function computeOverview(
         provider: file.provider,
         tokens: reqTokens,
         sessionId: sessionKey,
+        costUsd: cost.totalUsd,
+        activeMs: boundedReqMs,
       })
       addToBucket(buckets.model, modelKey, req.model ?? '未知模型', {
         provider: file.provider,
         tokens: reqTokens,
         sessionId: sessionKey,
+        costUsd: cost.totalUsd,
+        activeMs: boundedReqMs,
       })
       addToBucket(buckets.worktree, worktreeKey, worktreeLbl, {
         sublabel: sessionCwd ?? undefined,
         tokens: reqTokens,
         sessionId: sessionKey,
+        costUsd: cost.totalUsd,
+        activeMs: boundedReqMs,
       })
       addToBucket(buckets.session, sessionKey, sessionTitle ?? shortSession, {
         sublabel: sessionTitle
@@ -318,22 +586,59 @@ export function computeOverview(
         tokens: reqTokens,
         sessionId: sessionKey,
         preferLabel: Boolean(sessionTitle),
+        costUsd: cost.totalUsd,
+        activeMs: boundedReqMs,
       })
     }
 
     if (sessionMatched) {
       const sKey = `${file.provider}:${file.session.sessionId}`
       matchedSessions.add(sKey)
-      const sWall = sessFirstTs !== null && sessLastTs !== null ? Math.max(0, sessLastTs - sessFirstTs) : 0
-      wallMs += Math.max(sWall, sessActiveMs)
-      activeMs += sessActiveMs
+      const rawTurns = file.turns && file.turns.length > 0 ? file.turns : deriveTurnsFromRequests(matchedReqs)
+      const filteredTurns = rawTurns.filter(
+        (t) =>
+          t.endedAt >= cutoffMs &&
+          (untilMs === null || t.startedAt < untilMs) &&
+          (!modelFilter || t.models.length === 0 || t.models.includes(modelFilter))
+      )
+      const effectiveTurns = filteredTurns.length > 0 ? filteredTurns : deriveTurnsFromRequests(matchedReqs)
+
+      let sTurnTotal = 0
+      for (const t of effectiveTurns) {
+        const tTotal = Math.max(0, t.endedAt - t.startedAt, t.llmMs + t.toolMs + t.inTurnWaitMs)
+        const tLlm = Math.max(0, t.llmMs)
+        const tTool = Math.max(0, t.toolMs)
+        const tWait = Math.max(0, tTotal - tLlm - tTool)
+        const tActive = tLlm + tTool
+        turnCount++
+        turnTotalMs += tTotal
+        llmMs += tLlm
+        toolMs += tTool
+        inTurnWaitMs += tWait
+        sTurnTotal += tTotal
+        if (tActive > 0) {
+          activeWorkIntervals.push({ startMs: t.startedAt, endMs: t.startedAt + tActive })
+        }
+      }
+
+      const rawSpan =
+        sessFirstTs !== null && sessLastTs !== null ? Math.max(0, sessLastTs - sessFirstTs) : 0
+      idleMs += Math.max(0, Math.max(rawSpan, sTurnTotal) - sTurnTotal)
     }
   }
 
   const totalTokens = inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens
   const cacheDenom = inputTokens + cacheReadTokens + cacheWriteTokens
   const cacheHitRate = cacheDenom > 0 ? cacheReadTokens / cacheDenom : null
-  const waitMs = Math.max(0, wallMs - activeMs)
+  const parallelism = computeParallelism(activeWorkIntervals)
+  const wallMs = turnTotalMs
+  const activeMs = llmMs + toolMs
+  const waitMs = inTurnWaitMs
+  const totalCostRaw = inputCostUsd + cacheReadCostUsd + cacheWriteCostUsd + outputCostUsd
+  const roundUsd = (v: number) => Math.round(v * 1_000_000) / 1_000_000
+  const estimatedCostUsd = hasAnyMatchedCost ? roundUsd(totalCostRaw) : null
+  const costCoveragePct = totalTokens > 0 ? Math.round((matchedCostTokens / totalTokens) * 1000) / 10 : null
+  const allUnmatched = [...unmatchedModelsSet].sort()
 
   let worktreeMode: 'children' | 'all' = 'all'
   let worktrees: string[] = []
@@ -363,14 +668,50 @@ export function computeOverview(
   }
 
   const sessionOptions = [...sessionOptionMap.values()]
-    .sort((a, b) => b.ts - a.ts)
-    .slice(0, MAX_FILTER_OPTIONS)
+    .sort(
+      (a, b) =>
+        sessionStatusPriority(a.option.status) - sessionStatusPriority(b.option.status) ||
+        b.ts - a.ts
+    )
+    .slice(0, MAX_SESSION_FILTER_OPTIONS)
     .map((e) => e.option)
 
-  return {
+  const activityRange = query?.activityRange ?? query?.dateRange ?? '7d'
+  const activity = computeTokenActivity(
+    files,
+    {
+      scope,
+      projectId: meta.selectedProjectId ?? undefined,
+      workspacePath: effectiveWsPath ?? undefined,
+      agents: multiAgents.length > 0 ? multiAgents : undefined,
+      agent: multiAgents.length === 0 ? query?.agent : undefined,
+      model: modelFilter,
+      worktree: worktreeFilter,
+      sessionId: sessionFilter,
+      range: activityRange,
+      tzOffsetMin: window.tzOffsetMin,
+    },
+    {
+      historyDays: meta.historyDays,
+      activeWorkspacePath: meta.activeWorkspacePath,
+      selectedWorkspacePath: scope === 'workspace' ? effectiveWsPath : null,
+      childWorktreePaths,
+      projectRootPaths,
+      excludeRootPaths,
+      pricing: meta.pricing,
+      expandingHistory: meta.expandingHistory,
+      indexedDays: meta.indexedDays,
+    },
+    nowMs
+  )
+
+  const response: OverviewResponse = {
     generatedAt: nowMs,
     scope,
     historyDays: days,
+    activeProjectId: meta.activeProjectId ?? null,
+    selectedProjectId: meta.selectedProjectId ?? null,
+    selectedWorkspacePath: scope === 'workspace' ? effectiveWsPath : null,
     activeWorkspacePath: meta.activeWorkspacePath,
     activeWorkspaceName: meta.activeWorkspaceName,
     activeWorkspaceBranch: meta.activeWorkspaceBranch ?? null,
@@ -391,6 +732,25 @@ export function computeOverview(
       wallMs,
       activeMs,
       waitMs,
+      turnTotalMs,
+      llmMs,
+      toolMs,
+      inTurnWaitMs,
+      idleMs,
+      turnCount,
+      agentWorkMs: parallelism.agentWorkMs,
+      effectiveWallMs: parallelism.effectiveWallMs,
+      parallelismRatio: parallelism.parallelismRatio,
+      timeSavedMs: parallelism.timeSavedMs,
+      maxConcurrency: parallelism.maxConcurrency,
+      estimatedCostUsd,
+      inputCostUsd: roundUsd(inputCostUsd),
+      cacheReadCostUsd: roundUsd(cacheReadCostUsd),
+      cacheWriteCostUsd: roundUsd(cacheWriteCostUsd),
+      outputCostUsd: roundUsd(outputCostUsd),
+      costCoveragePct,
+      unmatchedModelCount: allUnmatched.length,
+      unmatchedModels: allUnmatched.slice(0, 30),
       sessionCount: matchedSessions.size,
       requestCount,
     },
@@ -412,7 +772,10 @@ export function computeOverview(
       truncatedWorktrees,
     },
     indexing: meta.indexing,
+    activity,
   }
+  if (window.range !== null) response.dateRange = window.range
+  return response
 }
 
 export function formatTokensCompact(n: number): string {
@@ -426,15 +789,19 @@ export function formatStatusBarSummary(
   overview: OverviewResponse,
   lang: 'zh' | 'en' = 'zh'
 ): { text: string; tooltip: string } {
-  const { totalTokens, cacheHitRate, sessionCount, requestCount } = overview.kpis
+  const { totalTokens, cacheHitRate, sessionCount, requestCount, estimatedCostUsd } = overview.kpis
   const rawWsName = overview.activeWorkspaceName
     ? overview.activeWorkspaceName.split('/').filter(Boolean).pop() ?? overview.activeWorkspaceName
     : null
   const scopeTag =
     overview.scope === 'workspace' && rawWsName ? rawWsName.slice(0, 14) : `${overview.historyDays}d`
-  const cacheText = cacheHitRate !== null ? ` · ${(cacheHitRate * 100).toFixed(0)}% cache` : ''
+  const costText =
+    estimatedCostUsd !== null && estimatedCostUsd > 0 ? ` · ~${formatUsdCompact(estimatedCostUsd)}` : ''
+  const cacheText = cacheHitRate !== null ? ` · ${(cacheHitRate * 100).toFixed(0)}%` : ''
   const rawText =
-    totalTokens > 0 ? `${scopeTag} · ${formatTokensCompact(totalTokens)}${cacheText}` : `${scopeTag} · Insight`
+    totalTokens > 0
+      ? `${scopeTag} · ${formatTokensCompact(totalTokens)}${costText}${cacheText}`
+      : `${scopeTag} · Insight`
   const text = rawText.length > 64 ? rawText.slice(0, 61) + '...' : rawText
 
   const parts =
@@ -442,12 +809,18 @@ export function formatStatusBarSummary(
       ? [
           `Orca Insighter (${overview.scope === 'workspace' ? 'Current workspace' : `Last ${overview.historyDays}d`})`,
           `Tokens: ${totalTokens.toLocaleString('en-US')}`,
+          estimatedCostUsd !== null && estimatedCostUsd > 0
+            ? `Est. API cost: ~${formatUsdCompact(estimatedCostUsd)}`
+            : 'Est. API cost: —',
           cacheHitRate !== null ? `Cache hit rate: ${(cacheHitRate * 100).toFixed(1)}%` : 'Cache hit rate: —',
           `${sessionCount} sessions · ${requestCount} requests`,
         ]
       : [
           `Orca Insighter (${overview.scope === 'workspace' ? '当前工作区' : `近 ${overview.historyDays} 天`})`,
           `Tokens: ${totalTokens.toLocaleString('en-US')}`,
+          estimatedCostUsd !== null && estimatedCostUsd > 0
+            ? `API 估算费用: ~${formatUsdCompact(estimatedCostUsd)}`
+            : 'API 估算费用: —',
           cacheHitRate !== null ? `缓存命中率: ${(cacheHitRate * 100).toFixed(1)}%` : '缓存命中率: —',
           `会话 ${sessionCount} · 请求 ${requestCount}`,
         ]

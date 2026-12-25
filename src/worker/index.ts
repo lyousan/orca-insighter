@@ -3,31 +3,75 @@
  * MVP providers: Codex, Antigravity (agy), Pi.
  */
 import type { OrcaWorkerApi } from 'orca/worker'
-import { buildRunGraph, buildRunSummaries } from '../domain/join'
-import { computeOverview, formatStatusBarSummary, matchesWorkspaceScope, normalizeWorktreePath } from '../domain/metrics'
+import {
+  buildRunGraph,
+  buildRunSummaries,
+  buildSessionRunSummaries,
+  buildSessionSubagentGraph,
+  collectOrcaBoundSessionIds,
+  extractSessionIdFromRunId,
+  isSessionRunId,
+  mergeRunSummaries,
+} from '../domain/join'
+import {
+  computeTokenActivity,
+  resolveDateRangeWindow,
+  UNASSIGNED_PROJECT_ID,
+} from '../domain/activity'
+import {
+  computeOverview,
+  formatStatusBarSummary,
+  matchesPathOrSubdir,
+  matchesScopeSelection,
+  normalizeWorktreePath,
+  type ScopeSelection,
+} from '../domain/metrics'
+import {
+  estimateRequestCost,
+  matchModelPricing,
+  parsePricingOverrides,
+  type PricingOverrideRule,
+} from '../domain/pricing'
 import { queryRequests, querySessions, type SessionLinkMeta } from '../domain/requests'
+import type { ParsedSessionFile } from '../domain/model'
 import { analyzeSessionContext } from '../domain/session-context'
 import type {
+  CatalogResponse,
+  DateRangePreset,
   OverviewQuery,
   OverviewResponse,
+  OverviewScope,
+  PricingModelRowDto,
+  PricingStatusResponse,
+  ProjectOptionDto,
   RunsListResponse,
   SessionContextBreakdownResponse,
   StatusResponse,
+  StorageCleanupMode,
+  StorageCleanupResult,
+  StorageStatsResponse,
   SyncWorkspaceResponse,
+  TokenActivityQuery,
+  TokenActivityResponse,
   TreeNodeDto,
+  WorkspaceCatalogItemDto,
 } from '../protocol'
 import { OrcaCliCollector, type RawWorktreeInfo } from './collectors/orca-cli'
 import { getAgySqliteMode, probeAgySqliteMode } from './collectors/parsers/agy'
+import { PricingCatalogManager } from './collectors/pricing-catalog'
 import { WorktreeSpaceCollector } from './collectors/worktree-space'
 import { bodapiPreset } from './presets/bodapi'
 import { defaultPreset } from './presets/default'
-import { IndexStore, type IndexRoots } from './store/index-store'
+import { defaultGlobalDataDir, GlobalArchiveStore } from './store/global-store'
+import { defaultIndexRoots, IndexStore, type IndexRoots } from './store/index-store'
+import { LogWatcher, type WatchTarget } from './store/log-watcher'
 import { RuntimeTracker } from './store/runtime-tracker'
 
-const VERSION = '0.3.0'
+const VERSION = '0.4.0'
 const REFRESH_INTERVAL_MS = 30_000
 const BINDINGS_STORAGE_KEY = 'bindings:v1'
 const SPACE_HISTORY_STORAGE_KEY = 'spaceHistory:v1'
+const PRICING_CACHE_STORAGE_KEY = 'pricingCatalog:v1'
 const PERSIST_DEBOUNCE_MS = 1_500
 const DEFAULT_SPACE_POLL_SEC = 60
 const CONTEXT_CHECK_THROTTLE_MS = 500
@@ -36,9 +80,17 @@ let activeDisposables: Array<{ dispose(): void }> = []
 
 export interface WorkerRuntimeOptions {
   roots?: IndexRoots
+  dataDir?: string | null
   cli?: OrcaCliCollector
   worktreeSpace?: WorktreeSpaceCollector
+  pricingCatalog?: PricingCatalogManager
   disableTimer?: boolean
+  disableWatcher?: boolean
+  disablePricingSync?: boolean
+  watchDebounceMs?: number
+  watchMaxWaitMs?: number
+  fallbackPollMs?: number
+  statusBarThrottleMs?: number
 }
 
 function shortPathName(p: string): string {
@@ -80,23 +132,70 @@ interface WorkspaceEntry {
   branch: string | null
 }
 
+interface ProjectEntry {
+  id: string
+  name: string
+  kind: 'git' | 'folder'
+  path: string | null
+  hidden: boolean
+}
+
+interface CatalogWorkspaceEntry {
+  id: string
+  path: string
+  name: string
+  branch: string | null
+  projectId: string | null
+  projectName: string | null
+  kind: 'worktree' | 'folder'
+  statusState: 'working' | 'permission' | 'done' | 'active' | 'inactive' | null
+  terminalCount: number
+  lastActivityAt: number | null
+}
+
+const MAX_ALL_HISTORY_FILES = 6_000
+
 export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntimeOptions): {
   dispose(): void
 } {
-  const store = new IndexStore(options?.roots)
+  const roots = options?.roots ?? defaultIndexRoots()
+  const effectiveDataDir =
+    options?.dataDir !== undefined ? options.dataDir : options?.roots ? null : defaultGlobalDataDir()
+  const store = new IndexStore(roots)
+  const globalArchive = new GlobalArchiveStore(effectiveDataDir)
   const tracker = new RuntimeTracker()
   const cli = options?.cli ?? new OrcaCliCollector()
   const worktreeSpace = options?.worktreeSpace ?? new WorktreeSpaceCollector()
+  const pricingCatalog = options?.pricingCatalog ?? new PricingCatalogManager()
+  const pricingSyncEnabled = !(options?.disablePricingSync ?? options?.disableTimer ?? false)
   const sessionLinks = new Map<string, SessionLinkMeta>()
   const disposables: Array<{ dispose(): void }> = []
   let persistTimer: ReturnType<typeof setTimeout> | null = null
   let spacePersistTimer: ReturnType<typeof setTimeout> | null = null
   let spaceTimer: ReturnType<typeof setInterval> | null = null
+  let statusBarThrottleTimer: ReturnType<typeof setTimeout> | null = null
+  let agentFallbackTimer: ReturnType<typeof setTimeout> | null = null
+  let lastAgentFallbackAt = 0
+  let liveStatusRev = 0
+  let archiveRev = 0
+  let globalStorageEnabled = true
+  let cleanupOnRemove = false
+  let hasSeenProjectList = false
+  let pricingRev = 0
+  let pricingAutoSync = true
+  let pricingOverridesJson = '{}'
+  let parsedPricingOverrides: PricingOverrideRule[] = []
+  let pricingOverridesError: string | null = null
+  const statusBarThrottleMs = options?.statusBarThrottleMs ?? 3_000
+  const watcherEnabled = !(options?.disableWatcher ?? options?.disableTimer ?? false)
 
   let historyDays = 14
+  let desiredIndexDays = 14
+  let expandInFlight: { targetDays: number; promise: Promise<void> } | null = null
   let spacePollIntervalSec = DEFAULT_SPACE_POLL_SEC
   let languagePref: 'auto' | 'zh' | 'en' = 'auto'
   let hostLocale = process.env.LC_ALL || process.env.LANG || 'en'
+  let activeProjectId: string | null = null
   let activeWorkspaceId: string | null = null
   let activeWorkspacePath: string | null = null
   let activeWorkspaceName: string | null = null
@@ -112,16 +211,29 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
 
   const workspacePathById = new Map<string, WorkspaceEntry>()
   const workspaceLabels = new Map<string, string>()
+  const allProjects = new Map<string, ProjectEntry>()
   const worktreeChildrenByPath = new Map<string, Array<{ path: string; label: string }>>()
   const lineageRunWorkspaces = new Map<string, string[]>()
   const overviewCache = new Map<string, OverviewResponse>()
+  const activityCache = new Map<string, TokenActivityResponse>()
   const sessionCtxCache = new Map<string, SessionContextBreakdownResponse>()
-  let allWorkspaces: Array<{ id: string; path: string; name: string; branch: string | null }> = []
+  let allWorkspaces: CatalogWorkspaceEntry[] = []
   let allWorktrees: RawWorktreeInfo[] = []
+  let lastChildWorktreesKey = ''
 
   function getActiveChildWorktrees(): Array<{ path: string; label: string }> {
     if (!activeWorkspacePath) return []
     return worktreeChildrenByPath.get(activeWorkspacePath) ?? []
+  }
+
+  function syncActiveChildWorktreesReset(): void {
+    const nextKey = getActiveChildWorktrees()
+      .map((c) => c.path)
+      .join('\n')
+    if (nextKey !== lastChildWorktreesKey) {
+      lastChildWorktreesKey = nextKey
+      store.markRequestsReset()
+    }
   }
 
   function startOrRestartSpaceTimer(): void {
@@ -139,6 +251,10 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
 
   async function readSettings(): Promise<void> {
     const prevPollSec = spacePollIntervalSec
+    const prevDays = historyDays
+    const prevOverrides = pricingOverridesJson
+    const prevAutoSync = pricingAutoSync
+    const prevGlobalStorage = globalStorageEnabled
     try {
       const all = await orca.settings.get()
       const rawDays = all.historyDays
@@ -150,11 +266,168 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         spacePollIntervalSec = Math.max(15, Math.min(3600, Math.round(rawPoll)))
       }
       languagePref = normalizeLangPref(all.language)
+      if (typeof all.pricingAutoSync === 'boolean') {
+        pricingAutoSync = all.pricingAutoSync
+      }
+      if (typeof all.pricingOverridesJson === 'string') {
+        pricingOverridesJson = all.pricingOverridesJson
+      }
+      if (typeof all.globalStorageEnabled === 'boolean') {
+        globalStorageEnabled = all.globalStorageEnabled
+      }
+      if (typeof all.cleanupOnRemove === 'boolean') {
+        cleanupOnRemove = all.cleanupOnRemove
+      }
     } catch {
       // Keep safe defaults if settings service is temporarily unavailable
     }
+    if (globalStorageEnabled !== prevGlobalStorage) {
+      archiveRev++
+      overviewCache.clear()
+      activityCache.clear()
+      store.markRequestsReset()
+    }
+    const parsedOv = parsePricingOverrides(pricingOverridesJson)
+    parsedPricingOverrides = parsedOv.rules
+    pricingOverridesError = parsedOv.error
+    if (pricingOverridesJson !== prevOverrides || pricingAutoSync !== prevAutoSync) {
+      pricingRev++
+      overviewCache.clear()
+      activityCache.clear()
+      store.markRequestsReset()
+    }
+    if (historyDays !== prevDays) {
+      desiredIndexDays = Math.max(desiredIndexDays, historyDays)
+      overviewCache.clear()
+      activityCache.clear()
+      store.markRequestsReset()
+    }
     if (spaceTimer && spacePollIntervalSec !== prevPollSec) {
       startOrRestartSpaceTimer()
+    }
+  }
+
+  function getEffectiveFiles(): readonly ParsedSessionFile[] {
+    return globalArchive.getMergedFiles(store.getFiles(), globalStorageEnabled)
+  }
+
+  function getLiveWorkspacePathSet(): Set<string> {
+    const out = new Set<string>()
+    for (const ws of allWorkspaces) out.add(ws.path)
+    for (const wt of allWorktrees) {
+      const norm = normalizeWorktreePath(wt.path)
+      if (norm) out.add(norm)
+    }
+    return out
+  }
+
+  function computeCacheStorageBytes(): number {
+    try {
+      return (
+        Buffer.byteLength(JSON.stringify(tracker.exportPersistedBindings()), 'utf8') +
+        Buffer.byteLength(JSON.stringify(worktreeSpace.exportHistory()), 'utf8') +
+        Buffer.byteLength(JSON.stringify(pricingCatalog.exportCache()), 'utf8')
+      )
+    } catch {
+      return 0
+    }
+  }
+
+  function getPricingEvalContext() {
+    return { index: pricingCatalog.index, overrides: parsedPricingOverrides }
+  }
+
+  async function persistPricingCache(): Promise<void> {
+    try {
+      const payload = pricingCatalog.exportCache()
+      await orca.storage.set(
+        PRICING_CACHE_STORAGE_KEY,
+        payload as unknown as Parameters<typeof orca.storage.set>[1]
+      )
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  function buildPricingStatusResponse(): PricingStatusResponse {
+    const cutoffMs = Date.now() - historyDays * 86_400_000
+    const acc = new Map<
+      string,
+      { model: string; provider: 'codex' | 'pi' | 'agy'; requests: number; tokens: number; costUsd: number; hasCost: boolean }
+    >()
+    const matchCache = new Map<string, ReturnType<typeof matchModelPricing>>()
+
+    for (const file of getEffectiveFiles()) {
+      if ((file.session.endedAt ?? file.mtimeMs) < cutoffMs) continue
+      for (const req of file.requests) {
+        if (req.timestamp < cutoffMs || !req.model || !req.model.trim()) continue
+        const model = req.model.trim()
+        const key = `${file.provider}:${model}`
+        let entry = acc.get(key)
+        if (!entry) {
+          entry = { model, provider: file.provider, requests: 0, tokens: 0, costUsd: 0, hasCost: false }
+          acc.set(key, entry)
+        }
+        entry.requests++
+        entry.tokens += req.inputTokens + req.cacheReadTokens + req.cacheWriteTokens + req.outputTokens
+        let m = matchCache.get(model)
+        if (!m) {
+          m = matchModelPricing(model, pricingCatalog.index, parsedPricingOverrides)
+          matchCache.set(model, m)
+        }
+        const c = estimateRequestCost(req, m)
+        if (c.totalUsd !== null) {
+          entry.costUsd += c.totalUsd
+          entry.hasCost = true
+        }
+      }
+    }
+
+    const detectedModels: PricingModelRowDto[] = []
+    let unmatchedCount = 0
+    for (const item of acc.values()) {
+      const m = matchCache.get(item.model) ?? matchModelPricing(item.model, pricingCatalog.index, parsedPricingOverrides)
+      if (!m.matched) unmatchedCount++
+      const hasOverride =
+        m.matchKind === 'override_exact' ||
+        m.matchKind === 'override_pattern' ||
+        m.matchKind === 'override_alias'
+      detectedModels.push({
+        model: item.model,
+        provider: item.provider,
+        requests: item.requests,
+        tokens: item.tokens,
+        estimatedCostUsd: item.hasCost ? Math.round(item.costUsd * 1_000_000) / 1_000_000 : null,
+        matchKind: m.matchKind,
+        matchedKey: m.matchedKey,
+        source: m.entry?.source ?? null,
+        inputRate: m.entry ? m.entry.input : null,
+        outputRate: m.entry ? m.entry.output : null,
+        cacheReadRate: m.entry?.cacheRead ?? null,
+        cacheWriteRate: m.entry?.cacheWrite ?? null,
+        hasOverride,
+      })
+    }
+    detectedModels.sort((a, b) => {
+      const aUn = a.matchKind === 'unmatched' ? 0 : 1
+      const bUn = b.matchKind === 'unmatched' ? 0 : 1
+      if (aUn !== bUn) return aUn - bUn
+      return (b.estimatedCostUsd ?? -1) - (a.estimatedCostUsd ?? -1) || b.tokens - a.tokens
+    })
+
+    const meta = pricingCatalog.getMeta()
+    return {
+      generatedAt: Date.now(),
+      autoSync: pricingAutoSync,
+      sources: meta.sources,
+      syncedAt: meta.syncedAt,
+      entryCount: meta.entryCount,
+      lastError: meta.lastError,
+      syncing: meta.syncing,
+      overridesJson: pricingOverridesJson,
+      overridesError: pricingOverridesError,
+      detectedModels,
+      unmatchedCount,
     }
   }
 
@@ -253,26 +526,408 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     }
   }
 
+  function findProjectIdByLongestPath(normPath: string | null): string | null {
+    if (!normPath) return null
+    let bestId: string | null = null
+    let bestLen = -1
+    for (const proj of allProjects.values()) {
+      if (!proj.path) continue
+      if (matchesPathOrSubdir(normPath, proj.path) && proj.path.length > bestLen) {
+        bestId = proj.id
+        bestLen = proj.path.length
+      }
+    }
+    return bestId
+  }
+
+  function resolveProjectIdForWorkspace(
+    rawProjectId: string | null | undefined,
+    rawProjectName: string | null | undefined,
+    normPath: string | null
+  ): { projectId: string; projectName: string } {
+    if (rawProjectId && allProjects.has(rawProjectId)) {
+      return { projectId: rawProjectId, projectName: allProjects.get(rawProjectId)!.name }
+    }
+    const cleanName = rawProjectName?.trim() || ''
+    if (cleanName) {
+      const lower = cleanName.toLowerCase()
+      for (const proj of allProjects.values()) {
+        if (proj.name.toLowerCase() === lower) {
+          return { projectId: proj.id, projectName: proj.name }
+        }
+      }
+    }
+    const byPath = findProjectIdByLongestPath(normPath)
+    if (byPath) {
+      return { projectId: byPath, projectName: allProjects.get(byPath)!.name }
+    }
+    if (cleanName) {
+      return { projectId: `synthetic:${cleanName.toLowerCase()}`, projectName: cleanName }
+    }
+    return { projectId: UNASSIGNED_PROJECT_ID, projectName: 'Other' }
+  }
+
+  function recomputeActiveProjectId(): void {
+    let nextProjId: string | null = null
+    if (activeWorkspaceId) {
+      const byId = allWorkspaces.find((w) => w.id === activeWorkspaceId)
+      if (byId?.projectId) nextProjId = byId.projectId
+    }
+    if (!nextProjId && activeWorkspacePath) {
+      const byPath = allWorkspaces.find((w) => w.path === activeWorkspacePath)
+      if (byPath?.projectId) nextProjId = byPath.projectId
+      else nextProjId = findProjectIdByLongestPath(activeWorkspacePath)
+    }
+    activeProjectId = nextProjId
+  }
+
+  function buildCatalogResponse(): CatalogResponse {
+    const fileCwds = new Map<string, { lastActivityAt: number; count: number }>()
+    for (const f of getEffectiveFiles()) {
+      const cwd = normalizeWorktreePath(f.session.cwd)
+      if (!cwd) continue
+      const ts = f.session.endedAt ?? f.mtimeMs
+      const prev = fileCwds.get(cwd)
+      if (!prev) fileCwds.set(cwd, { lastActivityAt: ts, count: 1 })
+      else {
+        prev.count++
+        if (ts > prev.lastActivityAt) prev.lastActivityAt = ts
+      }
+    }
+
+    const wsItems: WorkspaceCatalogItemDto[] = []
+    const seenPaths = new Set<string>()
+    const projMeta = new Map<
+      string,
+      { id: string; name: string; kind: 'git' | 'folder' | 'other'; path: string | null; hidden: boolean; wsCount: number; activeCount: number; hasActivity: boolean }
+    >()
+
+    for (const proj of allProjects.values()) {
+      projMeta.set(proj.id, {
+        id: proj.id,
+        name: proj.name,
+        kind: proj.kind,
+        path: proj.path,
+        hidden: proj.hidden,
+        wsCount: 0,
+        activeCount: 0,
+        hasActivity: false,
+      })
+    }
+
+    const archivedWsByPath = new Map(
+      globalStorageEnabled ? globalArchive.getRegisteredWorkspaces().map((w) => [w.path, w]) : []
+    )
+    const archivedProjById = new Map(
+      globalStorageEnabled ? globalArchive.getRegisteredProjects().map((p) => [p.id, p]) : []
+    )
+
+    const ensureProjBucket = (id: string, name: string, kind: 'git' | 'folder' | 'other' = 'other') => {
+      let b = projMeta.get(id)
+      if (!b) {
+        const archP = archivedProjById.get(id)
+        b = {
+          id,
+          name: archP?.name ?? name,
+          kind: archP?.kind ?? kind,
+          path: archP?.path ?? null,
+          hidden: false,
+          wsCount: 0,
+          activeCount: 0,
+          hasActivity: false,
+        }
+        projMeta.set(id, b)
+      }
+      return b
+    }
+
+    for (const ws of allWorkspaces) {
+      if (seenPaths.has(ws.path)) continue
+      seenPaths.add(ws.path)
+      const resolved = resolveProjectIdForWorkspace(ws.projectId, ws.projectName, ws.path)
+      const isActive = Boolean(activeWorkspacePath && ws.path === activeWorkspacePath)
+      const fileInfo = fileCwds.get(ws.path)
+      const lastAct = Math.max(ws.lastActivityAt ?? 0, fileInfo?.lastActivityAt ?? 0) || null
+      wsItems.push({
+        id: ws.id,
+        projectId: resolved.projectId,
+        projectName: resolved.projectName,
+        name: ws.name,
+        kind: ws.kind,
+        path: ws.path,
+        branch: ws.branch,
+        isActive,
+        statusState: ws.statusState,
+        terminalCount: ws.terminalCount,
+        lastActivityAt: lastAct,
+      })
+      const pb = ensureProjBucket(resolved.projectId, resolved.projectName, resolved.projectId === UNASSIGNED_PROJECT_ID ? 'other' : 'folder')
+      pb.wsCount++
+      if (ws.statusState === 'working' || ws.statusState === 'permission') pb.activeCount++
+      if (fileInfo || isActive) pb.hasActivity = true
+    }
+
+    for (const [cwd, info] of fileCwds.entries()) {
+      if (seenPaths.has(cwd)) continue
+      seenPaths.add(cwd)
+      const archWs = archivedWsByPath.get(cwd)
+      const matchedProjId = archWs?.projectId ?? findProjectIdByLongestPath(cwd)
+      const projId = matchedProjId ?? UNASSIGNED_PROJECT_ID
+      const projName =
+        archWs?.projectName ??
+        (matchedProjId
+          ? allProjects.get(matchedProjId)?.name ?? archivedProjById.get(matchedProjId)?.name ?? 'Other'
+          : 'Other')
+      const isActive = Boolean(activeWorkspacePath && cwd === activeWorkspacePath)
+      wsItems.push({
+        id: archWs?.id ?? `discovered:${cwd}`,
+        projectId: projId,
+        projectName: projName,
+        name: archWs?.name ?? workspaceLabels.get(cwd) ?? shortPathName(cwd),
+        kind: archWs?.kind ?? 'discovered',
+        path: cwd,
+        branch: archWs?.branch ?? null,
+        isActive,
+        statusState: null,
+        terminalCount: 0,
+        lastActivityAt: info.lastActivityAt,
+      })
+      const pb = ensureProjBucket(projId, projName, projId === UNASSIGNED_PROJECT_ID ? 'other' : 'folder')
+      pb.wsCount++
+      pb.hasActivity = true
+    }
+
+    const statusRank = (s: WorkspaceCatalogItemDto['statusState']): number => {
+      if (s === 'working') return 0
+      if (s === 'permission') return 1
+      if (s === 'active') return 2
+      if (s === 'done') return 3
+      return 4
+    }
+    wsItems.sort(
+      (a, b) =>
+        (a.isActive ? 0 : 1) - (b.isActive ? 0 : 1) ||
+        statusRank(a.statusState) - statusRank(b.statusState) ||
+        (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0) ||
+        a.name.localeCompare(b.name)
+    )
+
+    const projects: ProjectOptionDto[] = []
+    for (const p of projMeta.values()) {
+      if (p.id === UNASSIGNED_PROJECT_ID && p.wsCount === 0) continue
+      if (p.hidden && p.id !== activeProjectId && !p.hasActivity) continue
+      projects.push({
+        id: p.id,
+        name: p.name,
+        kind: p.kind,
+        path: p.path,
+        hidden: p.hidden,
+        workspaceCount: p.wsCount,
+        activeCount: p.activeCount,
+      })
+    }
+    projects.sort(
+      (a, b) =>
+        (a.id === activeProjectId ? 0 : 1) - (b.id === activeProjectId ? 0 : 1) ||
+        (a.id === UNASSIGNED_PROJECT_ID ? 1 : 0) - (b.id === UNASSIGNED_PROJECT_ID ? 1 : 0) ||
+        b.activeCount - a.activeCount ||
+        a.name.localeCompare(b.name)
+    )
+
+    return {
+      generatedAt: Date.now(),
+      activeProjectId,
+      activeWorkspacePath,
+      activeWorkspaceName,
+      activeWorkspaceBranch,
+      projects,
+      workspaces: wsItems,
+    }
+  }
+
+  function resolveScopeMeta(input?: {
+    scope?: OverviewScope
+    projectId?: string | null
+    workspacePath?: string | null
+  }): {
+    scope: OverviewScope
+    selectedProjectId: string | null
+    selectedWorkspacePath: string | null
+    childWorktrees: Array<{ path: string; label: string }>
+    projectRootPaths: string[]
+    excludeRootPaths?: string[]
+  } {
+    const requestedWs = normalizeWorktreePath(input?.workspacePath)
+    const requestedProjId = input?.projectId?.trim() || null
+    const requestedScope = input?.scope
+
+    if (requestedScope === 'all') {
+      return {
+        scope: 'all',
+        selectedProjectId: null,
+        selectedWorkspacePath: null,
+        childWorktrees: [],
+        projectRootPaths: [],
+      }
+    }
+
+    if (requestedScope === 'project' && requestedProjId) {
+      if (requestedProjId === UNASSIGNED_PROJECT_ID) {
+        const excludeSet = new Set<string>()
+        for (const proj of allProjects.values()) {
+          if (proj.path) excludeSet.add(proj.path)
+        }
+        for (const ws of allWorkspaces) {
+          if (ws.path) excludeSet.add(ws.path)
+        }
+        if (globalStorageEnabled) {
+          for (const proj of globalArchive.getRegisteredProjects()) {
+            if (proj.path) excludeSet.add(proj.path)
+          }
+          for (const ws of globalArchive.getRegisteredWorkspaces()) {
+            if (ws.path) excludeSet.add(ws.path)
+          }
+        }
+        return {
+          scope: 'project',
+          selectedProjectId: UNASSIGNED_PROJECT_ID,
+          selectedWorkspacePath: null,
+          childWorktrees: [],
+          projectRootPaths: [],
+          excludeRootPaths: [...excludeSet],
+        }
+      }
+      const rootSet = new Set<string>()
+      const proj = allProjects.get(requestedProjId)
+      if (proj?.path) rootSet.add(proj.path)
+      for (const ws of allWorkspaces) {
+        const resolved = resolveProjectIdForWorkspace(ws.projectId, ws.projectName, ws.path)
+        if (resolved.projectId !== requestedProjId) continue
+        rootSet.add(ws.path)
+        for (const ch of worktreeChildrenByPath.get(ws.path) ?? []) {
+          rootSet.add(ch.path)
+        }
+      }
+      if (globalStorageEnabled) {
+        for (const p of globalArchive.getRegisteredWorkspacePathsForProject(requestedProjId)) {
+          rootSet.add(p)
+        }
+      }
+      if (rootSet.size === 0) {
+        return {
+          scope: 'project',
+          selectedProjectId: requestedProjId,
+          selectedWorkspacePath: null,
+          childWorktrees: [],
+          projectRootPaths: [],
+        }
+      }
+      return {
+        scope: 'project',
+        selectedProjectId: requestedProjId,
+        selectedWorkspacePath: null,
+        childWorktrees: [],
+        projectRootPaths: [...rootSet],
+      }
+    }
+
+    const effectiveWsPath = requestedWs ?? activeWorkspacePath
+    if (effectiveWsPath) {
+      const wsEntry = allWorkspaces.find((w) => w.path === effectiveWsPath)
+      const projId = wsEntry
+        ? resolveProjectIdForWorkspace(wsEntry.projectId, wsEntry.projectName, wsEntry.path).projectId
+        : findProjectIdByLongestPath(effectiveWsPath) ?? activeProjectId
+      return {
+        scope: 'workspace',
+        selectedProjectId: requestedProjId ?? projId,
+        selectedWorkspacePath: effectiveWsPath,
+        childWorktrees: worktreeChildrenByPath.get(effectiveWsPath) ?? [],
+        projectRootPaths: [],
+      }
+    }
+
+    return {
+      scope: 'all',
+      selectedProjectId: null,
+      selectedWorkspacePath: null,
+      childWorktrees: [],
+      projectRootPaths: [],
+    }
+  }
+
   async function refreshWorkspaceMap(forceCli = false): Promise<void> {
     workspacePathById.clear()
     workspaceLabels.clear()
+    allProjects.clear()
     allWorkspaces = []
 
-    if (orca.host.has('workspace.list')) {
+    let projectListOk = false
+    if (orca.host.has('project.list')) {
       try {
-        const res = await orca.host.call('workspace.list', {})
-        for (const ws of res.workspaces) {
-          const norm = normalizeWorktreePath(ws.path)
-          if (norm) {
-            const branch = normBranch(ws.branch)
-            const name = ws.name?.trim() || shortPathName(norm)
-            allWorkspaces.push({ id: ws.id, path: norm, name, branch })
-            workspacePathById.set(ws.id, { path: norm, name, branch })
-            if (ws.name?.trim()) workspaceLabels.set(norm, ws.name.trim())
-          }
+        const pRes = await orca.host.call('project.list', {})
+        projectListOk = true
+        for (const p of pRes.projects ?? []) {
+          const norm = normalizeWorktreePath(p.path)
+          allProjects.set(p.id, {
+            id: p.id,
+            name: p.name?.trim() || (norm ? shortPathName(norm) : p.id),
+            kind: p.kind === 'folder' ? 'folder' : 'git',
+            path: norm,
+            hidden: Boolean(p.hidden),
+          })
         }
       } catch {
         // Ignore transient host errors
+      }
+    }
+
+    if (orca.host.has('workspace.list')) {
+      let workspacesRaw: Array<{
+        id: string
+        kind?: 'worktree' | 'folder'
+        name?: string
+        project?: string | null
+        projectId?: string | null
+        path: string
+        branch: string | null
+        status?: {
+          state: 'working' | 'permission' | 'done' | 'active' | 'inactive'
+          unread: boolean
+          terminalCount: number
+          lastActivityAt: number | null
+        }
+      }> = []
+      try {
+        const res = await orca.host.call('workspace.list', { includeStatus: true })
+        workspacesRaw = res.workspaces ?? []
+      } catch {
+        try {
+          const res = await orca.host.call('workspace.list', {})
+          workspacesRaw = res.workspaces ?? []
+        } catch {
+          // Ignore transient host errors
+        }
+      }
+      for (const ws of workspacesRaw) {
+        const norm = normalizeWorktreePath(ws.path)
+        if (!norm) continue
+        const branch = normBranch(ws.branch)
+        const name = ws.name?.trim() || shortPathName(norm)
+        const resolved = resolveProjectIdForWorkspace(ws.projectId, ws.project, norm)
+        allWorkspaces.push({
+          id: ws.id,
+          path: norm,
+          name,
+          branch,
+          projectId: resolved.projectId,
+          projectName: resolved.projectName,
+          kind: ws.kind === 'folder' ? 'folder' : 'worktree',
+          statusState: ws.status?.state ?? null,
+          terminalCount: ws.status?.terminalCount ?? 0,
+          lastActivityAt: ws.status?.lastActivityAt ?? null,
+        })
+        workspacePathById.set(ws.id, { path: norm, name, branch })
+        if (ws.name?.trim()) workspaceLabels.set(norm, ws.name.trim())
       }
     }
 
@@ -297,6 +952,39 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         if (!activeWorkspaceBranch) activeWorkspaceBranch = found.branch
       }
     }
+    if (projectListOk || allWorkspaces.length > 0) {
+      const regRes = globalArchive.syncRegistry(
+        [...allProjects.values()],
+        allWorkspaces.map((w) => {
+          const resolved = resolveProjectIdForWorkspace(w.projectId, w.projectName, w.path)
+          return {
+            id: w.id,
+            path: w.path,
+            name: w.name,
+            branch: w.branch,
+            projectId: resolved.projectId,
+            projectName: resolved.projectName,
+            kind: w.kind,
+          }
+        }),
+        {
+          projectListAuthoritative: projectListOk && (hasSeenProjectList || allProjects.size > 0),
+          cleanupOnRemove,
+        }
+      )
+      if (projectListOk) hasSeenProjectList = true
+      if (regRes.purgedPaths.length > 0) {
+        archiveRev++
+        for (const p of regRes.purgedPaths) worktreeSpace.removePath(p)
+        schedulePersistSpaceHistory()
+        overviewCache.clear()
+        activityCache.clear()
+        store.markRequestsReset()
+      }
+    }
+
+    recomputeActiveProjectId()
+    syncActiveChildWorktreesReset()
   }
 
   function resolveFallbackEntry(branch: string | null, displayName: string | null): WorkspaceEntry | null {
@@ -367,11 +1055,19 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       nextName !== activeWorkspaceName ||
       nextBranch !== activeWorkspaceBranch
 
+    const prevPath = activeWorkspacePath
     activeWorkspaceId = nextId
     activeWorkspacePath = nextPath
     activeWorkspaceName = nextName
     activeWorkspaceBranch = nextBranch
+    recomputeActiveProjectId()
     if (changed) watchedSpacePath = activeWorkspacePath
+    if (nextPath !== prevPath) {
+      lastChildWorktreesKey = getActiveChildWorktrees()
+        .map((c) => c.path)
+        .join('\n')
+      store.markRequestsReset()
+    }
     return changed
   }
 
@@ -404,11 +1100,23 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     return promise
   }
 
-  function recordSessionLinksFromTree(runId: string, node: TreeNodeDto, parentTaskId: string | null): void {
+  function recordSessionLinksFromTree(runId: string, node: TreeNodeDto, parentTaskId: string | null): boolean {
+    let changed = false
     const curTaskId = node.kind === 'task' ? node.id.replace(/^task:/, '') : parentTaskId
     if ((node.kind === 'dispatch' || node.kind === 'subagent') && node.sessionId) {
       const dispatchId = node.kind === 'dispatch' ? node.id.replace(/^disp:/, '') : null
       const source = node.linkSource === 'derived' ? 'env_or_meta' : node.linkSource
+      const prev = sessionLinks.get(node.sessionId)
+      if (
+        !prev ||
+        prev.dispatchId !== dispatchId ||
+        prev.taskId !== curTaskId ||
+        prev.runId !== runId ||
+        prev.confidence !== node.confidence ||
+        prev.linkSource !== source
+      ) {
+        changed = true
+      }
       sessionLinks.set(node.sessionId, {
         dispatchId,
         taskId: curTaskId,
@@ -422,7 +1130,10 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         sessionLinks.delete(first)
       }
     }
-    for (const ch of node.children) recordSessionLinksFromTree(runId, ch, curTaskId)
+    for (const ch of node.children) {
+      if (recordSessionLinksFromTree(runId, ch, curTaskId)) changed = true
+    }
+    return changed
   }
 
   function mergedSessionLinks(): ReadonlyMap<string, SessionLinkMeta> {
@@ -444,31 +1155,90 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     return merged
   }
 
-  function buildOverview(query?: OverviewQuery): OverviewResponse {
-    const cacheKey = `${store.revision}|${historyDays}|${activeWorkspacePath ?? ''}|${activeWorkspaceName ?? ''}|${JSON.stringify(query ?? {})}`
+  async function ensureHistoryForRange(
+    range: DateRangePreset | undefined,
+    awaitBudgetMs: number
+  ): Promise<boolean> {
+    const neededDays = range === 'all' ? 365 : range === '30d' ? 31 : 0
+    if (neededDays === 0) return false
+    if (neededDays <= Math.max(historyDays, store.indexedDays)) return false
+
+    if (!expandInFlight || expandInFlight.targetDays < neededDays) {
+      desiredIndexDays = Math.max(desiredIndexDays, neededDays)
+      const targetDays = desiredIndexDays
+      const maxFiles = targetDays >= 365 ? MAX_ALL_HISTORY_FILES : undefined
+      const task = (async () => {
+        try {
+          const res = await store.refresh(targetDays, { force: false, maxFiles })
+          if (res.changed) {
+            overviewCache.clear()
+            activityCache.clear()
+            await updateStatusBar()
+            notifyPanels('scan', { requestsChanged: res.requestsChanged })
+          }
+        } catch {
+          // Non-fatal background expansion error
+        }
+      })()
+      const tracked = { targetDays, promise: task }
+      expandInFlight = tracked
+      void task.finally(() => {
+        if (expandInFlight === tracked) expandInFlight = null
+      })
+    }
+
+    const active = expandInFlight
+    if (active && awaitBudgetMs > 0) {
+      let timer: ReturnType<typeof setTimeout> | null = null
+      await Promise.race([
+        active.promise,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, awaitBudgetMs)
+          if (typeof timer.unref === 'function') timer.unref()
+        }),
+      ])
+      if (timer) clearTimeout(timer)
+    }
+    return Boolean(expandInFlight && expandInFlight.targetDays >= neededDays)
+  }
+
+  function buildOverview(query?: OverviewQuery, expandingHistory = false): OverviewResponse {
+    const scopeMeta = resolveScopeMeta(query)
+    const timeBucket = Math.floor(Date.now() / 30_000)
+    const effFiles = getEffectiveFiles()
+    const cacheKey = `${store.revision}|${archiveRev}|${liveStatusRev}|${pricingRev}|${pricingCatalog.revision}|${timeBucket}|${historyDays}|${store.indexedDays}|${expandingHistory ? 1 : 0}|${scopeMeta.scope}|${scopeMeta.selectedProjectId ?? ''}|${scopeMeta.selectedWorkspacePath ?? ''}|${scopeMeta.projectRootPaths.length}|${activeWorkspacePath ?? ''}|${JSON.stringify(query ?? {})}`
     const cached = overviewCache.get(cacheKey)
     if (cached) {
       overviewCache.delete(cacheKey)
       overviewCache.set(cacheKey, cached)
       return cached
     }
-    const res = computeOverview(store.getFiles(), query, {
+    const res = computeOverview(effFiles, query, {
       historyDays,
+      activeProjectId,
+      selectedProjectId: scopeMeta.selectedProjectId,
+      selectedWorkspacePath: scopeMeta.selectedWorkspacePath,
+      projectRootPaths: scopeMeta.projectRootPaths,
+      excludeRootPaths: scopeMeta.excludeRootPaths,
       activeWorkspacePath,
       activeWorkspaceName,
       activeWorkspaceBranch,
-      childWorktrees: getActiveChildWorktrees(),
+      childWorktrees: scopeMeta.childWorktrees,
       workspaceLabels,
+      sessionLiveStatuses: tracker.snapshot().latestStatusBySession,
+      pricing: getPricingEvalContext(),
+      expandingHistory,
+      indexedDays: Math.max(historyDays, store.indexedDays),
       indexing: {
         inProgress: store.inProgress,
         lastScanAt: store.lastScanAt,
         lastScanMs: store.lastScanMs,
-        fileCount: store.getFiles().length,
+        fileCount: effFiles.length,
         cacheHits: store.lastCacheHits,
       },
     })
     overviewCache.set(cacheKey, res)
-    while (overviewCache.size > 8) {
+    while (overviewCache.size > 16) {
       const oldest = overviewCache.keys().next().value
       if (oldest === undefined) break
       overviewCache.delete(oldest)
@@ -476,7 +1246,66 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     return res
   }
 
+  function buildTokenActivity(query?: TokenActivityQuery, expandingHistory = false): TokenActivityResponse {
+    const scopeMeta = resolveScopeMeta(query)
+    const timeBucket = Math.floor(Date.now() / 30_000)
+    const cacheKey = `${store.revision}|${archiveRev}|${pricingRev}|${pricingCatalog.revision}|${timeBucket}|${historyDays}|${store.indexedDays}|${expandingHistory ? 1 : 0}|${scopeMeta.scope}|${scopeMeta.selectedProjectId ?? ''}|${scopeMeta.selectedWorkspacePath ?? ''}|${scopeMeta.projectRootPaths.length}|${JSON.stringify(query ?? {})}`
+    const cached = activityCache.get(cacheKey)
+    if (cached) {
+      activityCache.delete(cacheKey)
+      activityCache.set(cacheKey, cached)
+      return cached
+    }
+    const res = computeTokenActivity(getEffectiveFiles(), query, {
+      historyDays,
+      activeWorkspacePath,
+      selectedWorkspacePath: scopeMeta.selectedWorkspacePath,
+      childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
+      projectRootPaths: scopeMeta.projectRootPaths,
+      excludeRootPaths: scopeMeta.excludeRootPaths,
+      pricing: getPricingEvalContext(),
+      expandingHistory,
+      indexedDays: Math.max(historyDays, store.indexedDays),
+    })
+    activityCache.set(cacheKey, res)
+    while (activityCache.size > 16) {
+      const oldest = activityCache.keys().next().value
+      if (oldest === undefined) break
+      activityCache.delete(oldest)
+    }
+    return res
+  }
+
+  function clearStatusBarThrottleTimer(): void {
+    if (statusBarThrottleTimer) {
+      clearTimeout(statusBarThrottleTimer)
+      statusBarThrottleTimer = null
+    }
+  }
+
+  function scheduleThrottledStatusBarUpdate(): void {
+    if (statusBarThrottleTimer) return
+    statusBarThrottleTimer = setTimeout(() => {
+      statusBarThrottleTimer = null
+      void updateStatusBar()
+    }, statusBarThrottleMs)
+    if (typeof statusBarThrottleTimer.unref === 'function') statusBarThrottleTimer.unref()
+  }
+
+  function scheduleAgentFallbackScan(): void {
+    if (agentFallbackTimer) return
+    const elapsed = Date.now() - lastAgentFallbackAt
+    const delay = elapsed >= 3_000 ? 400 : Math.max(400, 3_000 - elapsed)
+    agentFallbackTimer = setTimeout(() => {
+      agentFallbackTimer = null
+      lastAgentFallbackAt = Date.now()
+      void runRefresh(false, 'scan')
+    }, delay)
+    if (typeof agentFallbackTimer.unref === 'function') agentFallbackTimer.unref()
+  }
+
   async function updateStatusBar(): Promise<string> {
+    clearStatusBarThrottleTimer()
     const overview = buildOverview({ scope: activeWorkspacePath ? 'workspace' : 'all' })
     const summary = formatStatusBarSummary(overview, effectiveLang())
     lastStatusText = summary.text
@@ -496,27 +1325,70 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     return summary.text
   }
 
-  function notifyPanels(reason: 'scan' | 'workspace' | 'settings' | 'space'): void {
+  function notifyPanels(
+    reason: 'scan' | 'workspace' | 'settings' | 'space' | 'watch' | 'agent',
+    opts?: { requestsChanged?: boolean }
+  ): void {
     orca.panels.post('insight.updated', {
       reason,
       timestamp: Date.now(),
       statusBarText: lastStatusText,
+      revision: store.requestsRevision,
+      requestsChanged: opts?.requestsChanged ?? reason !== 'space',
     })
+  }
+
+  async function runIncrementalRefresh(targets: WatchTarget[], reason: 'watch' | 'agent') {
+    const res = await store.refreshFiles(targets, Math.max(historyDays, desiredIndexDays))
+    if (!res.changed) return res
+    if (globalArchive.ingestLiveFiles(store.getFiles(), globalStorageEnabled)) {
+      archiveRev++
+    }
+    overviewCache.clear()
+    activityCache.clear()
+    scheduleThrottledStatusBarUpdate()
+    notifyPanels(reason, { requestsChanged: res.requestsChanged })
+    return res
   }
 
   async function runRefresh(force = false, reason: 'scan' | 'settings' = 'scan') {
     const isFirstScan = store.lastScanAt === null
     const prevFiles = store.getFiles().length
     const prevRev = store.revision
-    const res = await store.refresh(historyDays, { force })
-    const changed = isFirstScan || force || reason === 'settings' || store.revision !== prevRev || res.fileCount !== prevFiles
+    const prevReqRev = store.requestsRevision
+    if (force) {
+      desiredIndexDays = historyDays
+      globalArchive.clearSuppressionOnRebuild()
+    }
+    const scanDays = force ? historyDays : Math.max(historyDays, desiredIndexDays)
+    const maxFiles = scanDays >= 365 ? MAX_ALL_HISTORY_FILES : undefined
+    const res = await store.refresh(scanDays, { force, maxFiles })
+    const ingested = globalArchive.ingestLiveFiles(store.getFiles(), globalStorageEnabled)
+    if (ingested) archiveRev++
+    const changed =
+      isFirstScan || force || reason === 'settings' || ingested || store.revision !== prevRev || res.fileCount !== prevFiles
+    const requestsChanged =
+      isFirstScan || force || reason === 'settings' || ingested || store.requestsRevision !== prevReqRev || res.requestsChanged
     if (changed) {
       overviewCache.clear()
+      activityCache.clear()
+      clearStatusBarThrottleTimer()
       await updateStatusBar()
-      notifyPanels(reason)
+      notifyPanels(reason, { requestsChanged })
     }
     return res
   }
+
+  const logWatcher = new LogWatcher(roots, {
+    debounceMs: options?.watchDebounceMs,
+    maxWaitMs: options?.watchMaxWaitMs,
+    onBatch: (targets) => {
+      void runIncrementalRefresh(targets, 'watch')
+    },
+    onFallbackScan: () => {
+      void runRefresh(false, 'scan')
+    },
+  })
 
   function schedulePersistBindings(): void {
     if (persistTimer) return
@@ -565,6 +1437,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     }),
     orca.hooks.on('agent.prompt.before', (event, next) => {
       if (tracker.recordPrompt(event)) {
+        store.markRequestsReset()
         schedulePersistBindings()
       }
       return next(event)
@@ -582,15 +1455,45 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         }
       }
     }),
-    orca.events.on('workspace.created', async () => {
+    orca.events.on('workspace.created', async (payload) => {
+      if (payload?.path) {
+        globalArchive.unpurgeWorkspacePath(payload.path)
+      }
       await refreshWorkspaceMap(true)
     }),
-    orca.events.on('workspace.removed', async () => {
+    orca.events.on('workspace.removed', async (payload) => {
+      const removedPath = normalizeWorktreePath(payload?.path)
+      if (removedPath) {
+        if (cleanupOnRemove) {
+          globalArchive.purgeWorkspacePath(removedPath, true)
+          await globalArchive.flushNow()
+          worktreeSpace.removePath(removedPath)
+          schedulePersistSpaceHistory()
+          archiveRev++
+          overviewCache.clear()
+          activityCache.clear()
+          store.markRequestsReset()
+        } else {
+          globalArchive.markWorkspaceRemoved(removedPath)
+        }
+      }
       await refreshWorkspaceMap(true)
+      notifyPanels('workspace')
     }),
     orca.events.on('agent.status.changed', (payload) => {
+      liveStatusRev++
       if (tracker.recordStatusChanged(payload)) {
+        store.markRequestsReset()
         schedulePersistBindings()
+      }
+      const knownFile = payload.sessionId ? store.findFileBySession(payload.sessionId) : null
+      if (knownFile) {
+        logWatcher.enqueuePath(knownFile.filePath, knownFile.provider)
+      } else if (
+        !(options?.disableTimer && (options?.disableWatcher ?? true)) &&
+        (payload.state === 'done' || payload.state === 'waiting' || payload.state === 'blocked')
+      ) {
+        scheduleAgentFallbackScan()
       }
     })
   )
@@ -638,18 +1541,46 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         }
       }
       return {
+        activeProjectId,
         activeWorkspacePath,
         activeWorkspaceName,
         activeWorkspaceBranch,
         changed,
       }
     }),
+    orca.panels.handle('insight.catalog', async (input): Promise<CatalogResponse> => {
+      if (store.lastScanAt === null) {
+        await startupReady
+      }
+      if (input?.force) {
+        await refreshWorkspaceMap(true)
+      }
+      await ensureActiveWorkspaceFresh(false)
+      return buildCatalogResponse()
+    }),
     orca.panels.handle('insight.overview', async (query) => {
       if (store.lastScanAt === null) {
         await startupReady
       }
       await ensureActiveWorkspaceFresh(false)
-      return buildOverview(query)
+      const rangeNeed = query?.dateRange === 'all' || query?.activityRange === 'all'
+        ? 'all'
+        : query?.dateRange === '30d' || query?.activityRange === '30d'
+          ? '30d'
+          : undefined
+      const expanding = rangeNeed
+        ? await ensureHistoryForRange(rangeNeed, rangeNeed === 'all' ? 200 : 500)
+        : false
+      return buildOverview(query, expanding)
+    }),
+    orca.panels.handle('insight.tokenActivity', async (query) => {
+      if (store.lastScanAt === null) {
+        await startupReady
+      }
+      await ensureActiveWorkspaceFresh(false)
+      const range = query?.range ?? '7d'
+      const expanding = await ensureHistoryForRange(range, range === 'all' ? 200 : 500)
+      return buildTokenActivity(query, expanding)
     }),
     orca.panels.handle('insight.refresh', async (input) => {
       const force = Boolean(input?.force)
@@ -658,9 +1589,40 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       await ensureActiveWorkspaceFresh(false)
       return runRefresh(force, 'scan')
     }),
+    orca.panels.handle('insight.pricing', async (): Promise<PricingStatusResponse> => {
+      if (store.lastScanAt === null) {
+        await startupReady
+      }
+      return buildPricingStatusResponse()
+    }),
+    orca.panels.handle('insight.refreshPricing', async (input): Promise<PricingStatusResponse> => {
+      if (store.lastScanAt === null) {
+        await startupReady
+      }
+      const force = input?.force !== false
+      const updated = await pricingCatalog.sync({ force, autoSync: true })
+      if (updated) {
+        pricingRev++
+        overviewCache.clear()
+        activityCache.clear()
+        store.markRequestsReset()
+        await persistPricingCache()
+        await updateStatusBar()
+        notifyPanels('settings', { requestsChanged: true })
+      }
+      return buildPricingStatusResponse()
+    }),
     orca.panels.handle('insight.status', async (): Promise<StatusResponse> => {
       await probeAgySqliteMode()
-      const counts = store.getCounts()
+      const effFiles = getEffectiveFiles()
+      const effSessions = new Set<string>()
+      let effRequests = 0
+      let effErrors = 0
+      for (const f of effFiles) {
+        effSessions.add(`${f.provider}:${f.session.sessionId}`)
+        effRequests += f.requests.length
+        effErrors += f.parseErrors
+      }
       return {
         version: VERSION,
         workerNode: process.version,
@@ -670,12 +1632,80 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         activeWorkspaceName,
         lastScanAt: store.lastScanAt,
         lastScanMs: store.lastScanMs,
-        indexedFiles: counts.files,
-        indexedSessions: counts.sessions,
-        indexedRequests: counts.requests,
-        parseErrors: counts.parseErrors,
+        indexedFiles: effFiles.length,
+        indexedSessions: effSessions.size,
+        indexedRequests: effRequests,
+        parseErrors: effErrors,
         inProgress: store.inProgress,
         rssMb: Math.round((process.memoryUsage().rss / 1_048_576) * 10) / 10,
+      }
+    }),
+    orca.panels.handle('insight.storage', async (): Promise<StorageStatsResponse> => {
+      if (store.lastScanAt === null) {
+        await startupReady
+      }
+      return globalArchive.getStats({
+        globalStorageEnabled,
+        cleanupOnRemove,
+        cacheBytes: computeCacheStorageBytes(),
+        liveWorkspacePaths: getLiveWorkspacePathSet(),
+      })
+    }),
+    orca.panels.handle('insight.cleanupStorage', async (input): Promise<StorageCleanupResult> => {
+      const mode: StorageCleanupMode =
+        input?.mode === 'all' ||
+        input?.mode === 'older_than_7d' ||
+        input?.mode === 'older_than_30d' ||
+        input?.mode === 'missing_workspaces'
+          ? input.mode
+          : 'missing_workspaces'
+      if (store.lastScanAt === null) {
+        await startupReady
+      }
+      const liveWorkspacePaths = getLiveWorkspacePathSet()
+      const beforeStats = await globalArchive.getStats({
+        globalStorageEnabled,
+        cleanupOnRemove,
+        cacheBytes: computeCacheStorageBytes(),
+        liveWorkspacePaths,
+      })
+      const cleaned = await globalArchive.cleanup(mode, { liveWorkspacePaths })
+      if (mode === 'all') {
+        worktreeSpace.clearHistory()
+        await orca.storage
+          .set(SPACE_HISTORY_STORAGE_KEY, {})
+          .catch(() => {})
+        await orca.storage
+          .set(BINDINGS_STORAGE_KEY, { version: 1, exactBindings: [], promptBindings: [] })
+          .catch(() => {})
+      } else if (mode === 'older_than_7d' || mode === 'older_than_30d') {
+        const days = mode === 'older_than_7d' ? 7 : 30
+        worktreeSpace.pruneHistoryBefore(Date.now() - days * 86_400_000)
+        schedulePersistSpaceHistory()
+      } else {
+        for (const p of cleaned.removedPaths) {
+          worktreeSpace.removePath(p)
+        }
+        schedulePersistSpaceHistory()
+      }
+      archiveRev++
+      overviewCache.clear()
+      activityCache.clear()
+      store.markRequestsReset()
+      await updateStatusBar()
+      notifyPanels('settings', { requestsChanged: true })
+      const afterStats = await globalArchive.getStats({
+        globalStorageEnabled,
+        cleanupOnRemove,
+        cacheBytes: computeCacheStorageBytes(),
+        liveWorkspacePaths,
+      })
+      return {
+        mode,
+        removedSessions: cleaned.removedSessions,
+        removedWorkspaces: cleaned.removedWorkspaces,
+        freedBytes: Math.max(0, beforeStats.totalBytes - afterStats.totalBytes),
+        stats: afterStats,
       }
     }),
     orca.panels.handle('insight.runs', async (input): Promise<RunsListResponse> => {
@@ -683,31 +1713,51 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         await startupReady
       }
       await ensureActiveWorkspaceFresh(false)
-      const requestedScope = input?.scope ?? (activeWorkspacePath ? 'workspace' : 'all')
-      const scope = requestedScope === 'workspace' && activeWorkspacePath ? 'workspace' : 'all'
+      const scopeMeta = resolveScopeMeta(input)
+      const scope = scopeMeta.scope
       const rawLimit = Math.max(1, Math.min(50, Math.round(input?.limit ?? 30)))
-      const fetchLimit = scope === 'workspace' ? Math.max(rawLimit, 50) : rawLimit
+      const fetchLimit = scope !== 'all' ? Math.max(rawLimit, 50) : rawLimit
       const force = Boolean(input?.force)
       const [runsRes, workersRes] = await Promise.all([
         cli.listRuns(fetchLimit, force),
         cli.listAllWorkers(force),
       ])
-      const allRuns = buildRunSummaries(
+      const files = getEffectiveFiles()
+      const bindings = tracker.snapshot()
+      const orcaRuns = buildRunSummaries(
         runsRes.runs,
         workersRes.workers,
-        store.getFiles(),
-        tracker.snapshot(),
+        files,
+        bindings,
         lineageRunWorkspaces
       )
-      const childPaths = getActiveChildWorktrees().map((c) => c.path)
-      const filteredRuns =
-        scope === 'workspace' && activeWorkspacePath
-          ? allRuns.filter((r) =>
-              r.workspacePaths.some((wp) =>
-                matchesWorkspaceScope(wp, 'workspace', activeWorkspacePath, childPaths, null)
-              )
-            )
-          : allRuns
+      const orcaBound = collectOrcaBoundSessionIds(workersRes.workers, bindings, sessionLinks)
+      const sessionRuns = buildSessionRunSummaries(files, { excludeSessionIds: orcaBound })
+      const allRuns = mergeRunSummaries(orcaRuns, sessionRuns)
+      const scopeSel: ScopeSelection = {
+        scope,
+        workspacePath: scopeMeta.selectedWorkspacePath,
+        childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
+        projectRootPaths: scopeMeta.projectRootPaths,
+        excludeRootPaths: scopeMeta.excludeRootPaths,
+        worktreeFilter: null,
+      }
+      const win = input?.dateRange
+        ? resolveDateRangeWindow({ dateRange: input.dateRange, historyDays, tzOffsetMin: input.tzOffsetMin })
+        : null
+      const filteredRuns = allRuns.filter((r) => {
+        if (scope !== 'all') {
+          const hitWs = r.workspacePaths.some((wp) => matchesScopeSelection(normalizeWorktreePath(wp), scopeSel))
+          if (!hitWs) return false
+        }
+        if (win && win.range !== 'all') {
+          const rStart = r.startedAt ?? r.endedAt
+          const rEnd = r.endedAt ?? r.startedAt
+          if (rEnd !== null && rEnd < win.sinceMs) return false
+          if (win.untilMs !== null && rStart !== null && rStart >= win.untilMs) return false
+        }
+        return true
+      })
       return {
         generatedAt: Date.now(),
         scope,
@@ -728,7 +1778,6 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       if (store.lastScanAt === null) {
         await startupReady
       }
-      const snap = await cli.getRunSnapshot(input.runId, Boolean(input.force))
       const validConfs = Array.isArray(input.confidences)
         ? input.confidences.filter(
             (c): c is 'exact' | 'inferred' | 'unlinked' => c === 'exact' || c === 'inferred' || c === 'unlinked'
@@ -740,7 +1789,18 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
           : input.confidence === 'exact' || input.confidence === 'inferred' || input.confidence === 'unlinked'
             ? input.confidence
             : 'all'
-      const graph = buildRunGraph(snap, store.getFiles(), tracker.snapshot(), conf)
+      if (isSessionRunId(input.runId)) {
+        const sid = extractSessionIdFromRunId(input.runId)!
+        const sessionGraph = buildSessionSubagentGraph(sid, getEffectiveFiles(), tracker.snapshot(), conf)
+        if (!sessionGraph) {
+          const err = new Error(`Session run not found: ${input.runId}`) as Error & { code: string }
+          err.code = 'not_found'
+          throw err
+        }
+        return sessionGraph
+      }
+      const snap = await cli.getRunSnapshot(input.runId, Boolean(input.force))
+      const graph = buildRunGraph(snap, getEffectiveFiles(), tracker.snapshot(), conf)
       const mode = input.presetMode === 'bodapi' || input.presetMode === 'off' ? input.presetMode : 'auto'
       const preset =
         mode === 'off'
@@ -751,7 +1811,9 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
               ? bodapiPreset
               : defaultPreset
       const enriched = preset.apply(graph, snap)
-      recordSessionLinksFromTree(enriched.run.runId, enriched.tree, null)
+      if (recordSessionLinksFromTree(enriched.run.runId, enriched.tree, null)) {
+        store.markRequestsReset()
+      }
       return enriched
     }),
     orca.panels.handle('insight.requests', async (input) => {
@@ -759,11 +1821,25 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         await startupReady
       }
       await ensureActiveWorkspaceFresh(false)
-      return queryRequests(store.getFiles(), input, {
+      if (input?.dateRange === '30d' || input?.dateRange === 'all') {
+        await ensureHistoryForRange(input.dateRange, input.dateRange === 'all' ? 200 : 500)
+      }
+      const scopeMeta = resolveScopeMeta(input)
+      const delta =
+        typeof input?.knownRevision === 'number' && Number.isFinite(input.knownRevision)
+          ? store.getRequestsDeltaSince(input.knownRevision)
+          : undefined
+      return queryRequests(getEffectiveFiles(), input, {
         historyDays,
         activeWorkspacePath,
-        childWorktreePaths: getActiveChildWorktrees().map((c) => c.path),
+        selectedWorkspacePath: scopeMeta.selectedWorkspacePath,
+        projectRootPaths: scopeMeta.projectRootPaths,
+        excludeRootPaths: scopeMeta.excludeRootPaths,
+        childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
         sessionLinks: mergedSessionLinks(),
+        pricing: getPricingEvalContext(),
+        revision: store.requestsRevision,
+        delta,
       })
     }),
     orca.panels.handle('insight.sessions', async (input) => {
@@ -771,12 +1847,20 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         await startupReady
       }
       await ensureActiveWorkspaceFresh(false)
-      return querySessions(store.getFiles(), input, {
+      if (input?.dateRange === '30d' || input?.dateRange === 'all') {
+        await ensureHistoryForRange(input.dateRange, input.dateRange === 'all' ? 200 : 500)
+      }
+      const scopeMeta = resolveScopeMeta(input)
+      return querySessions(getEffectiveFiles(), input, {
         historyDays,
         activeWorkspacePath,
-        childWorktreePaths: getActiveChildWorktrees().map((c) => c.path),
+        selectedWorkspacePath: scopeMeta.selectedWorkspacePath,
+        projectRootPaths: scopeMeta.projectRootPaths,
+        excludeRootPaths: scopeMeta.excludeRootPaths,
+        childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
         sessionLinks: mergedSessionLinks(),
         sessionLiveStatuses: tracker.snapshot().latestStatusBySession,
+        pricing: getPricingEvalContext(),
       })
     }),
     orca.panels.handle('insight.sessionContext', async (input) => {
@@ -788,7 +1872,13 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       if (store.lastScanAt === null) {
         await startupReady
       }
-      const file = store.findFileBySession(input.sessionId, input.provider)
+      let file = store.findFileBySession(input.sessionId, input.provider)
+      if (!file && globalStorageEnabled) {
+        file =
+          getEffectiveFiles().find(
+            (f) => f.session.sessionId === input.sessionId && (!input.provider || f.provider === input.provider)
+          ) ?? null
+      }
       if (!file) {
         const err = new Error('Session not found') as Error & { code: string }
         err.code = 'not_found'
@@ -831,6 +1921,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
   const startupReady = (async () => {
     await probeAgySqliteMode()
     await readSettings()
+    await globalArchive.load()
     try {
       const savedBindings = await orca.storage.get(BINDINGS_STORAGE_KEY)
       if (savedBindings) tracker.importPersistedBindings(savedBindings)
@@ -843,6 +1934,16 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     } catch {
       // Ignore corrupt or missing persisted space history
     }
+    try {
+      const savedPricing = await orca.storage.get(PRICING_CACHE_STORAGE_KEY)
+      if (savedPricing && pricingCatalog.importCache(savedPricing)) {
+        pricingRev++
+        overviewCache.clear()
+        store.markRequestsReset()
+      }
+    } catch {
+      // Ignore corrupt or missing persisted pricing catalog
+    }
     await refreshWorkspaceMap(false)
     if (orca.host.has('workspace.readContext')) {
       try {
@@ -853,23 +1954,48 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       }
     }
     await runRefresh(false, 'scan')
+    if (pricingSyncEnabled && pricingAutoSync) {
+      void pricingCatalog
+        .sync({ force: false, autoSync: pricingAutoSync })
+        .then(async (updated) => {
+          if (!updated) return
+          pricingRev++
+          overviewCache.clear()
+          activityCache.clear()
+          store.markRequestsReset()
+          await persistPricingCache()
+          await updateStatusBar()
+          notifyPanels('settings', { requestsChanged: true })
+        })
+        .catch(() => {
+          // Non-fatal background sync error
+        })
+    }
     if (!options?.disableTimer && activeWorkspacePath) {
       void sampleWorktreeSpace(activeWorkspacePath, false)
     }
     orca.log(`Orca Insighter v${VERSION} ready (node=${process.version}, sqlite=${getAgySqliteMode()})`)
   })()
 
+  if (watcherEnabled) {
+    logWatcher.start()
+  }
+
   let timer: ReturnType<typeof setInterval> | null = null
   if (!options?.disableTimer) {
+    const pollMs = options?.fallbackPollMs ?? (watcherEnabled && logWatcher.activeCount > 0 ? REFRESH_INTERVAL_MS : 15_000)
     timer = setInterval(() => {
+      if (watcherEnabled) logWatcher.ensureWatchers()
       void runRefresh(false, 'scan')
-    }, REFRESH_INTERVAL_MS)
+    }, pollMs)
     if (typeof timer.unref === 'function') timer.unref()
     startOrRestartSpaceTimer()
   }
 
   return {
     dispose() {
+      logWatcher.dispose()
+      globalArchive.dispose()
       if (timer) {
         clearInterval(timer)
         timer = null
@@ -885,6 +2011,11 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       if (spacePersistTimer) {
         clearTimeout(spacePersistTimer)
         spacePersistTimer = null
+      }
+      clearStatusBarThrottleTimer()
+      if (agentFallbackTimer) {
+        clearTimeout(agentFallbackTimer)
+        agentFallbackTimer = null
       }
       for (const d of disposables) {
         try {
