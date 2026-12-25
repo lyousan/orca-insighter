@@ -162,6 +162,7 @@ test('MCP dispatcher serves initialize, tools/list, all 10 read-only tools, and 
       assert.ok(t.name.startsWith('insight_'))
       assert.equal(t.inputSchema.type, 'object')
       assert.ok(!/clean|delete|purge|remove/i.test(t.name), `MCP must stay strictly read-only, got ${t.name}`)
+      assert.ok(!/bodapi|run_retro/i.test(t.name), `Legacy tool name must be removed, got ${t.name}`)
     }
 
     const callTool = async (name: string, args: Record<string, unknown> = {}) => {
@@ -214,16 +215,47 @@ test('MCP dispatcher serves initialize, tools/list, all 10 read-only tools, and 
     assert.equal(runsData.runs[0].runId, 'run_m1')
     assertNoUndefined(runsData)
 
-    const retroCompact = await callTool('insight_run_retro', { runId: 'run_m1' })
-    assert.equal(retroCompact.isError, false)
-    const retroData = JSON.parse(retroCompact.content[0].text)
-    assert.equal('tree' in retroData, false)
-    assert.equal(retroData.presetId, 'bodapi')
-    assertNoUndefined(retroData)
+    const retroRun = await callTool('insight_retro', { subjectType: 'run', runId: 'run_m1', locale: 'en' })
+    assert.equal(retroRun.isError, false)
+    const retroRunData = JSON.parse(retroRun.content[0].text)
+    assert.equal(retroRunData.subject.type, 'run')
+    assert.equal(retroRunData.subject.id, 'run_m1')
+    assert.ok(Array.isArray(retroRunData.findings))
+    assert.ok(Array.isArray(retroRunData.availableDimensions))
+    assertNoUndefined(retroRunData)
 
-    const retroFull = await callTool('insight_run_retro', { runId: 'run_m1', includeGraph: true })
-    assert.equal(retroFull.isError, false)
-    assert.equal('tree' in JSON.parse(retroFull.content[0].text), true)
+    const retroSess = await callTool('insight_retro', { subjectType: 'session', sessionId: 'sess_codex_001', locale: 'zh' })
+    assert.equal(retroSess.isError, false)
+    const retroSessData = JSON.parse(retroSess.content[0].text)
+    assert.equal(retroSessData.subject.type, 'session')
+    assert.equal(retroSessData.subject.id, 'sess_codex_001')
+    assertNoUndefined(retroSessData)
+
+    const retroMd = await callTool('insight_retro', {
+      subjectType: 'scope',
+      scope: 'all',
+      dateRange: 'all',
+      format: 'markdown',
+      detail: 'full',
+      includeAgentPrompt: true,
+      locale: 'en',
+    })
+    assert.equal(retroMd.isError, false)
+    assert.ok(retroMd.content[0].text.includes('Retrospective Report'))
+    assert.ok(retroMd.content[0].text.includes('Agent Deep-Dive Prompt'))
+
+    const retroScopeJson = await callTool('insight_retro', {
+      subjectType: 'scope',
+      scope: 'all',
+      dateRange: 'all',
+    })
+    assert.equal(retroScopeJson.isError, false)
+    const retroScopeData = JSON.parse(retroScopeJson.content[0].text)
+    assert.equal(retroScopeData.subject.type, 'scope')
+    assert.ok(retroScopeData.facts.sessionCount >= 1, `Expected scope retro to match sessions, got ${retroScopeData.facts.sessionCount}`)
+    assert.ok(retroScopeData.facts.totalTokens > 0, `Expected scope retro totalTokens > 0, got ${retroScopeData.facts.totalTokens}`)
+    assert.ok(retroScopeData.subject.startedAt !== null && retroScopeData.subject.endedAt !== null)
+    assertNoUndefined(retroScopeData)
 
     const reqs = await callTool('insight_requests', { scope: 'all', dateRange: 'all', limit: 5 })
     assert.equal(reqs.isError, false)
@@ -346,6 +378,24 @@ test('runCli serves catalog, status, overview, activity, sessions, context, runs
     const runFull = await runCli(['run', 'run_m1', '--full', '--json'], { service: svc })
     assert.equal(runFull.exitCode, 0)
     assert.equal('tree' in JSON.parse(runFull.stdout), true)
+
+    const retroRunCli = await runCli(['retro', 'run_m1', '--json'], { service: svc })
+    assert.equal(retroRunCli.exitCode, 0)
+    assert.equal(JSON.parse(retroRunCli.stdout).subject.type, 'run')
+
+    const retroSessCli = await runCli(['retro', 'sess_codex_001', '--json'], { service: svc })
+    assert.equal(retroSessCli.exitCode, 0)
+    assert.equal(JSON.parse(retroSessCli.stdout).subject.type, 'session')
+
+    const retroScopeMd = await runCli(['retro', '--type', 'scope', '--scope', 'all', '--range', 'all', '--format', 'markdown', '--lang', 'en'], { service: svc })
+    assert.equal(retroScopeMd.exitCode, 0)
+    assert.ok(retroScopeMd.stdout.includes('# Retrospective Report'))
+
+    const retroScopeCli = await runCli(['retro', '--type', 'scope', '--scope', 'all', '--range', 'all', '--json'], { service: svc })
+    assert.equal(retroScopeCli.exitCode, 0)
+    const retroScopeCliData = JSON.parse(retroScopeCli.stdout)
+    assert.ok(retroScopeCliData.facts.sessionCount >= 1 && retroScopeCliData.facts.totalTokens > 0)
+    assert.ok(retroScopeCliData.subject.startedAt !== null && retroScopeCliData.subject.endedAt !== null)
 
     const reqs = await runCli(['requests', '--scope', 'all', '--limit', '2', '--json'], { service: svc })
     assert.equal(reqs.exitCode, 0)

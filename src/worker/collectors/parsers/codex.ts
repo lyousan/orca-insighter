@@ -17,6 +17,7 @@ import type {
   TurnTimingRecord,
 } from '../../../domain/model'
 import { STEP_DELTA_CAP_MS } from '../../../domain/metrics'
+import { deriveCompactionCountFromRequests } from '../../../domain/retro-signals'
 import {
   LLM_STEP_CAP_MS,
   mergeIntervals,
@@ -209,6 +210,7 @@ const KEEP_TASK_STARTED = Buffer.from('"task_started"')
 const KEEP_TASK_COMPLETE = Buffer.from('"task_complete"')
 const KEEP_TASK_ABORTED = Buffer.from('"task_aborted"')
 const KEEP_TURN_ABORTED = Buffer.from('"turn_aborted"')
+const KEEP_CONTEXT_COMPACTED = Buffer.from('"context_compacted"')
 const KEEP_THREAD_NAME_UPDATED = Buffer.from('"thread_name_updated"')
 const KEEP_USER_MESSAGE = Buffer.from('"user_message"')
 const KEEP_ROLE_USER = Buffer.from('"role":"user"')
@@ -218,6 +220,15 @@ const FUNC_CALL_TAG = Buffer.from('"function_call"')
 const FUNC_OUTPUT_TAG = Buffer.from('"function_call_output"')
 const CODEX_TS_RE = /"timestamp":"([^"]+)"/
 const CODEX_CALL_ID_RE = /"call_id":"([^"]+)"/
+const CODEX_ERR_EXIT_RE = /(?:exit[_\s]+code["']?\s*[:=]\s*|process exited with code\s+)[1-9]\d*/i
+const CODEX_IS_ERROR_TAG = Buffer.from('"is_error":true')
+const CODEX_IS_ERROR_SP_TAG = Buffer.from('"is_error": true')
+const CODEX_IS_ERROR_ESC_TAG = Buffer.from('\\"is_error\\":true')
+const CODEX_IS_ERROR_ESC_SP_TAG = Buffer.from('\\"is_error\\": true')
+const CODEX_STATUS_ERR_TAG = Buffer.from('"status":"error"')
+const CODEX_STATUS_FAIL_TAG = Buffer.from('"status":"failed"')
+const CODEX_STATUS_ERR_ESC_TAG = Buffer.from('\\"status\\":\\"error\\"')
+const CODEX_STATUS_FAIL_ESC_TAG = Buffer.from('\\"status\\":\\"failed\\"')
 const MAX_PENDING_CODEX_CALLS = 64
 
 function cloneCodexOpenTurn(ot: CodexOpenTurnCarry | null | undefined): CodexOpenTurnCarry | null {
@@ -311,6 +322,31 @@ function inspectCodexToolTiming(
   }
 }
 
+function inspectCodexToolError(lineBuf: Buffer, carry: CodexCarryState): void {
+  const isErr =
+    lineBuf.includes(CODEX_IS_ERROR_TAG) ||
+    lineBuf.includes(CODEX_IS_ERROR_SP_TAG) ||
+    lineBuf.includes(CODEX_IS_ERROR_ESC_TAG) ||
+    lineBuf.includes(CODEX_IS_ERROR_ESC_SP_TAG) ||
+    lineBuf.includes(CODEX_STATUS_ERR_TAG) ||
+    lineBuf.includes(CODEX_STATUS_FAIL_TAG) ||
+    lineBuf.includes(CODEX_STATUS_ERR_ESC_TAG) ||
+    lineBuf.includes(CODEX_STATUS_FAIL_ESC_TAG) ||
+    CODEX_ERR_EXIT_RE.test(lineBuf.subarray(0, Math.min(lineBuf.length, 640)).toString('utf8')) ||
+    (lineBuf.length > 640 &&
+      CODEX_ERR_EXIT_RE.test(lineBuf.subarray(Math.max(0, lineBuf.length - 480)).toString('utf8')))
+  if (isErr) {
+    carry.toolErrorCount = (carry.toolErrorCount ?? 0) + 1
+    const streak = (carry.curToolErrorStreak ?? 0) + 1
+    carry.curToolErrorStreak = streak
+    if (streak > (carry.consecutiveToolErrorMax ?? 0)) {
+      carry.consecutiveToolErrorMax = streak
+    }
+  } else {
+    carry.curToolErrorStreak = 0
+  }
+}
+
 function shouldSkipCodexLine(
   lineBuf: Buffer,
   needUserFallback: boolean,
@@ -328,6 +364,9 @@ function shouldSkipCodexLine(
     const isToolCall = !isToolOutput && (lineBuf.includes(CUSTOM_TOOL_CALL_TAG) || lineBuf.includes(FUNC_CALL_TAG))
     if (isToolCall || isToolOutput) {
       inspectCodexToolTiming(lineBuf, isToolOutput, carry, completedTurns)
+    }
+    if (isToolOutput) {
+      inspectCodexToolError(lineBuf, carry)
     }
   }
   if (needUserFallback && isResponseItem && lineBuf.includes(KEEP_ROLE_USER)) {
@@ -347,6 +386,7 @@ function shouldSkipCodexLine(
     lineBuf.includes(KEEP_TASK_COMPLETE) ||
     lineBuf.includes(KEEP_TASK_ABORTED) ||
     lineBuf.includes(KEEP_TURN_ABORTED) ||
+    lineBuf.includes(KEEP_CONTEXT_COMPACTED) ||
     lineBuf.includes(KEEP_THREAD_NAME_UPDATED) ||
     lineBuf.includes(KEEP_USER_MESSAGE)
   ) {
@@ -538,12 +578,21 @@ export async function parseCodexFile(
       return
     }
 
+    if (type === 'event_msg' && payload.type === 'context_compacted') {
+      carry.explicitCompactionCount = (carry.explicitCompactionCount ?? 0) + 1
+      return
+    }
+
     if (
       type === 'event_msg' &&
       (payload.type === 'task_aborted' || payload.type === 'turn_aborted' || payload.type === 'error')
     ) {
       carry.openTasks = 0
       carry.lastTaskOutcome = 'aborted'
+      carry.abortedCount = (carry.abortedCount ?? 0) + 1
+      if (payload.type === 'error') {
+        carry.errorCount = (carry.errorCount ?? 0) + 1
+      }
       if (lineTs !== null) {
         if (session.endedAt === null || lineTs > session.endedAt) session.endedAt = lineTs
         if (carry.openTurn) {
@@ -688,6 +737,17 @@ export async function parseCodexFile(
     null
   const nick = (typeof dbRow?.agent_nickname === 'string' ? dbRow.agent_nickname.trim() : '') || carry.agentNickname || null
   const role = (typeof dbRow?.agent_role === 'string' ? dbRow.agent_role.trim() : '') || carry.agentRole || null
+  session.agentRole = role && role !== 'default' ? role : null
+  session.signals = {
+    abortedCount: carry.abortedCount ?? 0,
+    errorCount: carry.errorCount ?? 0,
+    toolErrorCount: carry.toolErrorCount ?? 0,
+    consecutiveToolErrorMax: carry.consecutiveToolErrorMax ?? 0,
+    compactionCount: Math.max(
+      carry.explicitCompactionCount ?? 0,
+      deriveCompactionCountFromRequests(requests)
+    ),
+  }
   if (baseTitle) {
     session.title =
       nick && !baseTitle.toLowerCase().includes(nick.toLowerCase())

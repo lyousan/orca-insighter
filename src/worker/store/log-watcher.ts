@@ -86,6 +86,18 @@ export function matchWatchedLogTarget(
   return null
 }
 
+function isAgySummaryDbEvent(rootKey: WatchRootKey, rawFilename: string | Buffer | null): boolean {
+  if (!rawFilename || (rootKey !== 'agyOrca' && rootKey !== 'agyGemini')) return false
+  const str = typeof rawFilename === 'string' ? rawFilename : rawFilename.toString('utf8')
+  if (!str) return false
+  const parts = str.replace(/\\/g, '/').split('/').filter(Boolean)
+  if (parts.length === 0 || parts.includes('..')) return false
+  if (rootKey === 'agyOrca') {
+    return parts.length === 2 && (parts[1] === 'conversation_summaries.db' || parts[1] === 'conversation_summaries.db-wal')
+  }
+  return parts.length === 1 && (parts[0] === 'conversation_summaries.db' || parts[0] === 'conversation_summaries.db-wal')
+}
+
 export class LogWatcher {
   private readonly roots: IndexRoots
   private readonly debounceMs: number
@@ -136,6 +148,8 @@ export class LogWatcher {
           const target = matchWatchedLogTarget(key, dir, rawFilename)
           if (target) {
             this.enqueuePath(target.filePath, target.provider)
+          } else if (isAgySummaryDbEvent(key, rawFilename)) {
+            this.triggerFallbackScan()
           }
         })
         if (typeof watcher.unref === 'function') watcher.unref()

@@ -77,7 +77,7 @@ test('SpaceSniffer treemap observes resizes without hard-clamping narrow sidebar
   assert.ok(!body.includes('Math.max(220'), 'Expected renderSpaceSnifferTreemap not to hard-clamp width to 220px')
 })
 
-test('all plugin version declarations match 0.4.0', () => {
+test('all plugin version declarations match 0.5.0', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'orca-plugin.json'), 'utf8'))
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
   const worker = fs.readFileSync(path.join(ROOT, 'src/worker/index.ts'), 'utf8')
@@ -88,11 +88,11 @@ test('all plugin version declarations match 0.4.0', () => {
   const cliMatch = cli.match(/const VERSION = '([^']+)'/)
   const mcpMatch = mcp.match(/serverInfo:\s*\{\s*name:\s*'orca-insighter',\s*version:\s*'([^']+)'\s*\}/)
 
-  assert.equal(manifest.version, '0.4.0')
-  assert.equal(pkg.version, '0.4.0')
-  assert.equal(workerMatch?.[1], '0.4.0')
-  assert.equal(cliMatch?.[1], '0.4.0')
-  assert.equal(mcpMatch?.[1], '0.4.0')
+  assert.equal(manifest.version, '0.5.0')
+  assert.equal(pkg.version, '0.5.0')
+  assert.equal(workerMatch?.[1], '0.5.0')
+  assert.equal(cliMatch?.[1], '0.5.0')
+  assert.equal(mcpMatch?.[1], '0.5.0')
 })
 
 function readPngMeta(filePath: string): { width: number; height: number; bytes: number } {
@@ -515,4 +515,69 @@ test('space card splits Space and Changes sub-views with summary triggers, chang
   ]) {
     assert.ok(key in zh && key in en, `Expected ${key} in both zh and en dictionaries`)
   }
+})
+
+test('panel inline script parses cleanly, removes legacy preset/bodapi symbols, and wires universal Retro UI', () => {
+  const html = fs.readFileSync(PANEL_PATH, 'utf8')
+  const scriptMatches = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)]
+  assert.ok(scriptMatches.length >= 1, 'Expected inline <script> in src/panel/index.html')
+  for (const m of scriptMatches) {
+    // Compile-only syntax check (does not execute DOM code)
+    new Function(m[1])
+  }
+
+  for (const legacy of [
+    'syncPresetButtons',
+    'presetMode',
+    'presetMeta',
+    'data-setpreset',
+    'ui:presetMode',
+    'bodapi',
+    'renderRetrospective',
+    'view-retro',
+    'retro-filter-bar',
+    'btn-retro-copy-md',
+    'btn-retro-export-md',
+  ]) {
+    assert.ok(!html.includes(legacy), `Expected legacy/removed symbol ${legacy} to be absent from panel HTML`)
+  }
+
+  for (const sym of [
+    'flow-retro-card',
+    'flow-retro-findings',
+    'flow-breakdown-card',
+    'flowRetroCollapsed: true',
+    'hideFlowRetroCards',
+    'insight.retro',
+    'is-root',
+    'meta-tag group',
+    'toolErrorCount',
+    'compactionCount',
+    'abortedCount',
+    'reworkCount',
+  ]) {
+    assert.ok(html.includes(sym), `Expected ${sym} in src/panel/index.html`)
+  }
+
+  const retroCardStart = html.indexOf('id="flow-retro-card"')
+  const retroCardEnd = html.indexOf('id="view-flow"', retroCardStart)
+  assert.ok(retroCardStart >= 0 && retroCardEnd > retroCardStart, 'Expected #flow-retro-card section')
+  const retroCardHtml = html.slice(retroCardStart, retroCardEnd)
+  assert.ok(retroCardHtml.includes('id="flow-retro-findings"'), 'Expected findings inside #flow-retro-card')
+  assert.ok(!retroCardHtml.includes('id="flow-retro-dim-tabs"'), 'Expected #flow-retro-card to be pure diagnostics')
+
+  const flowStart = html.indexOf('id="view-flow"')
+  const flowEnd = html.indexOf('id="view-requests"', flowStart)
+  assert.ok(flowStart >= 0 && flowEnd > flowStart, 'Expected #view-flow section')
+  const flowHtml = html.slice(flowStart, flowEnd)
+  const ovIdx = flowHtml.indexOf('id="tl-overview"')
+  const bdIdx = flowHtml.indexOf('id="flow-breakdown-card"')
+  const treeCardIdx = flowHtml.indexOf('class="card tree-card"')
+  assert.ok(ovIdx >= 0 && bdIdx > ovIdx && treeCardIdx > bdIdx, 'Expected #flow-breakdown-card between #tl-overview and .tree-card')
+  const bdSlice = flowHtml.slice(bdIdx, treeCardIdx)
+  assert.ok(bdSlice.includes('id="flow-retro-dim-tabs"') && bdSlice.includes('id="flow-retro-dim-list"'), 'Expected breakdown tabs and list inside #flow-breakdown-card')
+
+  assert.ok(html.includes('.drawer.open') && html.includes('translate3d(0, 100%, 0)') && html.includes('.drawer-backdrop.open'), 'Expected drawer slide/fade animation CSS')
+  assert.ok(html.includes('function roleTagClass('), 'Expected roleTagClass helper')
+  assert.ok(!html.includes('!isSub && lane.meta && lane.meta.role'), 'Expected Feed and Gantt to render role tags on subagents too')
 })

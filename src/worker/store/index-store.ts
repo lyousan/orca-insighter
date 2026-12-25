@@ -9,7 +9,7 @@ import path from 'node:path'
 import { performance } from 'node:perf_hooks'
 import type { AgentProvider, ParsedSessionFile } from '../../domain/model'
 import type { RefreshResult } from '../../protocol'
-import { parseAgyFile } from '../collectors/parsers/agy'
+import { getAgyDbPathForTranscript, getAgyDbVersionKey, parseAgyFile } from '../collectors/parsers/agy'
 import { parseCodexFile } from '../collectors/parsers/codex'
 import { parsePiFile } from '../collectors/parsers/pi'
 
@@ -170,6 +170,7 @@ async function discoverGeneric(
 export class IndexStore {
   private readonly roots: IndexRoots
   private readonly entries = new Map<string, ParsedSessionFile>()
+  private readonly agyDbVersionByFile = new Map<string, string | null>()
   private filesCache: readonly ParsedSessionFile[] | null = null
   private opTail: Promise<void> = Promise.resolve()
   private activeOps = 0
@@ -369,6 +370,7 @@ export class IndexStore {
 
     if (resetCache) {
       this.entries.clear()
+      this.agyDbVersionByFile.clear()
       this.filesCache = null
     }
 
@@ -386,7 +388,16 @@ export class IndexStore {
     }
 
     const seenPaths = new Set<string>()
-    const toParse: Array<{ file: DiscoveredFile; prev: ParsedSessionFile | undefined; isAppend: boolean }> = []
+    const toParse: Array<{ file: DiscoveredFile; prev: ParsedSessionFile | undefined; isAppend: boolean; dbVer: string | null }> = []
+    const dbVerCache = new Map<string, string | null>()
+    const resolveAgyDbVer = async (filePath: string): Promise<string | null> => {
+      const dbPath = getAgyDbPathForTranscript(filePath)
+      if (!dbPath) return null
+      if (dbVerCache.has(dbPath)) return dbVerCache.get(dbPath) ?? null
+      const ver = await getAgyDbVersionKey(filePath)
+      dbVerCache.set(dbPath, ver)
+      return ver
+    }
     const appendedByFile = new Map<string, number>()
     let reparsedFiles = 0
     let appendedFiles = 0
@@ -397,15 +408,24 @@ export class IndexStore {
     for (const file of discovered) {
       seenPaths.add(file.filePath)
       const prev = this.entries.get(file.filePath)
-      if (prev && prev.mtimeMs === file.mtimeMs && prev.size === file.size) {
+      const dbVer = file.provider === 'agy' ? await resolveAgyDbVer(file.filePath) : null
+      const sameFile = Boolean(prev && prev.mtimeMs === file.mtimeMs && prev.size === file.size)
+      const sameAgyDb =
+        file.provider !== 'agy' ||
+        (this.agyDbVersionByFile.has(file.filePath) && this.agyDbVersionByFile.get(file.filePath) === dbVer)
+      if (sameFile && sameAgyDb) {
         cacheHits++
         continue
       }
-      const isAppend = Boolean(prev && file.size > prev.size && file.size >= prev.byteOffset)
-      toParse.push({ file, prev, isAppend })
+      const isAppend = Boolean(
+        prev &&
+          ((file.size > prev.size && file.size >= prev.byteOffset) ||
+            (file.provider === 'agy' && sameFile && !sameAgyDb && file.size >= prev.byteOffset))
+      )
+      toParse.push({ file, prev, isAppend, dbVer })
     }
 
-    await runPool(toParse, MAX_PARSE_CONCURRENCY, async ({ file, prev, isAppend }) => {
+    await runPool(toParse, MAX_PARSE_CONCURRENCY, async ({ file, prev, isAppend, dbVer }) => {
       try {
         let next: ParsedSessionFile
         if (file.provider === 'codex') {
@@ -414,6 +434,7 @@ export class IndexStore {
           next = await parsePiFile(file.filePath, { mtimeMs: file.mtimeMs, size: file.size }, isAppend ? prev : undefined)
         } else {
           next = await parseAgyFile(file.filePath, { mtimeMs: file.mtimeMs, size: file.size }, isAppend ? prev : undefined)
+          this.agyDbVersionByFile.set(file.filePath, dbVer)
         }
         const cls = this.classifyParsedDelta(file.filePath, prev, next, isAppend, appendedByFile)
         addedRequests += cls.added
@@ -434,6 +455,7 @@ export class IndexStore {
     for (const key of [...this.entries.keys()]) {
       if (!seenPaths.has(key)) {
         this.entries.delete(key)
+        this.agyDbVersionByFile.delete(key)
         evictedCount++
       }
     }
@@ -498,6 +520,15 @@ export class IndexStore {
     }
 
     const uniqueTargets = [...dedup.entries()].map(([filePath, provider]) => ({ filePath, provider }))
+    const dbVerCache = new Map<string, string | null>()
+    const resolveAgyDbVer = async (filePath: string): Promise<string | null> => {
+      const dbPath = getAgyDbPathForTranscript(filePath)
+      if (!dbPath) return null
+      if (dbVerCache.has(dbPath)) return dbVerCache.get(dbPath) ?? null
+      const ver = await getAgyDbVersionKey(filePath)
+      dbVerCache.set(dbPath, ver)
+      return ver
+    }
     const appendedByFile = new Map<string, number>()
     let reparsedFiles = 0
     let appendedFiles = 0
@@ -512,6 +543,7 @@ export class IndexStore {
         st = await fs.stat(filePath)
       } catch {
         if (this.entries.delete(filePath)) {
+          this.agyDbVersionByFile.delete(filePath)
           evictedCount++
         }
         return
@@ -519,12 +551,21 @@ export class IndexStore {
       if (!st.isFile() || st.mtimeMs < cutoffMs) return
 
       const prev = this.entries.get(filePath)
-      if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) {
+      const dbVer = provider === 'agy' ? await resolveAgyDbVer(filePath) : null
+      const sameFile = Boolean(prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size)
+      const sameAgyDb =
+        provider !== 'agy' ||
+        (this.agyDbVersionByFile.has(filePath) && this.agyDbVersionByFile.get(filePath) === dbVer)
+      if (sameFile && sameAgyDb) {
         cacheHits++
         return
       }
 
-      const isAppend = Boolean(prev && st.size > prev.size && st.size >= prev.byteOffset)
+      const isAppend = Boolean(
+        prev &&
+          ((st.size > prev.size && st.size >= prev.byteOffset) ||
+            (provider === 'agy' && sameFile && !sameAgyDb && st.size >= prev.byteOffset))
+      )
       try {
         let next: ParsedSessionFile
         if (provider === 'codex') {
@@ -533,6 +574,7 @@ export class IndexStore {
           next = await parsePiFile(filePath, { mtimeMs: st.mtimeMs, size: st.size }, isAppend ? prev : undefined)
         } else {
           next = await parseAgyFile(filePath, { mtimeMs: st.mtimeMs, size: st.size }, isAppend ? prev : undefined)
+          this.agyDbVersionByFile.set(filePath, dbVer)
         }
         const cls = this.classifyParsedDelta(filePath, prev, next, isAppend, appendedByFile)
         addedRequests += cls.added

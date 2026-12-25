@@ -7,8 +7,16 @@ import { BEST_PRACTICE_PROMPT } from '../domain/best-practice-prompt'
 import { formatTokensCompact } from '../domain/metrics'
 import { formatUsdCompact } from '../domain/pricing'
 import type { AgentProvider, LinkConfidence, SessionStatus } from '../domain/model'
-import type { DateRangePreset, OverviewScope, PresetMode, RequestsSort, SessionsSort, StorageCleanupMode } from '../protocol'
-import { InsighterService, type CompactRunRetroResponse } from './runtime'
+import type {
+  DateRangePreset,
+  OverviewScope,
+  RequestsSort,
+  RetroDetailLevel,
+  RetroSubjectType,
+  SessionsSort,
+  StorageCleanupMode,
+} from '../protocol'
+import { InsighterService, type CompactRunGraphResponse } from './runtime'
 
 const VALID_PROVIDERS = ['codex', 'agy', 'pi'] as const
 const VALID_STATUSES = ['active', 'waiting', 'completed', 'error'] as const
@@ -28,7 +36,8 @@ Commands:
   sessions                  Sessions list with title, status, cost, turn timing & peak Context
   context <sessionId>       SpaceSniffer/Magpie Context breakdown for one session
   runs                      Orchestration & standalone session subagent runs with link counts
-  run <runId>               Run retrospective & latency bottlenecks (use --full for Tree/Timeline)
+  run <runId>               Run summary & gates (use --full for full Tree/Timeline)
+  retro [target]            Universal diagnostic retrospective (run_*/session:*/<sessionId>/scope)
   requests                  Paginated per-request usage metrics (cost, tokensPerSec, context delta)
   space                     Git diff stats, source/test/doc breakdown & optional 2-level disk breakdown
   storage                   Global archive size & missing-workspace stats (supports --clean <mode>)
@@ -53,7 +62,12 @@ Common Options:
   --limit <n>               Max items to return
   --cursor <token>          Pagination cursor for requests
   --provider <p>            Hint provider for context command (codex|agy|pi)
-  --preset <mode>           Run retro preset mode: auto|bodapi|off
+  --type <t>                Retro subject type: run|session|scope
+  --run <id>                Target run ID for retro command
+  --format <fmt>            Retro output format: text|json|markdown
+  --detail <level>          Retro detail tier: compact|full
+  --agent-prompt            Prepend external Agent handoff prompt in retro markdown
+  --lang <zh|en>            Retro output locale (default: zh)
   --full                    Include full Tree & Timeline for run command
   --disk                    Run du -d 2 -k for space command
   --clean <mode>            Clean archive (storage only): all|older_than_7d|older_than_30d|missing_workspaces
@@ -69,7 +83,7 @@ interface ParsedArgs {
 function parseArgs(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = []
   const flags = new Map<string, string | boolean>()
-  const boolFlags = new Set(['json', 'disk', 'full', 'force', 'help', 'h'])
+  const boolFlags = new Set(['json', 'disk', 'full', 'force', 'help', 'h', 'agent-prompt'])
 
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]
@@ -334,9 +348,16 @@ export async function runCli(
           for (const s of res.items.slice(0, 15)) {
             const ctx = s.peakContextUsed !== null ? `ctx=${formatTokensCompact(s.peakContextUsed)}` : 'ctx=—'
             const cost = s.estimatedCostUsd !== null ? ` ~${formatUsdCompact(s.estimatedCostUsd)}` : ''
+            const healthParts: string[] = []
+            if (s.agentRole) healthParts.push(`role=${s.agentRole}`)
+            if (s.toolErrorCount) healthParts.push(`err=${s.toolErrorCount}`)
+            if (s.compactionCount) healthParts.push(`compact=${s.compactionCount}`)
+            if (s.abortedCount) healthParts.push(`abort=${s.abortedCount}`)
+            if (s.reworkCount || s.retryCount) healthParts.push(`rework=${(s.reworkCount ?? 0) + (s.retryCount ?? 0)}`)
+            const healthSuffix = healthParts.length > 0 ? ` [${healthParts.join(' ')}]` : ''
             const titleSuffix = s.title ? ` "${s.title}"` : ''
             lines.push(
-              `  [${s.status}] ${s.provider} ${s.sessionId.slice(0, 8)} ${s.primaryModel ?? '—'} · ${formatTokensCompact(s.totalTokens)}${cost} · ${ctx} · ${s.requestCount}r/${s.turnCount}t · ${s.confidence}${titleSuffix}`
+              `  [${s.status}] ${s.provider} ${s.sessionId.slice(0, 8)} ${s.primaryModel ?? '—'} · ${formatTokensCompact(s.totalTokens)}${cost} · ${ctx} · ${s.requestCount}r/${s.turnCount}t · ${s.confidence}${healthSuffix}${titleSuffix}`
             )
           }
           return lines.join('\n')
@@ -397,32 +418,102 @@ export async function runCli(
         if (!runId) {
           return { exitCode: 1, stdout: '', stderr: 'Missing <runId>. Usage: orca-insighter run <runId>\n' }
         }
-        const presetRaw = getStr(parsed.flags, 'preset')
-        const presetMode: PresetMode =
-          presetRaw === 'bodapi' || presetRaw === 'off' ? presetRaw : 'auto'
         const res = (await service.getRunGraph({
           runId,
-          presetMode,
           confidences: getCsvEnum<LinkConfidence>(parsed.flags, 'confidences', VALID_CONFS),
           includeGraph: parsed.flags.get('full') === true,
           force: parsed.flags.get('force') === true,
           days,
-        })) as CompactRunRetroResponse
+        })) as CompactRunGraphResponse
         return emit(res, () => {
           const s = res.summary
+          const metaTags: string[] = []
+          if (res.run.provider) metaTags.push(res.run.provider)
+          if (res.run.meta?.role) metaTags.push(res.run.meta.role)
+          const metaSuffix = metaTags.length > 0 ? ` [${metaTags.join('/')}]` : ''
           const lines = [
-            `Run ${res.run.runId} (${res.presetId}): ${res.run.objective}`,
+            `Run ${res.run.runId}${metaSuffix}: ${res.run.objective}`,
             `  tasks=${s.taskCount} dispatches=${s.dispatchCount} subagents=${s.subagentCount} tokens=${formatTokensCompact(s.tokens)} wall=${fmtDur(s.wallMs)} active=${fmtDur(s.activeMs)} wait=${fmtDur(s.waitMs)}`,
             `  links: exact=${s.exactCount} inferred=${s.inferredCount} unlinked=${s.unlinkedCount} | followUp=${s.followUpCount} retry=${s.retryCount} gates=${s.gateCount}`,
           ]
-          if (res.retrospective?.bottlenecks?.length) {
-            lines.push('  Top bottlenecks:')
-            for (const b of res.retrospective.bottlenecks.slice(0, 5)) {
-              lines.push(`    - [${b.role}] ${b.title} · wall=${fmtDur(b.wallMs)} wait=${fmtDur(b.waitMs)} tok=${formatTokensCompact(b.tokens)}`)
-            }
-          }
           return lines.join('\n')
         })
+      }
+      case 'retro': {
+        const target = parsed.positionals[1]
+        const typeRaw = getStr(parsed.flags, 'type')
+        const explicitRun = getStr(parsed.flags, 'run')
+        const explicitSession = getStr(parsed.flags, 'session')
+        let subjectType: RetroSubjectType | undefined =
+          typeRaw === 'run' || typeRaw === 'session' || typeRaw === 'scope' ? typeRaw : undefined
+        let runId: string | null = explicitRun ?? null
+        let sessionId: string | null = explicitSession ?? null
+        if (!subjectType) {
+          if (runId) subjectType = 'run'
+          else if (sessionId) subjectType = 'session'
+          else if (target) {
+            if (target.startsWith('run_') || target.startsWith('session:')) {
+              subjectType = 'run'
+              runId = target
+            } else {
+              subjectType = 'session'
+              sessionId = target
+            }
+          } else {
+            subjectType = 'scope'
+          }
+        } else if (target) {
+          if (subjectType === 'run' && !runId) runId = target
+          if (subjectType === 'session' && !sessionId) sessionId = target
+        }
+
+        const fmtRaw = getStr(parsed.flags, 'format')
+        const outputFmt: 'text' | 'json' | 'markdown' = asJson || fmtRaw === 'json'
+          ? 'json'
+          : fmtRaw === 'markdown' || fmtRaw === 'md'
+            ? 'markdown'
+            : 'text'
+        const detRaw = getStr(parsed.flags, 'detail')
+        const detail: RetroDetailLevel = detRaw === 'full' ? 'full' : 'compact'
+        const langRaw = getStr(parsed.flags, 'lang')
+        const locale: 'zh' | 'en' = langRaw === 'en' ? 'en' : 'zh'
+        const report = await service.getRetro({
+          subjectType,
+          runId,
+          sessionId,
+          scope,
+          projectId,
+          workspacePath,
+          dateRange,
+          tzOffsetMin,
+          days,
+          agents: getCsvEnum<AgentProvider>(parsed.flags, 'agents', VALID_PROVIDERS),
+          confidences: getCsvEnum<LinkConfidence>(parsed.flags, 'confidences', VALID_CONFS),
+          detail,
+          includeMarkdown: outputFmt === 'markdown',
+          includeAgentPrompt: parsed.flags.get('agent-prompt') === true,
+          locale,
+          force: parsed.flags.get('force') === true,
+        })
+        if (outputFmt === 'json') {
+          return { exitCode: 0, stdout: JSON.stringify(report, null, 2) + '\n', stderr: '' }
+        }
+        if (outputFmt === 'markdown') {
+          return { exitCode: 0, stdout: report.markdown ?? '', stderr: '' }
+        }
+        const f = report.facts
+        const c = report.codeOutput
+        const lines = [
+          `Retro [${report.subject.type}] ${report.subject.label}`,
+          `  tokens=${formatTokensCompact(f.totalTokens)} cost=${f.estimatedCostUsd !== null ? formatUsdCompact(f.estimatedCostUsd) : '—'} cache=${f.cacheHitRate !== null ? `${(f.cacheHitRate * 100).toFixed(1)}%` : '—'} wall=${fmtDur(f.wallMs)} wait=${f.waitRatioPct !== null ? `${f.waitRatioPct.toFixed(1)}%` : '—'}`,
+          `  links: exact=${report.subject.linkCounts.exact} inferred=${report.subject.linkCounts.inferred} unlinked=${report.subject.linkCounts.unlinked} | rework=${f.reworkTotal} toolErr=${f.toolErrorCount} compact=${f.compactionCount}`,
+          `  code: files=${c.filesChanged} (+${c.insertions}/-${c.deletions}) commits=${c.commitsCount} [${c.attribution}]`,
+          `  findings (${report.findings.length}):`,
+        ]
+        for (const item of report.findings.slice(0, 8)) {
+          lines.push(`    - [${item.severity.toUpperCase()}] ${item.title} (${item.impactText})`)
+        }
+        return { exitCode: 0, stdout: lines.join('\n') + '\n', stderr: '' }
       }
       case 'requests': {
         const res = await service.getRequests({

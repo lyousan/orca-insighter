@@ -3,7 +3,10 @@
  * `agent.prompt.before`) and `agent.status.changed` events.
  * Every operation completes in <1ms and never blocks agent launch/prompt delivery.
  */
-import type { PresetMeta } from '../../domain/model'
+import type { SemanticMeta } from '../../domain/model'
+import { extractMetaComment } from '../../domain/semantic-meta'
+
+export { extractMetaComment }
 
 export interface LaunchBinding {
   traceId: string
@@ -18,7 +21,7 @@ export interface PromptBinding {
   runId: string | null
   taskId: string | null
   dispatchId: string | null
-  specMeta: PresetMeta | null
+  specMeta: SemanticMeta | null
   promptedAt: number
 }
 
@@ -62,33 +65,11 @@ function evictOldest<K, V>(map: Map<K, V>, max: number): void {
   }
 }
 
-export function extractMetaComment(text: string): PresetMeta | null {
-  const m = text.match(/<!--\s*meta:\s*(\{[\s\S]*?\})\s*-->/)
-  if (!m) return null
-  try {
-    const parsed = JSON.parse(m[1]) as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-    const rec = parsed as Record<string, unknown>
-    const out: PresetMeta = {
-      presetId: typeof rec.presetId === 'string' && rec.presetId ? rec.presetId : 'meta',
-    }
-    if (typeof rec.role === 'string' && rec.role) out.role = rec.role
-    if (typeof rec.wave === 'number' || typeof rec.wave === 'string') out.wave = rec.wave
-    if (typeof rec.issue === 'number' || typeof rec.issue === 'string') out.issue = rec.issue
-    if (typeof rec.ticket === 'number' || typeof rec.ticket === 'string') out.ticket = rec.ticket
-    if (typeof rec.round === 'number' && Number.isFinite(rec.round)) out.round = rec.round
-    if (typeof rec.pr === 'number' && Number.isFinite(rec.pr)) out.pr = rec.pr
-    return out
-  } catch {
-    return null
-  }
-}
-
 export function parseOrchestrationPrompt(prompt: string): {
   runId: string | null
   taskId: string | null
   dispatchId: string | null
-  specMeta: PresetMeta | null
+  specMeta: SemanticMeta | null
 } {
   const runMatch = prompt.match(/\brun_[a-z0-9]{4,}\b/i)
   const taskMatch = prompt.match(/\btask_[a-z0-9]{4,}\b/i)

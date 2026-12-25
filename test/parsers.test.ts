@@ -444,3 +444,272 @@ test('parsers extract turn timing (LLM/tool/in-turn wait), exclude inter-turn id
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('parsers extract lightweight session signals (tool errors, streak, aborts, compactions, agentRole)', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-signals-'))
+  try {
+    const codexFile = path.join(tmp, 'codex-sig.jsonl')
+    fs.writeFileSync(
+      codexFile,
+      [
+        { timestamp: '2026-12-24T01:00:00Z', type: 'session_meta', payload: { id: 'cs1', cwd: '/w', agent_role: 'implementer' } },
+        { timestamp: '2026-12-24T01:00:01Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: 'Exit code: 1 boom' } },
+        { timestamp: '2026-12-24T01:00:02Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c2', output: '{"is_error":true}' } },
+        { timestamp: '2026-12-24T01:00:03Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c3', output: 'ok' } },
+        { timestamp: '2026-12-24T01:00:04Z', type: 'event_msg', payload: { type: 'context_compacted' } },
+        { timestamp: '2026-12-24T01:00:05Z', type: 'event_msg', payload: { type: 'turn_aborted' } },
+      ].map((o) => JSON.stringify(o)).join('\n') + '\n'
+    )
+    const cParsed = await parseCodexFile(codexFile, statOf(codexFile))
+    assert.equal(cParsed.session.agentRole, 'implementer')
+    assert.equal(cParsed.session.signals?.toolErrorCount, 2)
+    assert.equal(cParsed.session.signals?.consecutiveToolErrorMax, 2)
+    assert.equal(cParsed.session.signals?.compactionCount, 1)
+    assert.equal(cParsed.session.signals?.abortedCount, 1)
+
+    const piFile = path.join(tmp, 'pi-sig.jsonl')
+    fs.writeFileSync(
+      piFile,
+      [
+        { type: 'session', id: 'ps1', cwd: '/w', timestamp: '2026-12-24T01:00:00Z' },
+        { type: 'message', timestamp: '2026-12-24T01:00:01Z', message: { role: 'toolResult', isError: true, content: 'fail' } },
+        { type: 'message', timestamp: '2026-12-24T01:00:02Z', message: { role: 'toolResult', isError: true, content: 'fail2' } },
+        { type: 'message', timestamp: '2026-12-24T01:00:03Z', message: { role: 'toolResult', isError: true, content: 'fail3' } },
+        { type: 'compaction', timestamp: '2026-12-24T01:00:04Z' },
+        { type: 'message', id: 'a1', timestamp: '2026-12-24T01:00:05Z', message: { role: 'assistant', model: 'gpt-5', stopReason: 'error', usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 } } },
+      ].map((o) => JSON.stringify(o)).join('\n') + '\n'
+    )
+    const pParsed = await parsePiFile(piFile, statOf(piFile))
+    assert.equal(pParsed.session.signals?.toolErrorCount, 3)
+    assert.equal(pParsed.session.signals?.consecutiveToolErrorMax, 3)
+    assert.equal(pParsed.session.signals?.compactionCount, 1)
+    assert.equal(pParsed.session.signals?.abortedCount, 1)
+
+    const agyFile = path.join(tmp, 'brain', 'as1', '.system_generated', 'logs', 'transcript.jsonl')
+    fs.mkdirSync(path.dirname(agyFile), { recursive: true })
+    fs.writeFileSync(
+      agyFile,
+      [
+        { step_index: 0, type: 'GENERIC', created_at: '2026-12-24T01:00:01Z', exit_code: 2, status: 'ERROR' },
+        { step_index: 1, type: 'GENERIC', created_at: '2026-12-24T01:00:02Z', error: 'timeout' },
+        { step_index: 2, type: 'GENERIC', created_at: '2026-12-24T01:00:03Z', status: 'ABORTED' },
+      ].map((o) => JSON.stringify(o)).join('\n') + '\n'
+    )
+    const aParsed = await parseAgyFile(agyFile, statOf(agyFile))
+    assert.equal(aParsed.session.signals?.toolErrorCount, 3)
+    assert.equal(aParsed.session.signals?.consecutiveToolErrorMax, 3)
+    assert.equal(aParsed.session.signals?.abortedCount, 1)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('pi parser normalizes full-path parentSession values to bare UUID and preserves raw IDs', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-pi-parent-'))
+  try {
+    const pathChild = path.join(tmp, 'pi-path-child.jsonl')
+    fs.writeFileSync(
+      pathChild,
+      JSON.stringify({
+        type: 'session',
+        id: '01a13022-f64c-7791-8384-64355dcfce4e',
+        parentSession:
+          '/Users/demo/.pi/agent/sessions/--repo--/2026-10-12T12-41-23-555Z_01a13021-cb63-74c5-8870-f1346baab220.jsonl',
+        cwd: '/workspace/demo',
+        timestamp: '2026-12-24T01:00:00Z',
+      }) + '\n'
+    )
+    const parsedPath = await parsePiFile(pathChild, statOf(pathChild))
+    assert.equal(parsedPath.session.parentSessionId, '01a13021-cb63-74c5-8870-f1346baab220')
+
+    const rawChild = path.join(tmp, 'pi-raw-child.jsonl')
+    fs.writeFileSync(
+      rawChild,
+      JSON.stringify({
+        type: 'session',
+        id: 'child_raw',
+        parentSession: 'parent_raw_id',
+        cwd: '/workspace/demo',
+        timestamp: '2026-12-24T01:00:00Z',
+      }) + '\n'
+    )
+    const parsedRaw = await parsePiFile(rawChild, statOf(rawChild))
+    assert.equal(parsedRaw.session.parentSessionId, 'parent_raw_id')
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('agy parser prefers non-chat-scratch workspace URI, extracts subagent system assignment, and refreshes unchanged transcripts on DB update', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-agy-sub-'))
+  try {
+    const agyRoot = path.join(tmp, 'agy-sessions')
+    const hashDir = path.join(agyRoot, 'hashsub1')
+    const rootId = '11111111-1111-4111-8111-111111111111'
+    const subId = '22222222-2222-4222-8222-222222222222'
+    const dbParentId = '33333333-3333-4333-8333-333333333333'
+    const subLogs = path.join(hashDir, 'brain', subId, '.system_generated', 'logs')
+    const rootLogs = path.join(hashDir, 'brain', rootId, '.system_generated', 'logs')
+    fs.mkdirSync(subLogs, { recursive: true })
+    fs.mkdirSync(rootLogs, { recursive: true })
+
+    const dbPath = path.join(hashDir, 'conversation_summaries.db')
+    const { DatabaseSync } = (await import('node:sqlite')) as {
+      DatabaseSync: new (p: string) => { exec(sql: string): void; close(): void }
+    }
+    const db = new DatabaseSync(dbPath)
+    db.exec(
+      'CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, workspace_uris TEXT, parent_conversation_id TEXT, status TEXT);' +
+        `INSERT INTO conversation_summaries VALUES ('${rootId}', 'Root Task', '', '["file:///Users/demo/Library/Application%20Support/orca/chat-scratch/hashsub1","file:///Users/demo/workspace/real-repo"]', '', 'CASCADE_RUN_STATUS_IDLE');`
+    )
+    db.close()
+
+    const subTranscript = path.join(subLogs, 'transcript.jsonl')
+    fs.writeFileSync(
+      subTranscript,
+      [
+        {
+          step_index: 0,
+          type: 'SYSTEM_MESSAGE',
+          created_at: '2026-12-24T01:00:00Z',
+          content:
+            `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-24T01:00:00Z sender=${rootId} priority=MESSAGE_PRIORITY_HIGH content=Audit subagent linking in join.ts\n</SYSTEM_MESSAGE>`,
+        },
+        {
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-24T01:00:05Z',
+          model: 'gemini-test',
+          input_tokens: 100,
+          cache_read_tokens: 0,
+          output_tokens: 50,
+        },
+      ].map((o) => JSON.stringify(o)).join('\n') + '\n'
+    )
+
+    const rootTranscript = path.join(rootLogs, 'transcript.jsonl')
+    fs.writeFileSync(
+      rootTranscript,
+      [
+        {
+          step_index: 0,
+          type: 'USER_INPUT',
+          created_at: '2026-12-24T00:59:00Z',
+          content: 'Inspect repo architecture',
+        },
+        {
+          step_index: 1,
+          type: 'SYSTEM_MESSAGE',
+          created_at: '2026-12-24T01:01:00Z',
+          content:
+            `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-24T01:01:00Z sender=${subId} priority=MESSAGE_PRIORITY_HIGH content=Done auditing.\n</SYSTEM_MESSAGE>`,
+        },
+      ].map((o) => JSON.stringify(o)).join('\n') + '\n'
+    )
+
+    const subParsed = await parseAgyFile(subTranscript, statOf(subTranscript))
+    assert.equal(subParsed.session.parentSessionId, rootId)
+    assert.equal(subParsed.session.title, 'Audit subagent linking in join.ts')
+
+    const rootParsed = await parseAgyFile(rootTranscript, statOf(rootTranscript))
+    assert.equal(rootParsed.session.cwd, '/Users/demo/workspace/real-repo')
+    assert.equal(rootParsed.session.parentSessionId, null)
+
+    // Store refresh must pick up later DB parent_conversation_id updates even when transcript.jsonl is untouched
+    const store = new IndexStore({
+      codexDir: path.join(tmp, 'missing-codex'),
+      piDir: path.join(tmp, 'missing-pi'),
+      agyOrcaDir: agyRoot,
+      agyGeminiDir: path.join(tmp, 'missing-gem'),
+    })
+    await store.refresh(14)
+    const db2 = new DatabaseSync(dbPath)
+    db2.exec(
+      `INSERT INTO conversation_summaries VALUES ('${subId}', 'DB Sub Title', '', '["file:///Users/demo/workspace/real-repo"]', '${dbParentId}', 'CASCADE_RUN_STATUS_IDLE');`
+    )
+    db2.close()
+    const subStat = fs.statSync(subTranscript)
+    // Ensure DB mtime differs reliably if filesystem tick is coarse
+    const dbStat = fs.statSync(dbPath)
+    if (dbStat.mtimeMs === 0) assert.fail('unexpected db mtime')
+    const secondRes = await store.refresh(14)
+    assert.ok(secondRes.appendedFiles + secondRes.reparsedFiles >= 1, 'Expected Agy DB update to trigger re-enrichment')
+    const updatedSub = store.findFileBySession(subId, 'agy')
+    assert.ok(updatedSub)
+    assert.equal(updatedSub!.session.parentSessionId, dbParentId)
+    assert.equal(updatedSub!.session.title, 'DB Sub Title')
+    assert.equal(updatedSub!.size, subStat.size)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('agy parser extracts swarm worker role/clean title and parent invoke_subagent role mapping', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-agy-roles-'))
+  try {
+    const parentId = 'aaaa1111-1111-4111-8111-111111111111'
+    const childA = 'bbbb2222-2222-4222-8222-222222222222'
+    const childB = 'cccc3333-3333-4333-8333-333333333333'
+    const swarmChild = 'dddd4444-4444-4444-8444-444444444444'
+
+    const parentPath = path.join(tmp, 'brain', parentId, '.system_generated', 'logs', 'transcript.jsonl')
+    fs.mkdirSync(path.dirname(parentPath), { recursive: true })
+    fs.writeFileSync(
+      parentPath,
+      [
+        { step_index: 0, type: 'USER_INPUT', created_at: '2026-12-25T01:00:00Z', content: 'Audit repo' },
+        {
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-25T01:00:05Z',
+          model: 'gemini-test',
+          input_tokens: 100,
+          cache_read_tokens: 0,
+          output_tokens: 40,
+          tool_calls: [
+            { name: 'invoke_subagent', args: { Role: '"Flow UI Auditor"', TypeName: '"research"' } },
+            { name: 'invoke_subagent', args: { Role: '"Join Auditor"', TypeName: '"research"' } },
+          ],
+        },
+        {
+          step_index: 2,
+          type: 'GENERIC',
+          created_at: '2026-12-25T01:00:06Z',
+          content: `Created the following subagent:\n{\n  "conversationId": "${childA}"\n}`,
+        },
+        {
+          step_index: 3,
+          type: 'GENERIC',
+          created_at: '2026-12-25T01:00:06Z',
+          content: `Created the following subagent:\n{\n  "conversationId": "${childB}"\n}`,
+        },
+      ].map((o) => JSON.stringify(o)).join('\n') + '\n'
+    )
+    const pParsed = await parseAgyFile(parentPath, statOf(parentPath))
+    assert.equal(pParsed.session.agentRole, 'coordinator')
+    assert.deepEqual(pParsed.session.subagentRoles, {
+      [childA]: 'Flow UI Auditor',
+      [childB]: 'Join Auditor',
+    })
+
+    const swarmPath = path.join(tmp, 'brain', swarmChild, '.system_generated', 'logs', 'transcript.jsonl')
+    fs.mkdirSync(path.dirname(swarmPath), { recursive: true })
+    fs.writeFileSync(
+      swarmPath,
+      [
+        {
+          step_index: 0,
+          type: 'SYSTEM_MESSAGE',
+          created_at: '2026-12-25T01:00:01Z',
+          content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-25T01:00:01Z sender=${parentId} priority=MESSAGE_PRIORITY_HIGH content=You have just started. Your assignment (recorded on the board as #1 for @repo-state):\n\n@repo-state Inspect repository status and version.\n</SYSTEM_MESSAGE>`,
+        },
+      ].map((o) => JSON.stringify(o)).join('\n') + '\n'
+    )
+    const sParsed = await parseAgyFile(swarmPath, statOf(swarmPath))
+    assert.equal(sParsed.session.parentSessionId, parentId)
+    assert.equal(sParsed.session.agentRole, 'repo-state')
+    assert.equal(sParsed.session.title, 'Inspect repository status and version.')
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})

@@ -20,6 +20,7 @@ import type {
   TurnTimingRecord,
 } from '../../../domain/model'
 import { STEP_DELTA_CAP_MS } from '../../../domain/metrics'
+import { deriveCompactionCountFromRequests } from '../../../domain/retro-signals'
 import { LLM_STEP_CAP_MS, TOOL_STEP_CAP_MS, TURN_MAX_OPEN_GAP_MS } from '../../../domain/time-utils'
 import { parseTimestampMs, streamCompleteJsonlLines } from './jsonl-stream'
 import {
@@ -51,25 +52,99 @@ function num(v: unknown): number {
 
 function parseWorkspaceUri(raw: string | null | undefined): string | null {
   if (!raw) return null
-  let first = raw.trim()
-  if (first.startsWith('[')) {
+  const trimmed = raw.trim()
+  let candidates: string[]
+  if (trimmed.startsWith('[')) {
     try {
-      const arr = JSON.parse(first) as unknown
-      if (Array.isArray(arr) && typeof arr[0] === 'string') first = arr[0]
+      const arr = JSON.parse(trimmed) as unknown
+      if (!Array.isArray(arr)) return null
+      candidates = arr.filter((x): x is string => typeof x === 'string')
     } catch {
       return null
     }
-  } else if (first.includes(',')) {
-    first = first.split(',')[0].trim()
+  } else if (trimmed.includes(',')) {
+    candidates = trimmed.split(',').map((s) => s.trim()).filter(Boolean)
+  } else {
+    candidates = [trimmed]
   }
-  if (first.startsWith('file://')) {
+  const paths: string[] = []
+  for (const item of candidates) {
+    const u = item.trim()
+    if (!u) continue
+    let p: string | null = null
+    if (u.startsWith('file://')) {
+      try {
+        p = decodeURIComponent(new URL(u).pathname)
+      } catch {
+        p = u.slice('file://'.length)
+      }
+    } else if (u.startsWith('/')) {
+      p = u
+    }
+    if (p) paths.push(p)
+  }
+  if (paths.length === 0) return null
+  return paths.find((p) => !/\/orca\/chat-scratch(?:\/|$)/i.test(p)) ?? paths[0]
+}
+
+export function getAgyDbPathForTranscript(filePath: string): string | null {
+  const convId = extractConversationId(filePath)
+  const brainIdx = filePath.indexOf(`/brain/${convId}/`)
+  if (brainIdx < 0) return null
+  return path.join(filePath.slice(0, brainIdx), 'conversation_summaries.db')
+}
+
+export async function getAgyDbVersionKey(filePath: string): Promise<string | null> {
+  const dbPath = getAgyDbPathForTranscript(filePath)
+  if (!dbPath) return null
+  return getSqliteVersionKey(dbPath)
+}
+
+function unquoteAgyArg(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
     try {
-      return decodeURIComponent(new URL(first).pathname)
+      const parsed = JSON.parse(trimmed) as unknown
+      if (typeof parsed === 'string') {
+        const clean = parsed.trim()
+        return clean || null
+      }
     } catch {
-      return first.slice('file://'.length)
+      const clean = trimmed.slice(1, -1).trim()
+      return clean || null
     }
   }
-  return first.startsWith('/') ? first : null
+  return trimmed
+}
+
+function extractAgySubagentSystemAssignment(
+  content: unknown
+): { senderId: string; prompt: string; swarmRole: string | null } | null {
+  if (typeof content !== 'string' || !content.includes('[Message]') || !content.includes('sender=')) {
+    return null
+  }
+  const m = content.match(
+    /\[Message\]\s+[^\n]*?\bsender=([0-9a-f-]{8,64})\b[^\n]*?\bcontent=([\s\S]*?)(?:\n<\/SYSTEM_MESSAGE>|$)/i
+  )
+  if (!m) return null
+  const senderId = m[1].trim()
+  let prompt = m[2].trim()
+  if (!senderId || !prompt) return null
+  let swarmRole: string | null = null
+  const swarmM = prompt.match(
+    /^You have just started\.\s*Your assignment\s*\(recorded on the board as #\d+\s+for\s+@([a-zA-Z0-9_-]+)\)\s*:\s*/i
+  )
+  if (swarmM) {
+    swarmRole = swarmM[1].trim()
+    prompt = prompt.slice(swarmM[0].length).trim()
+    const dupMentionM = prompt.match(/^@[a-zA-Z0-9_-]+\s+/)
+    if (dupMentionM) {
+      prompt = prompt.slice(dupMentionM[0].length).trim()
+    }
+  }
+  return { senderId, prompt, swarmRole }
 }
 
 async function loadSummariesForDb(dbPath: string): Promise<Map<string, SummaryRow> | null> {
@@ -249,7 +324,13 @@ export async function parseAgyFile(
   const artifactsBytes = brainConvDir ? await measureBrainArtifactsBytes(brainConvDir) : 0
 
   const session: AgentSession = canAppend
-    ? { ...prev!.session, models: [...prev!.session.models], transcriptBytes: stat.size, artifactsBytes }
+    ? {
+        ...prev!.session,
+        models: [...prev!.session.models],
+        ...(prev!.session.subagentRoles ? { subagentRoles: { ...prev!.session.subagentRoles } } : {}),
+        transcriptBytes: stat.size,
+        artifactsBytes,
+      }
     : {
         provider: 'agy',
         sessionId: convId,
@@ -294,7 +375,13 @@ export async function parseAgyFile(
       )
     : []
   const carry: AgyCarryState = canAppend
-    ? { ...prev!.agyCarry!, openTurn: cloneAgyOpenTurn(prev!.agyCarry!.openTurn) }
+    ? {
+        ...prev!.agyCarry!,
+        openTurn: cloneAgyOpenTurn(prev!.agyCarry!.openTurn),
+        ...(prev!.agyCarry!.pendingSubagentRoles
+          ? { pendingSubagentRoles: [...prev!.agyCarry!.pendingSubagentRoles] }
+          : {}),
+      }
     : { lastTimestampMs: null, seq: 0, lastStepStatus: null, openTurn: null }
   const modelSet = new Set(session.models)
   let parseErrors = canAppend ? prev!.parseErrors : 0
@@ -302,6 +389,29 @@ export async function parseAgyFile(
   const readRes = await streamCompleteJsonlLines(filePath, startOffset, (o) => {
     if (typeof o.status === 'string' && o.status) {
       carry.lastStepStatus = o.status
+    }
+    const stepHasExitErr = typeof o.exit_code === 'number' && o.exit_code !== 0
+    const stepHasErrField = Boolean(o.error)
+    const stepStatusStr = typeof o.status === 'string' ? o.status : ''
+    const stepIsAbort = /abort|cancel/i.test(stepStatusStr)
+    const stepIsErr = stepHasExitErr || stepHasErrField || /error|fail|abort/i.test(stepStatusStr)
+    if (stepIsErr) {
+      carry.errorCount = (carry.errorCount ?? 0) + 1
+    }
+    if (stepIsAbort) {
+      carry.abortedCount = (carry.abortedCount ?? 0) + 1
+    }
+    if (o.type !== 'PLANNER_RESPONSE' || typeof o.exit_code === 'number') {
+      if (stepIsErr) {
+        carry.toolErrorCount = (carry.toolErrorCount ?? 0) + 1
+        const streak = (carry.curToolErrorStreak ?? 0) + 1
+        carry.curToolErrorStreak = streak
+        if (streak > (carry.consecutiveToolErrorMax ?? 0)) {
+          carry.consecutiveToolErrorMax = streak
+        }
+      } else if (o.type !== 'USER_INPUT' && o.type !== 'SYSTEM_MESSAGE') {
+        carry.curToolErrorStreak = 0
+      }
     }
     const ts = parseTimestampMs(o.created_at ?? o.timestamp)
     if (ts !== null) {
@@ -311,6 +421,7 @@ export async function parseAgyFile(
 
     if (o.type !== 'PLANNER_RESPONSE') {
       if (o.type === 'USER_INPUT') {
+        carry.hasUserInput = true
         if (!session.title) {
           const fallback = sanitizeSessionTitle(
             typeof o.content === 'string' ? o.content : typeof o.user_input === 'string' ? o.user_input : null
@@ -333,31 +444,64 @@ export async function parseAgyFile(
             models: [],
           }
         }
-      } else if (o.type === 'SYSTEM_MESSAGE' && ts !== null) {
-        if (carry.openTurn && ts - carry.openTurn.lastStepTs > TURN_MAX_OPEN_GAP_MS) {
-          const fin = finalizeAgyOpenTurn(carry.openTurn)
-          if (fin) completedTurns.push(fin)
-          carry.openTurn = null
-        }
-        if (!carry.openTurn) {
-          carry.openTurn = {
-            startedAt: ts,
-            lastStepTs: ts,
-            phaseStartTs: ts,
-            pendingPhase: 'llm',
-            llmMs: 0,
-            toolMs: 0,
-            inTurnWaitMs: 0,
-            models: [],
+      } else if (o.type === 'SYSTEM_MESSAGE') {
+        if (!carry.hasUserInput) {
+          const assigned = extractAgySubagentSystemAssignment(o.content)
+          if (assigned) {
+            if (!session.parentSessionId && assigned.senderId !== session.sessionId) {
+              session.parentSessionId = assigned.senderId
+            }
+            if (assigned.swarmRole && !session.agentRole) {
+              session.agentRole = assigned.swarmRole
+            }
+            if (!session.title && assigned.prompt) {
+              const subTitle = sanitizeSessionTitle(assigned.prompt)
+              if (subTitle) session.title = subTitle
+            }
           }
         }
-      } else if (o.type === 'GENERIC' && ts !== null && carry.openTurn) {
-        if (carry.openTurn.pendingPhase === 'llm') {
-          attributeAgyPhaseDelta(carry.openTurn, ts)
-          carry.openTurn.pendingPhase = 'tool'
-          carry.openTurn.phaseStartTs = ts
+        if (ts !== null) {
+          if (carry.openTurn && ts - carry.openTurn.lastStepTs > TURN_MAX_OPEN_GAP_MS) {
+            const fin = finalizeAgyOpenTurn(carry.openTurn)
+            if (fin) completedTurns.push(fin)
+            carry.openTurn = null
+          }
+          if (!carry.openTurn) {
+            carry.openTurn = {
+              startedAt: ts,
+              lastStepTs: ts,
+              phaseStartTs: ts,
+              pendingPhase: 'llm',
+              llmMs: 0,
+              toolMs: 0,
+              inTurnWaitMs: 0,
+              models: [],
+            }
+          }
         }
-        if (ts > carry.openTurn.lastStepTs) carry.openTurn.lastStepTs = ts
+      } else if (o.type === 'GENERIC') {
+        if (
+          typeof o.content === 'string' &&
+          o.content.includes('Created the following subagent:') &&
+          o.content.includes('"conversationId"') &&
+          carry.pendingSubagentRoles &&
+          carry.pendingSubagentRoles.length > 0
+        ) {
+          const cidM = o.content.match(/"conversationId"\s*:\s*"([0-9a-f-]{8,64})"/i)
+          const nextRole = carry.pendingSubagentRoles.shift() ?? ''
+          if (cidM && nextRole) {
+            if (!session.subagentRoles) session.subagentRoles = {}
+            session.subagentRoles[cidM[1]] = nextRole
+          }
+        }
+        if (ts !== null && carry.openTurn) {
+          if (carry.openTurn.pendingPhase === 'llm') {
+            attributeAgyPhaseDelta(carry.openTurn, ts)
+            carry.openTurn.pendingPhase = 'tool'
+            carry.openTurn.phaseStartTs = ts
+          }
+          if (ts > carry.openTurn.lastStepTs) carry.openTurn.lastStepTs = ts
+        }
       }
       if (ts !== null) carry.lastTimestampMs = ts
       return
@@ -367,6 +511,27 @@ export async function parseAgyFile(
     if (model) modelSet.add(model)
 
     const hasTools = Array.isArray(o.tool_calls) && o.tool_calls.length > 0
+    if (hasTools) {
+      let sawInvokeSubagent = false
+      for (const tc of o.tool_calls as unknown[]) {
+        if (!tc || typeof tc !== 'object') continue
+        const rec = tc as Record<string, unknown>
+        const args = rec.args && typeof rec.args === 'object' ? (rec.args as Record<string, unknown>) : null
+        if (rec.name === 'invoke_subagent') {
+          if (!sawInvokeSubagent) {
+            carry.pendingSubagentRoles = []
+            sawInvokeSubagent = true
+          }
+          const role = unquoteAgyArg(args?.Role) ?? unquoteAgyArg(args?.TypeName)
+          carry.pendingSubagentRoles!.push(role ?? '')
+          if (!session.agentRole) session.agentRole = 'coordinator'
+        } else if (rec.name === 'swarm') {
+          if (unquoteAgyArg(args?.action) === 'add' && !session.agentRole) {
+            session.agentRole = 'coordinator'
+          }
+        }
+      }
+    }
     const reqTs = ts ?? carry.lastTimestampMs ?? stat.mtimeMs
     const outTok = num(o.output_tokens)
 
@@ -447,6 +612,13 @@ export async function parseAgyFile(
 
   parseErrors += readRes.parseErrors
   session.models = [...modelSet]
+  session.signals = {
+    abortedCount: carry.abortedCount ?? 0,
+    errorCount: carry.errorCount ?? 0,
+    toolErrorCount: carry.toolErrorCount ?? 0,
+    consecutiveToolErrorMax: carry.consecutiveToolErrorMax ?? 0,
+    compactionCount: deriveCompactionCountFromRequests(requests),
+  }
   const derivedStatus = dbStatus ?? statusFromAgyStep(carry.lastStepStatus)
   if (derivedStatus) session.lastStatus = derivedStatus
 

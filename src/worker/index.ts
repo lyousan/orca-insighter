@@ -33,7 +33,9 @@ import {
   type PricingOverrideRule,
 } from '../domain/pricing'
 import { queryRequests, querySessions, type SessionLinkMeta } from '../domain/requests'
-import type { ParsedSessionFile } from '../domain/model'
+import { selectTopContextCandidateFiles } from '../domain/retro'
+import type { LinkConfidence, ParsedSessionFile } from '../domain/model'
+import { executeRetroQuery } from './retro-runner'
 import { analyzeSessionContext } from '../domain/session-context'
 import type {
   CatalogResponse,
@@ -60,14 +62,12 @@ import { OrcaCliCollector, type RawWorktreeInfo } from './collectors/orca-cli'
 import { getAgySqliteMode, probeAgySqliteMode } from './collectors/parsers/agy'
 import { PricingCatalogManager } from './collectors/pricing-catalog'
 import { WorktreeSpaceCollector } from './collectors/worktree-space'
-import { bodapiPreset } from './presets/bodapi'
-import { defaultPreset } from './presets/default'
 import { defaultGlobalDataDir, GlobalArchiveStore } from './store/global-store'
 import { defaultIndexRoots, IndexStore, type IndexRoots } from './store/index-store'
 import { LogWatcher, type WatchTarget } from './store/log-watcher'
 import { RuntimeTracker } from './store/runtime-tracker'
 
-const VERSION = '0.4.0'
+const VERSION = '0.5.0'
 const REFRESH_INTERVAL_MS = 30_000
 const BINDINGS_STORAGE_KEY = 'bindings:v1'
 const SPACE_HISTORY_STORAGE_KEY = 'spaceHistory:v1'
@@ -1107,13 +1107,17 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       const dispatchId = node.kind === 'dispatch' ? node.id.replace(/^disp:/, '') : null
       const source = node.linkSource === 'derived' ? 'env_or_meta' : node.linkSource
       const prev = sessionLinks.get(node.sessionId)
+      const nextRework = Math.max(prev?.reworkCount ?? 0, node.reworkCount + (node.isFollowUp ? 1 : 0))
+      const nextRetry = Math.max(prev?.retryCount ?? 0, node.isRetry ? 1 : 0)
       if (
         !prev ||
         prev.dispatchId !== dispatchId ||
         prev.taskId !== curTaskId ||
         prev.runId !== runId ||
         prev.confidence !== node.confidence ||
-        prev.linkSource !== source
+        prev.linkSource !== source ||
+        (prev.reworkCount ?? 0) !== nextRework ||
+        (prev.retryCount ?? 0) !== nextRetry
       ) {
         changed = true
       }
@@ -1123,6 +1127,8 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         runId,
         confidence: node.confidence,
         linkSource: source,
+        reworkCount: nextRework,
+        retryCount: nextRetry,
       })
       while (sessionLinks.size > 1000) {
         const first = sessionLinks.keys().next().value
@@ -1801,20 +1807,80 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       }
       const snap = await cli.getRunSnapshot(input.runId, Boolean(input.force))
       const graph = buildRunGraph(snap, getEffectiveFiles(), tracker.snapshot(), conf)
-      const mode = input.presetMode === 'bodapi' || input.presetMode === 'off' ? input.presetMode : 'auto'
-      const preset =
-        mode === 'off'
-          ? defaultPreset
-          : mode === 'bodapi'
-            ? bodapiPreset
-            : bodapiPreset.detect(snap, graph)
-              ? bodapiPreset
-              : defaultPreset
-      const enriched = preset.apply(graph, snap)
-      if (recordSessionLinksFromTree(enriched.run.runId, enriched.tree, null)) {
+      if (recordSessionLinksFromTree(graph.run.runId, graph.tree, null)) {
         store.markRequestsReset()
       }
-      return enriched
+      return graph
+    }),
+    orca.panels.handle('insight.retro', async (input) => {
+      if (store.lastScanAt === null) {
+        await startupReady
+      }
+      await ensureActiveWorkspaceFresh(false)
+      const q = input ?? {}
+      const subjectType = q.subjectType ?? (q.runId ? 'run' : q.sessionId ? 'session' : 'scope')
+      if (subjectType === 'scope' && (q.dateRange === '30d' || q.dateRange === 'all')) {
+        await ensureHistoryForRange(q.dateRange, q.dateRange === 'all' ? 200 : 500)
+      }
+      const allFiles = getEffectiveFiles()
+      const trackerSnapshot = tracker.snapshot()
+      return executeRetroQuery(q, {
+        allFiles,
+        pricing: getPricingEvalContext(),
+        sessionLinks: mergedSessionLinks(),
+        trackerSnapshot,
+        worktreeSpace,
+        defaultWorkspacePath: activeWorkspacePath,
+        defaultHistoryDays: historyDays,
+        indexedDays: store.indexedDays,
+        defaultLocale: effectiveLang(),
+        resolveScopeMeta: (rq) => resolveScopeMeta(rq),
+        shortWorkspaceLabel: (p) => shortPathName(p),
+        getRunGraph: async (runId, confFilter, force) => {
+          if (isSessionRunId(runId)) {
+            const sid = extractSessionIdFromRunId(runId)!
+            const graph = buildSessionSubagentGraph(sid, allFiles, trackerSnapshot, confFilter)
+            if (!graph) {
+              const err = new Error(`Session run not found: ${runId}`) as Error & { code: string }
+              err.code = 'not_found'
+              throw err
+            }
+            return graph
+          }
+          const snap = await cli.getRunSnapshot(runId, force)
+          const graph = buildRunGraph(snap, allFiles, trackerSnapshot, confFilter)
+          if (recordSessionLinksFromTree(graph.run.runId, graph.tree, null)) {
+            store.markRequestsReset()
+          }
+          return graph
+        },
+        sampleContexts: async (files, maxCount) => {
+          const out: SessionContextBreakdownResponse[] = []
+          for (const file of selectTopContextCandidateFiles(files, maxCount)) {
+            const cacheKey = `${file.filePath}|${file.mtimeMs}|${file.size}`
+            const cached = sessionCtxCache.get(cacheKey)
+            if (cached) {
+              sessionCtxCache.delete(cacheKey)
+              sessionCtxCache.set(cacheKey, cached)
+              out.push(cached)
+              continue
+            }
+            try {
+              const res = await analyzeSessionContext(file)
+              sessionCtxCache.set(cacheKey, res)
+              while (sessionCtxCache.size > 20) {
+                const oldest = sessionCtxCache.keys().next().value
+                if (oldest === undefined) break
+                sessionCtxCache.delete(oldest)
+              }
+              out.push(res)
+            } catch {
+              // Skip missing/rotated files gracefully
+            }
+          }
+          return out
+        },
+      })
     }),
     orca.panels.handle('insight.requests', async (input) => {
       if (store.lastScanAt === null) {

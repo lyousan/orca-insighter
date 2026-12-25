@@ -168,7 +168,8 @@ test('join builds 3-layer DAG, agy_sha256 exact match, subagent tree, anti-doubl
   assert.deepEqual(parseDepsField('["task_a","task_b"]'), ['task_a', 'task_b'])
   const meta = parseSpecMeta('<!-- meta: {"wave":4,"issue":1160,"round":2} -->', '[W4][#1160][Reviewer-R2] Audit')
   assert.equal(meta?.role, 'reviewer')
-  assert.equal(meta?.wave, 4)
+  assert.equal(meta?.group, 'W4')
+  assert.equal(meta?.workItem, '#1160')
   assert.equal(meta?.round, 2)
 
   const agyOrcaId = 'orca-sess-agy-001'
@@ -233,7 +234,16 @@ test('join builds 3-layer DAG, agy_sha256 exact match, subagent tree, anti-doubl
   assert.ok(graph.edges.some((e) => e.type === 'dep' && e.from === 'task:task_impl' && e.to === 'task:task_rev'))
   assert.ok(graph.edges.some((e) => e.type === 'subagent'))
 
-  // Subagent lane is emitted with its own tokens (no visual double-count vs parent dispatch lane)
+  // Root Run lane is pinned first with resolved provider, and subagent lane keeps its own tokens
+  const rootLane = graph.timeline.lanes[0]
+  assert.equal(rootLane.kind, 'run')
+  assert.equal(rootLane.nodeId, 'run:run_1')
+  assert.equal(rootLane.depth, 0)
+  assert.ok(rootLane.provider, 'Expected root Run lane to resolve agent provider')
+  assert.ok(graph.run.provider, 'Expected run metadata to include resolved agent provider')
+  const taskRoot = graph.tree.children.find((n) => n.id === 'task:task_root')
+  const taskImpl = taskRoot?.children.find((n) => n.id === 'task:task_impl')
+  assert.equal(taskImpl?.provider, 'codex', 'Expected task node to inherit primary dispatch provider')
   const revLane = graph.timeline.lanes.find((l) => l.nodeId === 'disp:ctx_rev')
   const subLane = graph.timeline.lanes.find((l) => l.nodeId === 'sub:agy:conv_agy_child')
   assert.ok(revLane && subLane)
@@ -434,4 +444,204 @@ test('standalone session subagent runs merge cleanly and build multi-level timel
   assert.equal(filtered!.tree.children.length, 0)
 
   assert.equal(buildSessionSubagentGraph('missing_id', [rootA], tracker.snapshot()), null)
+})
+
+test('buildRunGraph attaches coordinator-level native subagents under runNode and timeline lanes', () => {
+  const baseMs = Date.parse('2026-12-24T05:00:00.000Z')
+  const baseIso = '2026-12-24 05:00:00'
+  const creatorOrcaId = 'orca_coord_session_1'
+  const creatorHash = crypto.createHash('sha256').update(creatorOrcaId).digest('hex').slice(0, 32)
+  const coordFile = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'agy_coord_root',
+    session: {
+      orcaSessionId: `sha256_32:${creatorHash}`,
+      startedAt: baseMs,
+      endedAt: baseMs + 120_000,
+      cwd: '/workspace/demo-repo',
+    } as ParsedSessionFile['session'],
+  })
+  const coordSub = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'agy_coord_sub',
+    session: {
+      parentSessionId: 'agy_coord_root',
+      title: 'Coord Research Sub',
+      startedAt: baseMs + 10_000,
+      endedAt: baseMs + 60_000,
+      cwd: '/workspace/demo-repo',
+    } as ParsedSessionFile['session'],
+  })
+  const workerFile = makeSessionFile({
+    provider: 'codex',
+    sessionId: 'codex_worker_1',
+    session: {
+      startedAt: baseMs + 5_000,
+      endedAt: baseMs + 90_000,
+      cwd: '/workspace/demo-repo',
+    } as ParsedSessionFile['session'],
+  })
+  const tracker = new RuntimeTracker()
+  const graph = buildRunGraph(
+    {
+      run: { id: 'run_coord_sub', objective: 'Coordinator Subagents', created_at: baseIso, updated_at: '2026-12-24 05:02:00' },
+      tasks: [{ id: 'task_w1', run_id: 'run_coord_sub', parent_id: null, deps: '[]', task_title: 'Worker Task', status: 'completed', created_at: baseIso }],
+      workers: [{ dispatchId: 'ctx_w1', taskId: 'task_w1', runId: 'run_coord_sub', projection: { workspace: { id: 'p::/workspace/demo-repo' }, provider: { id: 'codex' } } }],
+      dispatchesByTask: new Map([
+        ['task_w1', { id: 'ctx_w1', task_id: 'task_w1', run_id: 'run_coord_sub', creator_orca_session_id: creatorOrcaId, dispatched_at: baseIso }],
+      ]),
+      workerDetailsByDispatch: new Map(),
+      gates: [],
+      warnings: [],
+    },
+    [coordFile, coordSub, workerFile],
+    tracker.snapshot(),
+    'all',
+    baseMs + 200_000
+  )
+
+  assert.equal(graph.tree.sessionId, 'agy_coord_root')
+  assert.equal(graph.summary.subagentCount, 1)
+  assert.ok(graph.tree.children.some((c) => c.kind === 'subagent' && c.sessionId === 'agy_coord_sub'))
+  const subLane = graph.timeline.lanes.find((l) => l.nodeId === 'sub:agy:agy_coord_sub')
+  assert.ok(subLane, 'Expected coordinator subagent lane in timeline')
+  assert.equal(subLane!.depth, 1)
+  assert.equal(subLane!.parentLaneId, 'run:run_coord_sub')
+  assert.equal(graph.summary.tokens, 5200 * 2) // worker + coordinator subagent (coordFile itself not double-added)
+  assertNoUndefinedValues(graph)
+})
+
+test('pickPrimaryAgyFile selects time-window-overlapping conversation over older high-request conversation in same hash dir', () => {
+  const baseMs = Date.parse('2026-12-24T06:00:00.000Z')
+  const baseIso = '2026-12-24 06:00:00'
+  const assigneeId = 'orca_shared_agy_dir'
+  const hash = crypto.createHash('sha256').update(assigneeId).digest('hex').slice(0, 32)
+  const manyOldReqs = Array.from({ length: 12 }, (_, i) => ({
+    requestId: `agy:old_conv:${i}`,
+    provider: 'agy' as const,
+    sessionId: 'old_conv',
+    timestamp: baseMs - 86_400_000 + i * 1000,
+    model: 'gemini-test',
+    inputTokens: 100,
+    outputTokens: 50,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    reasoningTokens: 0,
+    durationMs: 1000,
+    durationKind: 'step_delta' as const,
+    contextUsed: 100,
+    summary: 'step',
+  }))
+  const oldConv = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'old_conv',
+    session: {
+      orcaSessionId: `sha256_32:${hash}`,
+      startedAt: baseMs - 86_400_000,
+      endedAt: baseMs - 86_300_000,
+      cwd: '/workspace/demo-repo',
+    } as ParsedSessionFile['session'],
+    requests: manyOldReqs,
+  })
+  const curConv = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'cur_conv',
+    session: {
+      orcaSessionId: `sha256_32:${hash}`,
+      startedAt: baseMs + 5_000,
+      endedAt: baseMs + 60_000,
+      cwd: '/workspace/demo-repo',
+    } as ParsedSessionFile['session'],
+  })
+  const curSub = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'cur_sub',
+    session: {
+      parentSessionId: 'cur_conv',
+      startedAt: baseMs + 10_000,
+      endedAt: baseMs + 40_000,
+      cwd: '/workspace/demo-repo',
+    } as ParsedSessionFile['session'],
+  })
+  const tracker = new RuntimeTracker()
+  const graph = buildRunGraph(
+    {
+      run: { id: 'run_agy_win', objective: 'Window Match', created_at: baseIso, updated_at: '2026-12-24 06:02:00' },
+      tasks: [{ id: 'task_1', run_id: 'run_agy_win', parent_id: null, deps: '[]', task_title: 'Task 1', status: 'completed', created_at: baseIso }],
+      workers: [{ dispatchId: 'ctx_1', taskId: 'task_1', runId: 'run_agy_win', projection: { workspace: { id: 'p::/workspace/demo-repo' }, provider: { id: 'agy' } } }],
+      dispatchesByTask: new Map([
+        ['task_1', { id: 'ctx_1', task_id: 'task_1', run_id: 'run_agy_win', assignee_orca_session_id: assigneeId, dispatched_at: baseIso, completed_at: '2026-12-24 06:02:00' }],
+      ]),
+      workerDetailsByDispatch: new Map(),
+      gates: [],
+      warnings: [],
+    },
+    [oldConv, curConv, curSub],
+    tracker.snapshot(),
+    'all',
+    baseMs + 200_000
+  )
+
+  const dispNode = graph.tree.children[0].children[0]
+  assert.equal(dispNode.sessionId, 'cur_conv')
+  assert.equal(graph.summary.subagentCount, 1)
+  assert.ok(dispNode.children.some((c) => c.sessionId === 'cur_sub'))
+  assertNoUndefinedValues(graph)
+})
+
+test('buildSessionRunSummaries links legacy path-shaped Pi parentSessionId values', () => {
+  const baseMs = Date.parse('2026-12-24T07:00:00.000Z')
+  const parent = makeSessionFile({
+    provider: 'pi',
+    sessionId: '01a13021-cb63-74c5-8870-f1346baab220',
+    session: { startedAt: baseMs, endedAt: baseMs + 60_000, cwd: '/workspace/demo-repo' } as ParsedSessionFile['session'],
+  })
+  const child = makeSessionFile({
+    provider: 'pi',
+    sessionId: '01a13022-f64c-7791-8384-64355dcfce4e',
+    session: {
+      parentSessionId:
+        '/Users/demo/.pi/agent/sessions/--repo--/2026-10-12T12-41-23-555Z_01a13021-cb63-74c5-8870-f1346baab220.jsonl',
+      startedAt: baseMs + 10_000,
+      endedAt: baseMs + 40_000,
+      cwd: '/workspace/demo-repo',
+    } as ParsedSessionFile['session'],
+  })
+  const runs = buildSessionRunSummaries([parent, child])
+  assert.equal(runs.length, 1)
+  assert.equal(runs[0].runId, 'session:01a13021-cb63-74c5-8870-f1346baab220')
+  assert.equal(runs[0].subagentCount, 1)
+})
+
+test('buildSessionSubagentGraph propagates parent subagentRoles onto child nodes and marks parent coordinator', () => {
+  const baseMs = Date.parse('2026-12-25T02:00:00.000Z')
+  const parent = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'agy_p_roles',
+    session: {
+      title: 'Parent Task',
+      subagentRoles: { agy_c_role: 'Flow UI Auditor' },
+      startedAt: baseMs,
+      endedAt: baseMs + 60_000,
+      cwd: '/workspace/demo-repo',
+    } as ParsedSessionFile['session'],
+  })
+  const child = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'agy_c_role',
+    session: {
+      parentSessionId: 'agy_p_roles',
+      title: 'Check layout',
+      startedAt: baseMs + 5_000,
+      endedAt: baseMs + 30_000,
+      cwd: '/workspace/demo-repo',
+    } as ParsedSessionFile['session'],
+  })
+  const graph = buildSessionSubagentGraph('agy_p_roles', [parent, child], new RuntimeTracker().snapshot(), 'all', baseMs + 100_000)
+  assert.ok(graph)
+  assert.equal(graph!.tree.meta?.role, 'coordinator')
+  assert.equal(graph!.tree.children[0].meta?.role, 'Flow UI Auditor')
+  const subLane = graph!.timeline.lanes.find((l) => l.nodeId === 'sub:agy:agy_c_role')
+  assert.equal(subLane?.meta?.role, 'Flow UI Auditor')
+  assertNoUndefinedValues(graph)
 })

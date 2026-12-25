@@ -858,7 +858,13 @@
       .conf-dot.inferred { background: transparent; border: 1.5px solid var(--c-inferred); }
       .conf-dot.unlinked { background: var(--c-unlinked); }
 
-      .role-tag { flex: 0 0 auto; font-size: 9.5px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--fg) 9%, transparent); color: var(--fg); white-space: nowrap; }
+      .role-tag { flex: 0 0 auto; max-width: 96px; overflow: hidden; text-overflow: ellipsis; font-size: 9.5px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--fg) 9%, transparent); color: var(--fg); white-space: nowrap; }
+      .branch-node .role-tag { max-width: 68px; font-size: 8.5px; }
+      .role-tag.role-coord { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+      .role-tag.role-impl { background: color-mix(in srgb, var(--c-exact) 15%, transparent); color: var(--c-exact); }
+      .role-tag.role-review { background: color-mix(in srgb, var(--c-output) 16%, transparent); color: var(--c-output); }
+      .role-tag.role-fix { background: color-mix(in srgb, var(--lvl-warn) 18%, transparent); color: var(--lvl-warn); }
+      .role-tag.role-explore { background: color-mix(in srgb, var(--c-subagent) 16%, transparent); color: var(--c-subagent); }
       .rework-pill { flex: 0 0 auto; font-size: 9.5px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--c-output) 16%, transparent); color: var(--c-output); white-space: nowrap; }
       .rework-pill.err { background: color-mix(in srgb, var(--lvl-err) 16%, transparent); color: var(--lvl-err); }
       .rel-pill { flex: 0 0 auto; font-size: 9.5px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
@@ -1404,8 +1410,10 @@
       .req-pager { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 2px; font-size: 10.5px; color: var(--muted); }
 
       /* Bottom Detail Drawer */
-      .drawer-backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, 0.35); }
-      .drawer { position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; max-height: 60vh; overflow-y: auto; background: var(--surface-elev); border-top: 1px solid var(--border-strong); border-radius: 12px 12px 0 0; padding: 10px 12px 14px; box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.28); display: flex; flex-direction: column; gap: 8px; }
+      .drawer-backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, 0.38); opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.22s; }
+      .drawer-backdrop.open { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s; }
+      .drawer { position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; max-height: 60vh; overflow-y: auto; background: var(--surface-elev); border-top: 1px solid var(--border-strong); border-radius: 12px 12px 0 0; padding: 10px 12px 14px; box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.28); display: flex; flex-direction: column; gap: 8px; transform: translate3d(0, 100%, 0); opacity: 0; visibility: hidden; pointer-events: none; transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, visibility 0s linear 0.24s; will-change: transform, opacity; }
+      .drawer.open { transform: translate3d(0, 0, 0); opacity: 1; visibility: visible; pointer-events: auto; transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, visibility 0s linear 0s; }
       .drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
       .drawer-title { font-size: 12.5px; font-weight: 600; line-height: 1.35; word-break: break-word; flex: 1; }
       .drawer-badges { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -1455,16 +1463,40 @@
       .diff-del { color: var(--c-err); font-weight: 600; }
       .toast { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 60; padding: 5px 11px; border-radius: 999px; background: var(--fg); color: var(--bg); font-size: 11px; font-weight: 600; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3); pointer-events: none; }
 
-      /* Wave Retrospective Card */
-      .retro-card { gap: 0; border-color: color-mix(in srgb, var(--accent) 28%, var(--border)); }
-      .retro-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; user-select: none; min-width: 0; }
-      .retro-title-wrap { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }
-      .retro-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
-      .retro-kpi { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 5px 7px; display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-      .retro-kpi-k { font-size: 9.5px; color: var(--subtle); }
-      .retro-kpi-v { font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .retro-kpi-s { font-size: 9.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .preset-toggle { margin-left: auto; }
+      /* Semantic Meta Tags & Inline Flow Diagnostics Card */
+      .meta-tag { flex: 0 0 auto; font-size: 9px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--fg) 7%, transparent); color: var(--muted); white-space: nowrap; }
+      .meta-tag.group { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+      .meta-tag.work { background: color-mix(in srgb, var(--c-exact) 14%, transparent); color: var(--c-exact); }
+      .feed-item.is-root { border-color: color-mix(in srgb, var(--accent) 42%, var(--border)); background: color-mix(in srgb, var(--accent) 6%, var(--surface)); }
+      .tl-lane.is-root { border-left: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 5%, transparent); }
+      .root-lane-tag { flex: 0 0 auto; font-size: 10px; font-weight: 700; color: var(--accent); line-height: 1; }
+      .sess-health-row { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+      .sess-health-pill { font-size: 9px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--lvl-warn) 16%, transparent); color: var(--lvl-warn); white-space: nowrap; }
+      .sess-health-pill.err { background: color-mix(in srgb, var(--lvl-err) 16%, transparent); color: var(--lvl-err); }
+      .flow-retro-card { gap: 0; border-color: color-mix(in srgb, var(--accent) 28%, var(--border)); }
+      .flow-retro-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; user-select: none; min-width: 0; }
+      .flow-retro-title-wrap { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }
+      .flow-retro-badges { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; }
+      .flow-retro-body { display: flex; flex-direction: column; gap: 7px; padding-top: 6px; border-top: 1px solid var(--border); margin-top: 6px; }
+      .retro-finding-list { display: flex; flex-direction: column; gap: 5px; }
+      .retro-finding { border: 1px solid var(--border); border-left-width: 3px; border-radius: var(--radius-sm); padding: 5px 7px; background: var(--bg); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+      .retro-finding.sev-critical { border-left-color: var(--lvl-err); }
+      .retro-finding.sev-warn { border-left-color: var(--lvl-warn); }
+      .retro-finding.sev-info { border-left-color: var(--accent); }
+      .retro-finding-head { display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: wrap; }
+      .retro-sev-pill { font-size: 9px; font-weight: 700; padding: 1px 4px; border-radius: 3px; letter-spacing: 0.02em; text-transform: uppercase; flex: 0 0 auto; }
+      .retro-sev-pill.critical { background: color-mix(in srgb, var(--lvl-err) 18%, transparent); color: var(--lvl-err); }
+      .retro-sev-pill.warn { background: color-mix(in srgb, var(--lvl-warn) 18%, transparent); color: var(--lvl-warn); }
+      .retro-sev-pill.info { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+      .retro-finding-title { font-size: 10.5px; font-weight: 600; color: var(--fg); min-width: 0; }
+      .retro-finding-impact { margin-left: auto; font-size: 9.5px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+      .retro-finding-detail { font-size: 9.5px; color: var(--muted); line-height: 1.4; }
+      .retro-finding-sug { font-size: 9.5px; color: var(--fg); line-height: 1.4; }
+      .retro-ev-row { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
+      .retro-ev-chip { border: 1px solid var(--border); background: var(--surface); color: var(--accent); font: inherit; font-size: 9px; padding: 1px 5px; border-radius: 999px; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .retro-ev-chip:hover { background: var(--surface-hover); }
+      .retro-dim-scroll { display: flex; gap: 3px; flex-wrap: wrap; }
+      .retro-conf-note { font-size: 9.5px; padding: 4px 6px; border-radius: var(--radius-sm); border: 1px solid color-mix(in srgb, var(--lvl-warn) 45%, var(--border)); background: color-mix(in srgb, var(--lvl-warn) 10%, transparent); color: var(--fg); }
 
       /* Agent Access & Orchestration Best-Practice Card */
       .guide-card { gap: 0; border-color: color-mix(in srgb, var(--accent) 22%, var(--border)); }
@@ -1674,7 +1706,7 @@
       .sess-cost { font-size: 10px; color: var(--c-cost); font-weight: 600; }
 
       @media (prefers-reduced-motion: reduce) {
-        .collapsible, .dir-chev, .sub-chev, .req-card, .sess-card, .ov-card {
+        .collapsible, .dir-chev, .sub-chev, .req-card, .sess-card, .ov-card, .drawer, .drawer-backdrop {
           transition: none !important;
         }
         .req-card.is-new { animation: none !important; }
@@ -1762,7 +1794,6 @@
           </div>
           <div class="orch-row-2">
             <div id="ms-orch-conf-mount" class="ms-wrap"></div>
-            <button id="btn-preset-mode" class="chip" type="button" data-i18n-title="presetModeTitle" title="切换工作流复盘识别模式" style="height:24px;">复盘: 自动</button>
           </div>
         </div>
 
@@ -2074,32 +2105,24 @@
           <div id="sess-list" class="sess-list"></div>
         </section>
 
-        <!-- Shared header for Tree & Timeline: Run Summary + Retrospective Card -->
+        <!-- Shared header for Tree & Timeline: Run Summary + Inline Diagnostics -->
         <div id="orch-shared-head" class="orch-shared-head hidden">
           <div id="orch-run-strip" class="run-strip num" data-i18n="orchDetecting">正在检测当前工作区的编排记录…</div>
-          <div id="retro-card" class="card retro-card hidden">
-            <div id="retro-head" class="retro-head">
-              <div class="retro-title-wrap">
-                <span id="retro-chev" class="dir-chev">▸</span>
-                <span class="card-title" data-i18n="retroTitle">工作流复盘</span>
-                <span id="retro-scope-badge" class="badge num"></span>
+          <div id="flow-retro-card" class="card flow-retro-card hidden">
+            <div id="flow-retro-head" class="flow-retro-head">
+              <div class="flow-retro-title-wrap">
+                <span id="flow-retro-chev" class="dir-chev">▸</span>
+                <span class="card-title" data-i18n="flowRetroTitle">运行诊断</span>
+                <span id="flow-retro-summary" class="note num" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
               </div>
-              <span id="retro-match-badge" class="badge good num"></span>
+              <div id="flow-retro-badges" class="flow-retro-badges num"></div>
             </div>
-            <div id="retro-collapse" class="collapsible" aria-hidden="true" inert>
-              <div class="collapsible-inner retro-collapse-inner">
-                <div id="retro-body" style="display:flex;flex-direction:column;gap:6px;">
-                  <div id="retro-grid" class="retro-grid num"></div>
-                  <div class="card-head">
-                    <span class="note" data-i18n="retroDistLabel">消耗与轮次分布</span>
-                    <div class="dim-tabs" role="group" data-i18n-aria="retroDimAria" aria-label="复盘维度">
-                      <button class="dim-btn active" data-retrotab="matrix" type="button" data-i18n="retroTabMatrix">角色×模型</button>
-                      <button class="dim-btn" data-retrotab="role" type="button" data-i18n="retroTabRole">按角色</button>
-                      <button class="dim-btn" data-retrotab="ticket" type="button" data-i18n="retroTabTicket">按单号</button>
-                      <button class="dim-btn" data-retrotab="bottleneck" type="button" data-i18n="retroTabBottleneck">耗时瓶颈</button>
-                    </div>
-                  </div>
-                  <div id="retro-list" class="rank-list"></div>
+            <div id="flow-retro-collapse" class="collapsible" aria-hidden="true" inert>
+              <div class="collapsible-inner">
+                <div class="flow-retro-body">
+                  <div id="flow-retro-conf-note" class="retro-conf-note hidden"></div>
+                  <div id="flow-retro-findings" class="retro-finding-list"></div>
+                  <div id="flow-retro-code" class="note num hidden"></div>
                 </div>
               </div>
             </div>
@@ -2111,6 +2134,13 @@
           <div id="tl-overview" class="tl-overview num hidden">
             <div id="tl-ov-stats" class="tl-ov-stats"></div>
             <svg id="tl-ov-svg" class="tl-ov-svg" viewBox="0 0 300 18" preserveAspectRatio="none"></svg>
+          </div>
+          <div id="flow-breakdown-card" class="card flow-breakdown-card hidden">
+            <div class="card-head" style="flex-direction:column;align-items:stretch;gap:4px;">
+              <span class="card-title" data-i18n="retroBreakdownTitle">动态维度拆解</span>
+              <div id="flow-retro-dim-tabs" class="retro-dim-scroll" role="group" data-i18n-aria="retroDimAria" aria-label="复盘维度"></div>
+            </div>
+            <div id="flow-retro-dim-list" class="rank-list"></div>
           </div>
           <div class="card tree-card">
             <div class="flow-toolbar">
@@ -2221,16 +2251,6 @@
                 <button class="chip" type="button" data-preset-poll="60">60s</button>
                 <button class="chip" type="button" data-preset-poll="180">180s</button>
                 <button class="chip" type="button" data-preset-poll="300">300s</button>
-              </div>
-            </div>
-            <div class="setting-row">
-              <div class="setting-head">
-                <span class="setting-label" data-i18n="settingPresetLabel">工作流复盘识别模式</span>
-              </div>
-              <div class="dim-tabs" style="width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));" role="group" data-i18n-aria="settingPresetAria" aria-label="复盘模式">
-                <button class="dim-btn active" data-setpreset="auto" type="button" data-i18n="presetAutoOpt">自动识别</button>
-                <button class="dim-btn" data-setpreset="bodapi" type="button" data-i18n="presetBodapiOpt">bodapi 复盘</button>
-                <button class="dim-btn" data-setpreset="off" type="button" data-i18n="presetOffOpt">关闭</button>
               </div>
             </div>
             <div class="setting-row">
@@ -2350,7 +2370,7 @@
                 <div id="guide-body" class="guide-body">
                   <div class="guide-meta-list">
                     <span data-i18n-html="guideMcpHtml">MCP 服务：<code style="font-size:9.5px;">orca-insighter</code>（10 个只读工具，启动 Agent 自动挂载）</span>
-                    <span data-i18n-html="guideCliHtml">本地 CLI：<code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;catalog|overview|activity|sessions|context|runs|run|requests|space|storage&gt; --json</code></span>
+                    <span data-i18n-html="guideCliHtml">本地 CLI：<code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;catalog|overview|activity|sessions|context|runs|run|retro|requests|space|storage&gt; --json</code></span>
                   </div>
                   <pre id="guide-prompt-pre" class="guide-prompt-pre"></pre>
                   <div class="note" data-i18n="guideNote">可粘贴至 AGENTS.md / CLAUDE.md 或编排协调者 Prompt，避免 Agent 重复解析日志并提升精确关联率。</div>
@@ -2363,8 +2383,8 @@
     </div>
 
     <!-- Bottom Detail Drawer -->
-    <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
-    <aside id="drawer" class="drawer hidden" role="dialog" data-i18n-aria="drawerAria" aria-label="任务详情">
+    <div id="drawer-backdrop" class="drawer-backdrop" aria-hidden="true"></div>
+    <aside id="drawer" class="drawer" role="dialog" aria-hidden="true" inert data-i18n-aria="drawerAria" aria-label="任务详情">
       <div class="drawer-head">
         <div id="drawer-title" class="drawer-title">—</div>
         <button id="drawer-close" class="icon-btn" type="button" data-i18n-aria="drawerCloseAria" aria-label="关闭详情">×</button>
@@ -2441,10 +2461,6 @@
           sortDuration: '高耗时',
           sortCtxSpike: 'Ctx 突增',
           runPickerLabel: '编排记录',
-          presetModeTitle: '切换工作流复盘识别模式',
-          presetAuto: '复盘: 自动',
-          presetOn: '复盘: 开启',
-          presetOff: '复盘: 关闭',
           tokCardTitle: 'Tokens 消耗',
           cacheRateEmpty: '缓存率 —',
           cacheRateVal: '缓存率 {pct}%',
@@ -2531,7 +2547,6 @@
           orchSourceOrcaBadge: 'Orca',
           orchSourceSessionBadge: '子代理',
           orchLinkLabel: '日志关联：',
-          orchEnableRetro: '开启通用复盘',
           orchNoRunsWs: '当前工作区暂无编排记录（全局共 {total} 条）',
           orchNoRuns: '暂无编排记录',
           orchNoRunsPickerWs: '当前工作区暂无编排记录',
@@ -2542,33 +2557,47 @@
           orchSessionRunSublabel: '{date} · {agent} · {subs} 个子代理',
           orchLoadRunsFailed: '加载编排记录失败：{msg}',
           orchLoadGraphFailed: '加载编排详情失败：{msg}',
-          retroTitle: '工作流复盘',
-          retroScopeGeneric: '通用复盘',
-          retroMetricsGeneric: '通用指标',
-          retroDistLabel: '消耗与轮次分布',
+          flowRetroTitle: '运行诊断',
+          flowRetroHealthy: '健康',
+          flowRetroCritBadge: '{count} 严重',
+          flowRetroWarnBadge: '{count} 提醒',
+          flowRetroSummaryLine: '等待 {wait} · 返修 {rework} · 报错 {err} · 压缩 {compact}',
+          retroFindingsTitle: '诊断与改进线索',
+          retroFindingsEmpty: '未发现显著异常，各项指标均在默认参考门槛内。',
+          retroBreakdownTitle: '动态维度拆解',
           retroDimAria: '复盘维度',
-          retroTabMatrix: '角色×模型',
-          retroTabRole: '按角色',
-          retroTabTicket: '按单号',
-          retroTabBottleneck: '耗时瓶颈',
-          retroReworkTitle: '返修与重试',
-          retroReworkVal: '{fixer} 次返修 · {follow} 次续派',
-          retroReworkSub: '重试 {retry}',
-          retroMaxRound: ' · 最高第 {round} 轮',
-          retroReviewTitle: '审查统计',
-          retroReviewVal: '全量 {full} · 复审 {inc}',
-          retroReviewSub: '共 {total} 轮审查任务',
-          retroWaitTitle: '等待占比',
-          retroWaitSub: '工作 {active} / 总 {wall}',
-          retroTicketTitle: '涉及单号',
-          retroTicketVal: '{tickets} 单 · {markers} 标记',
-          retroPrCount: 'PR {count} 个',
-          retroNoPr: '无显式 PR 号',
-          retroRoleSub: '{pct}% · {tasks} 任务 · {dispatches} 次执行 · {active}',
-          retroTicketSub: '{tasks} 任务 · 返修 {rework} · 审查 {review}',
-          retroBottleneckSub: '工作 {active} · 等待 {wait}',
-          retroMatrixSub: '{pct}% · {dispatches} 次执行 · {active}',
-          retroEmpty: '暂无可展示的复盘明细。',
+          retroDimBottlenecks: '耗时瓶颈',
+          retroDimByAgent: '按 Agent',
+          retroDimByModel: '按模型',
+          retroDimTopSessions: '高耗会话',
+          retroDimRoleModelMatrix: '角色×模型',
+          retroDimByRole: '按角色',
+          retroDimByStage: '按阶段',
+          retroDimByWorkItem: '按工作项',
+          retroDimByGroup: '按分组',
+          retroSuggestionPrefix: '建议：',
+          retroAttrExact: '精确工作区',
+          retroAttrWindow: '区间近似',
+          retroAttrUncommitted: '仅未提交改动',
+          retroAttrUnavailable: '无 Git 统计',
+          retroCodeLine: '代码产出：{files} 文件 (+{ins}/-{del}) · {commits} 提交 · {attr}',
+          retroCodeRoi: ' · 每百行 {cost} / {tok}',
+          retroRowSub: '{pct}% · {count} 次 · Active {active} · Wall {wall}',
+          retroRowRework: ' · 返修 {count}',
+          retroEmpty: '暂无可展示的拆解明细。',
+          retroSevCritical: '严重',
+          retroSevWarn: '提醒',
+          retroSevInfo: '提示',
+          sessHealthRework: '返修 / 重试',
+          sessHealthToolErr: '工具报错',
+          sessHealthToolErrStreak: '{count} 次（连错 {streak}）',
+          sessHealthCompact: '上下文压缩',
+          sessHealthAbort: '异常中止',
+          sessHealthRole: '角色',
+          sessBadgeErr: '{count} 报错',
+          sessBadgeCompact: '{count} 压缩',
+          sessBadgeAbort: '{count} 中止',
+          sessBadgeRework: '{count} 返修',
           orchViewAria: '编排视图',
           viewDir: '目录树',
           viewBranch: '分支图',
@@ -2702,7 +2731,6 @@
           setSavedToast: '设置已保存：近 {days}d / 轮询 {poll}s',
           setRebuildDone: '已完成全量索引重建',
           setRebuildFailed: '重建失败：{msg}',
-          setPresetUpdated: '已更新复盘识别模式',
           setLangUpdated: '语言已切换',
           settingLangLabel: '显示语言',
           settingLangAria: '显示语言',
@@ -2714,11 +2742,6 @@
           settingDaysNote: '控制日志扫描与统计回溯范围；调大后会自动触发全量重建索引。',
           settingPollLabel: '工作区体积与 Diff 轮询（秒）',
           settingPollRange: '15–3600 秒',
-          settingPresetLabel: '工作流复盘识别模式',
-          settingPresetAria: '复盘模式',
-          presetAutoOpt: '自动识别',
-          presetBodapiOpt: 'bodapi 复盘',
-          presetOffOpt: '关闭',
           btnSaveApply: '保存并应用',
           btnRebuildIndex: '重建索引',
           settingGlobalStorageLabel: '启用全局持久化存储',
@@ -2800,7 +2823,7 @@
           btnCopyPrompt: '复制 Prompt',
           btnCopied: '已复制 ✓',
           guideMcpHtml: 'MCP 服务：<code style="font-size:9.5px;">orca-insighter</code>（10 个只读工具，启动 Agent 自动挂载）',
-          guideCliHtml: '本地 CLI：<code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;catalog|overview|activity|sessions|context|runs|run|requests|space|storage&gt; --json</code>',
+          guideCliHtml: '本地 CLI：<code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;catalog|overview|activity|sessions|context|runs|run|retro|requests|space|storage&gt; --json</code>',
           guideNote: '可粘贴至 AGENTS.md / CLAUDE.md 或编排协调者 Prompt，避免 Agent 重复解析日志并提升精确关联率。',
           toastCopiedPrompt: '已复制最佳实践 Prompt',
           toastCopyFailed: '复制失败，请展开后手动复制',
@@ -2808,10 +2831,6 @@
           toastExportSaved: '快照已导出',
           toastExportCancelled: '已取消导出',
           toastExportFailed: '导出失败：{msg}',
-          toastRetroOn: '已开启复盘视图',
-          toastRetroOff: '已关闭复盘视图',
-          toastRetroAutoFound: '自动识别到工作流复盘',
-          toastRetroAutoNone: '当前编排未含 Wave/bodapi 标记，再点一次可强制开启复盘',
           toastNoLinkedRun: '未找到关联的编排记录',
           toastNoMatchingTask: '当前编排记录中未找到对应任务',
           drawerAria: '任务详情',
@@ -2882,6 +2901,15 @@
           roleImplementer: '实现',
           roleReviewer: '审查',
           roleFixer: '返修',
+          roleExplorer: '探索',
+          roleResearcher: '调研',
+          rolePlanner: '规划',
+          roleTester: '测试',
+          roleVerifier: '验证',
+          roleAuditor: '审计',
+          roleDebugger: '调试',
+          roleArchitect: '架构',
+          roleWriter: '文档',
           roleOther: '其他',
           statusCompleted: '已完成',
           statusFailed: '失败',
@@ -2990,10 +3018,6 @@
           sortDuration: 'Duration',
           sortCtxSpike: 'Ctx Spike',
           runPickerLabel: 'Run',
-          presetModeTitle: 'Switch workflow retrospective mode',
-          presetAuto: 'Retro: Auto',
-          presetOn: 'Retro: On',
-          presetOff: 'Retro: Off',
           tokCardTitle: 'Token Usage',
           cacheRateEmpty: 'Cache hit —',
           cacheRateVal: 'Cache {pct}%',
@@ -3080,7 +3104,6 @@
           orchSourceOrcaBadge: 'Orca',
           orchSourceSessionBadge: 'Subagents',
           orchLinkLabel: 'Linkage: ',
-          orchEnableRetro: 'Enable retro',
           orchNoRunsWs: 'No orchestration runs in this workspace ({total} global)',
           orchNoRuns: 'No orchestration runs',
           orchNoRunsPickerWs: 'No runs in workspace',
@@ -3091,33 +3114,47 @@
           orchSessionRunSublabel: '{date} · {agent} · {subs} subagents',
           orchLoadRunsFailed: 'Failed to load runs: {msg}',
           orchLoadGraphFailed: 'Failed to load run graph: {msg}',
-          retroTitle: 'Workflow Retrospective',
-          retroScopeGeneric: 'General',
-          retroMetricsGeneric: 'General',
-          retroDistLabel: 'Usage & round breakdown',
-          retroDimAria: 'Retrospective dimension',
-          retroTabMatrix: 'Role×Model',
-          retroTabRole: 'Role',
-          retroTabTicket: 'Ticket',
-          retroTabBottleneck: 'Bottlenecks',
-          retroReworkTitle: 'Rework & Retries',
-          retroReworkVal: '{fixer} fixer · {follow} follow-up',
-          retroReworkSub: 'Retries {retry}',
-          retroMaxRound: ' · Max R{round}',
-          retroReviewTitle: 'Reviews',
-          retroReviewVal: 'Full {full} · Incr {inc}',
-          retroReviewSub: '{total} review tasks total',
-          retroWaitTitle: 'Wait Ratio',
-          retroWaitSub: 'Active {active} / Wall {wall}',
-          retroTicketTitle: 'Tickets',
-          retroTicketVal: '{tickets} tickets · {markers} tags',
-          retroPrCount: '{count} PRs',
-          retroNoPr: 'No explicit PR',
-          retroRoleSub: '{pct}% · {tasks} tasks · {dispatches} runs · {active}',
-          retroTicketSub: '{tasks} tasks · Rework {rework} · Review {review}',
-          retroBottleneckSub: 'Active {active} · Wait {wait}',
-          retroMatrixSub: '{pct}% · {dispatches} runs · {active}',
-          retroEmpty: 'No retrospective breakdown available.',
+          flowRetroTitle: 'Run Diagnostics',
+          flowRetroHealthy: 'Healthy',
+          flowRetroCritBadge: '{count} critical',
+          flowRetroWarnBadge: '{count} warn',
+          flowRetroSummaryLine: 'Wait {wait} · Rework {rework} · Err {err} · Compact {compact}',
+          retroFindingsTitle: 'Diagnostic Findings',
+          retroFindingsEmpty: 'No notable anomalies detected within built-in thresholds.',
+          retroBreakdownTitle: 'Dynamic Breakdowns',
+          retroDimAria: 'Breakdown dimension',
+          retroDimBottlenecks: 'Bottlenecks',
+          retroDimByAgent: 'By Agent',
+          retroDimByModel: 'By Model',
+          retroDimTopSessions: 'Top Sessions',
+          retroDimRoleModelMatrix: 'Role×Model',
+          retroDimByRole: 'By Role',
+          retroDimByStage: 'By Stage',
+          retroDimByWorkItem: 'By Work Item',
+          retroDimByGroup: 'By Group',
+          retroSuggestionPrefix: 'Action: ',
+          retroAttrExact: 'Exact worktree',
+          retroAttrWindow: 'Window approx',
+          retroAttrUncommitted: 'Uncommitted only',
+          retroAttrUnavailable: 'No Git data',
+          retroCodeLine: 'Code output: {files} files (+{ins}/-{del}) · {commits} commits · {attr}',
+          retroCodeRoi: ' · {cost} / {tok} per 100L',
+          retroRowSub: '{pct}% · {count} · Active {active} · Wall {wall}',
+          retroRowRework: ' · Rework {count}',
+          retroEmpty: 'No breakdown items available.',
+          retroSevCritical: 'Critical',
+          retroSevWarn: 'Warn',
+          retroSevInfo: 'Info',
+          sessHealthRework: 'Rework / Retry',
+          sessHealthToolErr: 'Tool Errors',
+          sessHealthToolErrStreak: '{count} (max streak {streak})',
+          sessHealthCompact: 'Compactions',
+          sessHealthAbort: 'Aborts',
+          sessHealthRole: 'Role',
+          sessBadgeErr: '{count} err',
+          sessBadgeCompact: '{count} cmp',
+          sessBadgeAbort: '{count} abort',
+          sessBadgeRework: '{count} rwk',
           orchViewAria: 'Flow view',
           viewDir: 'Tree',
           viewBranch: 'Graph',
@@ -3251,7 +3288,6 @@
           setSavedToast: 'Saved: {days}d window / {poll}s poll',
           setRebuildDone: 'Full index rebuild completed',
           setRebuildFailed: 'Rebuild failed: {msg}',
-          setPresetUpdated: 'Retrospective mode updated',
           setLangUpdated: 'Language updated',
           settingLangLabel: 'Display language',
           settingLangAria: 'Display language',
@@ -3263,11 +3299,6 @@
           settingDaysNote: 'Controls log scan lookback; increasing triggers a full index rebuild.',
           settingPollLabel: 'Workspace disk & diff poll (sec)',
           settingPollRange: '15–3600 sec',
-          settingPresetLabel: 'Workflow retrospective mode',
-          settingPresetAria: 'Retrospective mode',
-          presetAutoOpt: 'Auto-detect',
-          presetBodapiOpt: 'bodapi retro',
-          presetOffOpt: 'Off',
           btnSaveApply: 'Save & Apply',
           btnRebuildIndex: 'Rebuild Index',
           settingGlobalStorageLabel: 'Enable global persistent archive',
@@ -3349,7 +3380,7 @@
           btnCopyPrompt: 'Copy Prompt',
           btnCopied: 'Copied ✓',
           guideMcpHtml: 'MCP server: <code style="font-size:9.5px;">orca-insighter</code> (10 read-only tools, auto-mounted for agents)',
-          guideCliHtml: 'Local CLI: <code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;catalog|overview|activity|sessions|context|runs|run|requests|space|storage&gt; --json</code>',
+          guideCliHtml: 'Local CLI: <code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;catalog|overview|activity|sessions|context|runs|run|retro|requests|space|storage&gt; --json</code>',
           guideNote: 'Paste into AGENTS.md / CLAUDE.md or coordinator prompts to avoid re-parsing logs and maximize exact linkage.',
           toastCopiedPrompt: 'Best-practice prompt copied',
           toastCopyFailed: 'Copy failed; expand and copy manually',
@@ -3357,10 +3388,6 @@
           toastExportSaved: 'Snapshot exported',
           toastExportCancelled: 'Export cancelled',
           toastExportFailed: 'Export failed: {msg}',
-          toastRetroOn: 'Retrospective view enabled',
-          toastRetroOff: 'Retrospective view disabled',
-          toastRetroAutoFound: 'Detected workflow retrospective',
-          toastRetroAutoNone: 'No Wave/bodapi tags found; click again to force retro view',
           toastNoLinkedRun: 'No linked orchestration run found',
           toastNoMatchingTask: 'No matching task in current run',
           drawerAria: 'Task details',
@@ -3431,6 +3458,15 @@
           roleImplementer: 'Impl',
           roleReviewer: 'Review',
           roleFixer: 'Fixer',
+          roleExplorer: 'Explore',
+          roleResearcher: 'Research',
+          rolePlanner: 'Plan',
+          roleTester: 'Test',
+          roleVerifier: 'Verify',
+          roleAuditor: 'Audit',
+          roleDebugger: 'Debug',
+          roleArchitect: 'Arch',
+          roleWriter: 'Docs',
           roleOther: 'Other',
           statusCompleted: 'Done',
           statusFailed: 'Failed',
@@ -3617,10 +3653,11 @@
         spaceView: 'space',
         spaceViewTouched: false,
         toastTimer: null,
-        // Workflow retrospective state
-        presetMode: 'auto',
-        retroCollapsed: true,
-        retroTab: 'matrix',
+        // Inline Flow diagnostics state
+        flowRetroCollapsed: true,
+        flowRetroDim: 'bottlenecks',
+        flowRetroSeq: 0,
+        lastFlowRetro: null,
         // Pricing settings state
         pricingData: null,
         pricingSyncing: false,
@@ -4196,12 +4233,35 @@
       }
 
       function roleLabel(role) {
-        if (role === 'coordinator') return t('roleCoordinator')
-        if (role === 'implementer') return t('roleImplementer')
-        if (role === 'reviewer') return t('roleReviewer')
-        if (role === 'fixer') return t('roleFixer')
-        if (role === 'other') return t('roleOther')
-        return role || ''
+        if (!role) return ''
+        const r = String(role).toLowerCase()
+        if (r === 'coordinator') return t('roleCoordinator')
+        if (r === 'implementer') return t('roleImplementer')
+        if (r === 'reviewer') return t('roleReviewer')
+        if (r === 'fixer') return t('roleFixer')
+        if (r === 'explorer' || r === 'explore') return t('roleExplorer')
+        if (r === 'researcher' || r === 'research') return t('roleResearcher')
+        if (r === 'planner') return t('rolePlanner')
+        if (r === 'tester') return t('roleTester')
+        if (r === 'verifier') return t('roleVerifier')
+        if (r === 'auditor') return t('roleAuditor')
+        if (r === 'debugger') return t('roleDebugger')
+        if (r === 'architect') return t('roleArchitect')
+        if (r === 'writer') return t('roleWriter')
+        if (r === 'other') return t('roleOther')
+        return String(role)
+      }
+
+      function roleTagClass(role) {
+        const r = String(role || '').toLowerCase()
+        if (r === 'coordinator' || r === 'lead') return 'role-tag role-coord'
+        if (r === 'implementer' || r === 'coder') return 'role-tag role-impl'
+        if (r === 'reviewer' || r === 'auditor' || r === 'verifier' || r === 'tester') return 'role-tag role-review'
+        if (r === 'fixer' || r === 'debugger') return 'role-tag role-fix'
+        if (r === 'explorer' || r === 'explore' || r === 'researcher' || r === 'research' || r === 'planner' || r === 'architect') {
+          return 'role-tag role-explore'
+        }
+        return 'role-tag'
       }
 
       function statusLabel(status) {
@@ -5309,6 +5369,8 @@
         state.wtLoadedPath = ''
         state.lastOverview = null
         state.lastActivity = null
+        state.lastFlowRetro = null
+        hideFlowRetroCards()
       }
 
       function reloadForScopeChange() {
@@ -7033,6 +7095,7 @@
                 retryOf: d.retryOf || node.retryOf,
                 waitingOnHuman: d.waitingOnHuman || node.waitingOnHuman,
                 subtitle: d.subtitle || node.subtitle,
+                meta: d.meta && node.meta ? { ...node.meta, ...d.meta } : d.meta || node.meta,
                 _mergedDispatchId: d.id,
                 _rawParentTaskId: node.parentId && node.parentId.startsWith('task:') ? node.parentId : null,
                 _edgeKind: 'run',
@@ -7051,8 +7114,11 @@
                   children: annotateSubagents(d.children),
                 }
               })
+              const primaryDisp = disps.find((d) => d.provider) || disps[0]
               item = {
                 ...node,
+                provider: node.provider || (primaryDisp && primaryDisp.provider) || undefined,
+                model: node.model || (primaryDisp && primaryDisp.model) || undefined,
                 _rawParentTaskId: node.parentId && node.parentId.startsWith('task:') ? node.parentId : null,
                 _edgeKind: 'run',
                 children: attempts,
@@ -7147,10 +7213,11 @@
             }
           }
 
+          const rootSubagents = annotateSubagents((rawRun.children || []).filter((c) => c.kind === 'subagent'))
           topoRoot = {
             ...rawRun,
             _edgeKind: 'run',
-            children: rootTasks,
+            children: [...rootSubagents, ...rootTasks],
           }
         }
 
@@ -7225,29 +7292,15 @@
           t('orchRunStrip', { tasks: s.taskCount, tokens: fmtTokens(s.tokens), wall: fmtDuration(s.wallMs) }) +
           (s.subagentCount > 0 ? t('orchRunStripSub', { count: s.subagentCount }) : '') +
           (reworkTotal > 0 ? t('orchRunStripRework', { count: reworkTotal }) : '')
-        const showInlineRetro = state.presetMode === 'auto' && !graph.retrospective
         const line2 =
           `<span style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">` +
           `<span>${escHtml(t('orchLinkLabel'))}</span>` +
           `<span style="display:inline-flex;align-items:center;gap:3px;"><span class="conf-dot exact"></span>${escHtml(t('confShortExact'))} ${s.exactCount}</span>` +
           `<span style="display:inline-flex;align-items:center;gap:3px;"><span class="conf-dot inferred"></span>${escHtml(t('confShortInferred'))} ${s.inferredCount}</span>` +
           `<span style="display:inline-flex;align-items:center;gap:3px;"><span class="conf-dot unlinked"></span>${escHtml(t('confUnlinked'))} ${s.unlinkedCount}</span>` +
-          `</span>` +
-          (showInlineRetro ? `<button id="btn-enable-retro-inline" class="btn-xs" type="button">${escHtml(t('orchEnableRetro'))}</button>` : '')
+          `</span>`
         $('orch-run-strip').innerHTML =
           `<div class="run-strip-line"><span>${escHtml(line1)}</span></div><div class="run-strip-line">${line2}</div>`
-        const inlineBtn = $('btn-enable-retro-inline')
-        if (inlineBtn) {
-          inlineBtn.addEventListener('click', () => {
-            state.presetMode = 'bodapi'
-            state.retroCollapsed = false
-            state.retroTab = 'bottleneck'
-            syncPresetButtons()
-            document.querySelectorAll('.dim-btn[data-retrotab]').forEach((b) => b.classList.toggle('active', b.dataset.retrotab === 'bottleneck'))
-            if (window.orca && orca.storage) void orca.storage.set('ui:presetMode', 'bodapi').catch(() => {})
-            void loadRunGraph(false, t('toastRetroOn'))
-          })
-        }
       }
 
       // ---------- Tree View 1: IDE Directory Tree ----------
@@ -7339,12 +7392,39 @@
           l1.appendChild(seq)
         }
 
-        const rLabel = node.presetMeta && node.presetMeta.role ? roleLabel(node.presetMeta.role) : ''
-        if (rLabel && node.kind === 'task') {
-          const rp = document.createElement('span')
-          rp.className = 'role-tag'
-          rp.textContent = rLabel
-          l1.appendChild(rp)
+        if (node.meta) {
+          if (node.meta.group !== undefined) {
+            const gt = document.createElement('span')
+            gt.className = 'meta-tag group num'
+            gt.textContent = String(node.meta.group)
+            l1.appendChild(gt)
+          }
+          if (node.meta.role) {
+            const rp = document.createElement('span')
+            const rl = roleLabel(node.meta.role)
+            rp.className = roleTagClass(node.meta.role)
+            rp.textContent = rl
+            rp.title = rl
+            l1.appendChild(rp)
+          }
+          if (node.meta.workItem !== undefined) {
+            const wt = document.createElement('span')
+            wt.className = 'meta-tag work num'
+            wt.textContent = String(node.meta.workItem)
+            l1.appendChild(wt)
+          }
+          if (node.meta.stage && node.meta.stage !== node.meta.role) {
+            const stg = document.createElement('span')
+            stg.className = 'meta-tag'
+            stg.textContent = String(node.meta.stage)
+            l1.appendChild(stg)
+          }
+          if (node.meta.round !== undefined) {
+            const rd = document.createElement('span')
+            rd.className = 'seq-tag num'
+            rd.textContent = `R${node.meta.round}`
+            l1.appendChild(rd)
+          }
         }
 
         const title = document.createElement('span')
@@ -7678,6 +7758,20 @@
             sq.textContent = n._seq
             top.appendChild(sq)
           }
+          if (n.meta && n.meta.group !== undefined) {
+            const gt = document.createElement('span')
+            gt.className = 'meta-tag group num'
+            gt.textContent = String(n.meta.group)
+            top.appendChild(gt)
+          }
+          if (n.meta && n.meta.role) {
+            const rp = document.createElement('span')
+            const rl = roleLabel(n.meta.role)
+            rp.className = roleTagClass(n.meta.role)
+            rp.textContent = rl
+            rp.title = rl
+            top.appendChild(rp)
+          }
           const tEl = document.createElement('span')
           tEl.className = 'branch-node-title'
           tEl.textContent = n._dispLabel ? `${n._dispLabel}` : branchTitle
@@ -7878,7 +7972,9 @@
       // ---------- Timeline: Activity Overview + Dual Views (时间流 | 甘特图) ----------
       function computeConcurrencyMetrics(lanes, minMs, maxMs) {
         const events = []
+        const isSkippedRun = (l) => l.kind === 'run' && lanes.length > 1 && !(l.segments || []).some((s) => s.kind === 'active')
         for (const l of lanes) {
+          if (isSkippedRun(l)) continue
           for (const s of l.segments || []) {
             if (s.kind === 'active' && s.endMs > s.startMs) {
               events.push([s.startMs, 1], [s.endMs, -1])
@@ -7896,6 +7992,7 @@
         const bins = new Array(BINS).fill(0)
         const span = Math.max(1000, maxMs - minMs)
         for (const l of lanes) {
+          if (isSkippedRun(l)) continue
           for (const s of l.segments || []) {
             if (s.kind !== 'active') continue
             const i0 = Math.max(0, Math.floor(((s.startMs - minMs) / span) * BINS))
@@ -8064,7 +8161,11 @@
         }
         const roots = rawLanes
           .filter((l) => !(l.kind === 'subagent' && l.parentLaneId && byId.has(l.parentLaneId)))
-          .sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity))
+          .sort((a, b) => {
+            if (a.kind === 'run' && b.kind !== 'run') return -1
+            if (b.kind === 'run' && a.kind !== 'run') return 1
+            return (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity)
+          })
         const ordered = []
         const visited = new Set()
         const visit = (lane, ganttDepth) => {
@@ -8082,7 +8183,7 @@
         }
         let seq = 0
         for (const l of ordered) {
-          if (l.kind !== 'subagent') {
+          if (l.kind !== 'subagent' && l.kind !== 'run') {
             seq++
             l._seq = `#${seq}`
           } else {
@@ -8106,14 +8207,15 @@
 
         let prevEnd = null
         for (const lane of lanes) {
-          if (prevEnd !== null && lane.startedAt !== null && lane.startedAt - prevEnd >= 300_000) {
+          const isRoot = lane.kind === 'run'
+          if (!isRoot && prevEnd !== null && lane.startedAt !== null && lane.startedAt - prevEnd >= 300_000) {
             const gap = document.createElement('div')
             gap.className = 'feed-gap num'
             gap.textContent = t('feedGap', { dur: fmtDuration(lane.startedAt - prevEnd) })
             feed.appendChild(gap)
           }
-          const isParallel = Boolean(prevEnd !== null && lane.startedAt !== null && lane.startedAt < prevEnd - 1000)
-          if (lane.endedAt !== null && (prevEnd === null || lane.endedAt > prevEnd)) prevEnd = lane.endedAt
+          const isParallel = Boolean(!isRoot && prevEnd !== null && lane.startedAt !== null && lane.startedAt < prevEnd - 1000)
+          if (!isRoot && lane.endedAt !== null && (prevEnd === null || lane.endedAt > prevEnd)) prevEnd = lane.endedAt
 
           const node = state.nodeById.get(lane.nodeId)
           const isSub = lane.kind === 'subagent'
@@ -8122,7 +8224,7 @@
           )
           const isRel = !isSel && (rel.upstream.has(lane.nodeId) || rel.downstream.has(lane.nodeId))
           const el = document.createElement('div')
-          el.className = 'feed-item' + (isSub ? ' is-subagent' : '') + (isSel ? ' selected' : isRel ? ' related' : '')
+          el.className = 'feed-item' + (isRoot ? ' is-root' : '') + (isSub ? ' is-subagent' : '') + (isSel ? ' selected' : isRel ? ' related' : '')
           el.dataset.nodeId = lane.nodeId
           el.dataset.rawId = node ? node.id : lane.nodeId
           const dispTitle = localizeJoinTitle(lane.title)
@@ -8141,33 +8243,51 @@
 
           const top = document.createElement('div')
           top.className = 'feed-top'
-          if (isSub) {
+          if (isRoot) {
+            const rootTag = document.createElement('span')
+            rootTag.className = 'root-lane-tag'
+            rootTag.textContent = '◈'
+            top.appendChild(rootTag)
+          } else if (isSub) {
             const subTag = document.createElement('span')
             subTag.className = 'sub-lane-tag'
             subTag.textContent = `✦ ${t('sessSubBadge')}`
             top.appendChild(subTag)
           }
-          const pmRole = !isSub && lane.presetMeta && lane.presetMeta.role ? roleLabel(lane.presetMeta.role) : ''
+          if (lane.meta && lane.meta.group !== undefined) {
+            const gt = document.createElement('span')
+            gt.className = 'meta-tag group num'
+            gt.textContent = String(lane.meta.group)
+            top.appendChild(gt)
+          }
+          const pmRole = lane.meta && lane.meta.role ? roleLabel(lane.meta.role) : ''
           if (pmRole) {
             const rp = document.createElement('span')
-            rp.className = 'role-tag'
+            rp.className = roleTagClass(lane.meta.role)
             rp.textContent = pmRole
+            rp.title = pmRole
             top.appendChild(rp)
+          }
+          if (lane.meta && lane.meta.workItem !== undefined) {
+            const wt = document.createElement('span')
+            wt.className = 'meta-tag work num'
+            wt.textContent = String(lane.meta.workItem)
+            top.appendChild(wt)
+          }
+          if (lane.meta && lane.meta.stage && lane.meta.stage !== lane.meta.role) {
+            const stg = document.createElement('span')
+            stg.className = 'meta-tag'
+            stg.textContent = String(lane.meta.stage)
+            top.appendChild(stg)
           }
           const title = document.createElement('span')
           title.className = 'feed-title'
           title.textContent = lane._seq ? `${lane._seq} ${dispTitle}` : dispTitle
           top.appendChild(title)
-          if (lane.presetMeta && lane.presetMeta.wave !== undefined) {
-            const wTag = document.createElement('span')
-            wTag.className = 'seq-tag num'
-            wTag.textContent = `W${lane.presetMeta.wave}`
-            top.appendChild(wTag)
-          }
-          if (lane.presetMeta && lane.presetMeta.round !== undefined) {
+          if (lane.meta && lane.meta.round !== undefined) {
             const rdTag = document.createElement('span')
             rdTag.className = 'seq-tag num'
-            rdTag.textContent = `R${lane.presetMeta.round}`
+            rdTag.textContent = `R${lane.meta.round}`
             top.appendChild(rdTag)
           }
           if (isParallel) {
@@ -8336,12 +8456,13 @@
         box.addEventListener('mouseleave', () => hoverLine.classList.add('hidden'))
 
         for (const lane of lanes) {
+          const isRoot = lane.kind === 'run'
           const isSub = lane.kind === 'subagent'
           const isSel = Boolean(selectedLane && selectedLane.nodeId === lane.nodeId)
           const isUp = rel.upstream.has(lane.nodeId)
           const isDown = rel.downstream.has(lane.nodeId)
           const el = document.createElement('div')
-          el.className = 'tl-lane' + (isSub ? ' is-subagent' : '') + (isSel ? ' selected' : isUp || isDown ? ' related' : '')
+          el.className = 'tl-lane' + (isRoot ? ' is-root' : '') + (isSub ? ' is-subagent' : '') + (isSel ? ' selected' : isUp || isDown ? ' related' : '')
           el.dataset.nodeId = lane.nodeId
 
           const top = document.createElement('div')
@@ -8352,15 +8473,23 @@
             const padPx = Math.min(lane._ganttDepth || lane.depth || 1, 3) * 12
             title.style.paddingLeft = padPx + 'px'
           }
-          const gRole = !isSub && lane.presetMeta && lane.presetMeta.role ? roleLabel(lane.presetMeta.role) : ''
-          const gRoleHtml = gRole ? `<span class="role-tag">${escHtml(gRole)}</span>` : ''
-          const leadTagHtml = isSub
-            ? `<span class="sub-lane-tag">✦</span>`
-            : `<span class="seq-tag num">${escHtml(lane._seq)}</span>`
+          const gGroupHtml = lane.meta && lane.meta.group !== undefined ? `<span class="meta-tag group num">${escHtml(String(lane.meta.group))}</span>` : ''
+          const gRole = lane.meta && lane.meta.role ? roleLabel(lane.meta.role) : ''
+          const gRoleHtml = gRole
+            ? `<span class="${roleTagClass(lane.meta.role)}" title="${escHtml(gRole)}">${escHtml(gRole)}</span>`
+            : ''
+          const gWorkHtml = lane.meta && lane.meta.workItem !== undefined ? `<span class="meta-tag work num">${escHtml(String(lane.meta.workItem))}</span>` : ''
+          const leadTagHtml = isRoot
+            ? `<span class="root-lane-tag">◈</span>`
+            : isSub
+              ? `<span class="sub-lane-tag">✦</span>`
+              : `<span class="seq-tag num">${escHtml(lane._seq)}</span>`
           title.innerHTML =
             leadTagHtml +
             `<span class="conf-dot ${lane.confidence}"></span>` +
+            gGroupHtml +
             gRoleHtml +
+            gWorkHtml +
             agentTagHtml(lane.provider, '', false) +
             `<span style="overflow:hidden;text-overflow:ellipsis">${escHtml(localizeJoinTitle(lane.title))}</span>`
           const rightPartsHtml = []
@@ -8556,10 +8685,14 @@
         }
 
         if (state.tlView === 'feed') {
-          const feedLanes = baseLanes.sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity))
+          const feedLanes = baseLanes.sort((a, b) => {
+            if (a.kind === 'run' && b.kind !== 'run') return -1
+            if (b.kind === 'run' && a.kind !== 'run') return 1
+            return (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity)
+          })
           let seq = 0
           for (const l of feedLanes) {
-            if (l.kind !== 'subagent') {
+            if (l.kind !== 'subagent' && l.kind !== 'run') {
               seq++
               l._seq = `#${seq}`
             } else {
@@ -8609,7 +8742,8 @@
             $('orch-run-strip').textContent = state.activeWorkspacePath
               ? t('orchNoRunsWs', { total: state.totalRunsCount })
               : t('orchNoRuns')
-            $('retro-card').classList.add('hidden')
+            state.lastFlowRetro = null
+            hideFlowRetroCards()
             renderFlowDurationOverview()
             renderTreeView()
             renderTimeline(null)
@@ -8627,7 +8761,7 @@
             value: state.selectedRunId,
             items: buildRunSelectItems(state.runs),
           })
-          if (state.selectedRunId) await loadRunGraph(force)
+          if (state.selectedRunId && state.tab === 'flow') await loadRunGraph(force)
         } catch (err) {
           if (seq !== state.runsSeq) return
           $('tree-root').innerHTML = `<div class="empty-state">${escHtml(t('orchLoadRunsFailed', { msg: err && err.message ? err.message : String(err) }))}</div>`
@@ -8636,123 +8770,255 @@
         }
       }
 
-      function presetModeLabel(mode) {
-        if (mode === 'bodapi') return t('presetOn')
-        if (mode === 'off') return t('presetOff')
-        return t('presetAuto')
+      // ---------- Inline Flow Diagnostics & Dynamic Breakdowns ----------
+      function retroDimLabel(key) {
+        const map = {
+          bottlenecks: 'retroDimBottlenecks',
+          byAgent: 'retroDimByAgent',
+          byModel: 'retroDimByModel',
+          topSessions: 'retroDimTopSessions',
+          roleModelMatrix: 'retroDimRoleModelMatrix',
+          byRole: 'retroDimByRole',
+          byStage: 'retroDimByStage',
+          byWorkItem: 'retroDimByWorkItem',
+          byGroup: 'retroDimByGroup',
+        }
+        return t(map[key] || key)
       }
 
-      function renderRetrospective(graph) {
-        const card = $('retro-card')
-        const r = graph.retrospective
-        if (!r) {
-          card.classList.add('hidden')
+      function retroAttrLabel(attr) {
+        if (attr === 'exact_worktree') return t('retroAttrExact')
+        if (attr === 'worktree_window') return t('retroAttrWindow')
+        if (attr === 'uncommitted_only') return t('retroAttrUncommitted')
+        return t('retroAttrUnavailable')
+      }
+
+      function retroSevLabel(sev) {
+        if (sev === 'critical') return t('retroSevCritical')
+        if (sev === 'warn') return t('retroSevWarn')
+        return t('retroSevInfo')
+      }
+
+      function jumpFromFlowRetroEvidence(ev) {
+        if (!ev) return
+        if (ev.nodeId && state.nodeById.has(ev.nodeId)) {
+          const target = state.nodeById.get(ev.nodeId)
+          state.selectedNodeId = target.id
+          if (state.flowMode !== 'timeline') {
+            let p = state.displayParentById.get(state.selectedNodeId)
+            while (p) {
+              state.dirExpanded.add(p)
+              state.branchCollapsed.delete(p)
+              p = state.displayParentById.get(p)
+            }
+            renderTreeView()
+          } else {
+            updateTimelineSelectionInPlace()
+          }
+          openDrawer(target)
+          return
+        }
+        if (ev.sessionId) {
+          state.reqSessionIds = [ev.sessionId]
+          state.reqSourceLabel = ev.label || ev.sessionId.slice(0, 8)
+          state.reqLoaded = false
+          switchTab('requests')
+          void loadRequests(false)
+        }
+      }
+
+      function hideFlowRetroCards() {
+        const retroCard = $('flow-retro-card')
+        if (retroCard) retroCard.classList.add('hidden')
+        const bdCard = $('flow-breakdown-card')
+        if (bdCard) bdCard.classList.add('hidden')
+      }
+
+      function renderFlowRetroCard(report) {
+        const card = $('flow-retro-card')
+        const bdCard = $('flow-breakdown-card')
+        if (!report) {
+          hideFlowRetroCards()
           return
         }
         card.classList.remove('hidden')
-        $('retro-chev').textContent = '▸'
-        $('retro-chev').classList.toggle('open', !state.retroCollapsed)
-        setCollapsibleOpen($('retro-collapse'), !state.retroCollapsed)
+        $('flow-retro-chev').textContent = '▸'
+        $('flow-retro-chev').classList.toggle('open', !state.flowRetroCollapsed)
+        setCollapsibleOpen($('flow-retro-collapse'), !state.flowRetroCollapsed)
 
-        const scopeParts = []
-        if (r.waves.length) scopeParts.push(`W${r.waves.slice(0, 2).join(',')}`)
-        if (r.issues.length) scopeParts.push(`#${r.issues[0]}` + (r.issues.length > 1 ? `+${r.issues.length - 1}` : ''))
-        if (r.prs.length) scopeParts.push(`PR#${r.prs[0]}`)
-        $('retro-scope-badge').textContent = scopeParts.join(' · ') || t('retroScopeGeneric')
-        $('retro-match-badge').textContent = r.matchedTasks > 0 ? `${r.matchedTasks}/${r.totalTasks}` : t('retroMetricsGeneric')
-
-        const waitText = r.waitRatioPct === null ? '—' : `${r.waitRatioPct.toFixed(1)}%`
-        const waitCls = lvlCls(waitRatioLevel(r.waitRatioPct), 'val-')
-        const reworkSum = r.fixerTaskCount + r.followUpCount + r.retryCount
-        const reworkCls = reworkSum === 0 ? ' val-good' : reworkSum >= 4 ? ' val-err' : reworkSum >= 2 ? ' val-warn' : ''
-        $('retro-grid').innerHTML =
-          `<div class="retro-kpi"><span class="retro-kpi-k">${escHtml(t('retroReworkTitle'))}</span><span class="retro-kpi-v${reworkCls}">${escHtml(t('retroReworkVal', { fixer: r.fixerTaskCount, follow: r.followUpCount }))}</span><span class="retro-kpi-s">${escHtml(t('retroReworkSub', { retry: r.retryCount }) + (r.maxRound > 0 ? t('retroMaxRound', { round: r.maxRound }) : ''))}</span></div>` +
-          `<div class="retro-kpi"><span class="retro-kpi-k">${escHtml(t('retroReviewTitle'))}</span><span class="retro-kpi-v">${escHtml(t('retroReviewVal', { full: r.fullReviewCount, inc: r.incrementalReviewCount }))}</span><span class="retro-kpi-s">${escHtml(t('retroReviewSub', { total: r.fullReviewCount + r.incrementalReviewCount }))}</span></div>` +
-          `<div class="retro-kpi"><span class="retro-kpi-k">${escHtml(t('retroWaitTitle'))}</span><span class="retro-kpi-v${waitCls}">${waitText}</span><span class="retro-kpi-s">${escHtml(t('retroWaitSub', { active: fmtDuration(graph.summary.activeMs), wall: fmtDuration(graph.summary.wallMs) }))}</span></div>` +
-          `<div class="retro-kpi"><span class="retro-kpi-k">${escHtml(t('retroTicketTitle'))}</span><span class="retro-kpi-v">${escHtml(t('retroTicketVal', { tickets: r.tickets.length, markers: r.bodapiMarkerCount }))}</span><span class="retro-kpi-s">${escHtml(r.prs.length ? t('retroPrCount', { count: r.prs.length }) : t('retroNoPr'))}</span></div>`
-
-        document.querySelectorAll('.dim-btn[data-retrotab]').forEach((b) => {
-          b.classList.toggle('active', b.dataset.retrotab === state.retroTab)
+        const f = report.facts
+        const waitTxt = f.waitRatioPct === null ? '—' : `${f.waitRatioPct.toFixed(0)}%`
+        $('flow-retro-summary').textContent = t('flowRetroSummaryLine', {
+          wait: waitTxt,
+          rework: f.reworkTotal,
+          err: f.toolErrorCount,
+          compact: f.compactionCount,
         })
 
-        const list = $('retro-list')
-        list.innerHTML = ''
-        let rows = []
-        if (state.retroTab === 'role') {
-          rows = r.roleBreakdown.map((x) => ({
-            label: roleLabel(x.role),
-            provider: undefined,
-            tokens: x.tokens,
-            barVal: x.tokens,
-            metaText: fmtTokens(x.tokens),
-            sub: t('retroRoleSub', { pct: x.sharePct, tasks: x.tasks, dispatches: x.dispatches, active: fmtDuration(x.activeMs) }),
-          }))
-        } else if (state.retroTab === 'ticket') {
-          rows = r.ticketBreakdown.map((x) => ({
-            label: localizeUnknownLabel(x.ticket, 'ticket') + (x.wave ? ` (W${x.wave})` : ''),
-            provider: undefined,
-            tokens: x.tokens,
-            barVal: x.tokens,
-            metaText: fmtTokens(x.tokens),
-            sub: t('retroTicketSub', { tasks: x.tasks, rework: x.reworkCount, review: x.reviewCount }),
-          }))
-        } else if (state.retroTab === 'bottleneck') {
-          rows = (r.bottlenecks || []).map((x) => ({
-            label: `${x.role && x.role !== 'other' ? `[${roleLabel(x.role)}] ` : ''}${localizeJoinTitle(x.title)}`,
-            provider: x.provider === 'codex' || x.provider === 'agy' || x.provider === 'pi' ? x.provider : undefined,
-            tokens: x.tokens,
-            barVal: Math.max(x.wallMs, x.activeMs, 1),
-            metaText: fmtDuration(x.wallMs),
-            metaCls: lvlCls(orchDurationLevel(x.wallMs), 'val-'),
-            nodeId: x.nodeId,
-            sub: t('retroBottleneckSub', { active: fmtDuration(x.activeMs), wait: fmtDuration(x.waitMs) }) + (x.tokens > 0 ? ' · ' + fmtTokens(x.tokens) : ''),
-          }))
+        const critCnt = report.findings.filter((x) => x.severity === 'critical').length
+        const warnCnt = report.findings.filter((x) => x.severity === 'warn').length
+        const badges = $('flow-retro-badges')
+        if (critCnt > 0 || warnCnt > 0) {
+          const parts = []
+          if (critCnt > 0) parts.push(`<span class="badge err">${escHtml(t('flowRetroCritBadge', { count: critCnt }))}</span>`)
+          if (warnCnt > 0) parts.push(`<span class="badge warn">${escHtml(t('flowRetroWarnBadge', { count: warnCnt }))}</span>`)
+          badges.innerHTML = parts.join('')
         } else {
-          rows = r.roleAgentModelMatrix.map((x) => ({
-            label: `${roleLabel(x.role)} · ${providerLabel(x.provider)} / ${localizeUnknownLabel(x.model, 'model')}`,
-            provider: x.provider === 'codex' || x.provider === 'agy' || x.provider === 'pi' ? x.provider : undefined,
-            tokens: x.tokens,
-            barVal: x.tokens,
-            metaText: fmtTokens(x.tokens),
-            sub: t('retroMatrixSub', { pct: x.sharePct, dispatches: x.dispatches, active: fmtDuration(x.activeMs) }),
-          }))
+          badges.innerHTML = `<span class="badge good">${escHtml(t('flowRetroHealthy'))}</span>`
         }
+
+        const confNoteEl = $('flow-retro-conf-note')
+        if (report.subject && report.subject.confidenceNote) {
+          confNoteEl.textContent = report.subject.confidenceNote
+          confNoteEl.classList.remove('hidden')
+        } else {
+          confNoteEl.classList.add('hidden')
+        }
+
+        const fList = $('flow-retro-findings')
+        fList.innerHTML = ''
+        if (report.findings.length === 0) {
+          fList.innerHTML = `<div class="note">${escHtml(t('retroFindingsEmpty'))}</div>`
+        } else {
+          for (const item of report.findings) {
+            const box = document.createElement('div')
+            box.className = `retro-finding sev-${item.severity}`
+            box.innerHTML =
+              `<div class="retro-finding-head">` +
+              `<span class="retro-sev-pill ${item.severity}">${escHtml(retroSevLabel(item.severity))}</span>` +
+              `<span class="retro-finding-title">${escHtml(item.title)}</span>` +
+              `<span class="retro-finding-impact num">${escHtml(item.impactText)}</span>` +
+              `</div>` +
+              `<div class="retro-finding-detail">${escHtml(item.detail)}</div>` +
+              `<div class="retro-finding-sug">${escHtml(t('retroSuggestionPrefix') + item.suggestion)}</div>`
+            if (item.evidence && item.evidence.length > 0) {
+              const evRow = document.createElement('div')
+              evRow.className = 'retro-ev-row'
+              for (const ev of item.evidence) {
+                const chip = document.createElement('button')
+                chip.className = 'retro-ev-chip'
+                chip.type = 'button'
+                chip.textContent = ev.label
+                chip.addEventListener('click', () => jumpFromFlowRetroEvidence(ev))
+                evRow.appendChild(chip)
+              }
+              box.appendChild(evRow)
+            }
+            fList.appendChild(box)
+          }
+        }
+
+        const dims = report.availableDimensions || []
+        if (dims.length > 0 && !dims.includes(state.flowRetroDim)) {
+          state.flowRetroDim = dims[0]
+        }
+        if (bdCard) bdCard.classList.toggle('hidden', dims.length === 0)
+        const tabWrap = $('flow-retro-dim-tabs')
+        tabWrap.innerHTML = ''
+        for (const key of dims) {
+          const b = document.createElement('button')
+          b.className = 'dim-btn' + (key === state.flowRetroDim ? ' active' : '')
+          b.type = 'button'
+          b.textContent = retroDimLabel(key)
+          b.addEventListener('click', () => {
+            state.flowRetroDim = key
+            renderFlowRetroCard(report)
+          })
+          tabWrap.appendChild(b)
+        }
+        const dList = $('flow-retro-dim-list')
+        dList.innerHTML = ''
+        const rows = (report.breakdowns && report.breakdowns[state.flowRetroDim]) || []
         if (rows.length === 0) {
-          list.innerHTML = `<div class="note">${escHtml(t('retroEmpty'))}</div>`
+          dList.innerHTML = `<div class="note">${escHtml(t('retroEmpty'))}</div>`
+        } else {
+          const isWall = state.flowRetroDim === 'bottlenecks'
+          const maxVal = Math.max(1, ...rows.map((r) => (isWall ? Math.max(r.wallMs, r.activeMs, 1) : r.tokens)))
+          for (const row of rows.slice(0, 8)) {
+            const clickable = Boolean(row.nodeId || row.sessionId)
+            const el = document.createElement('div')
+            el.className = 'rank-row' + (clickable ? ' retro-row-click' : '')
+            const prov = row.provider === 'codex' || row.provider === 'agy' || row.provider === 'pi' ? row.provider : undefined
+            const nameHtml = prov
+              ? `<span class="rank-name-inner">${agentIconHtml(prov, 11)}<span class="rank-name-txt">${escHtml(row.label)}</span></span>`
+              : escHtml(row.label)
+            const metaText = isWall
+              ? fmtDuration(row.wallMs)
+              : `${fmtTokens(row.tokens)}${row.estimatedCostUsd !== null ? ` · ${fmtUsd(row.estimatedCostUsd)}` : ''}`
+            const barVal = isWall ? Math.max(row.wallMs, row.activeMs, 1) : row.tokens
+            const sub =
+              t('retroRowSub', {
+                pct: row.sharePct,
+                count: row.count,
+                active: fmtDuration(row.activeMs),
+                wall: fmtDuration(row.wallMs),
+              }) + (row.reworkCount > 0 ? t('retroRowRework', { count: row.reworkCount }) : '')
+            el.innerHTML =
+              `<div class="rank-top"><span class="rank-name">${nameHtml}</span><span class="rank-meta num">${escHtml(metaText)}</span></div>` +
+              `<div class="rank-bar-bg"><div class="rank-bar-fill" style="width:${Math.max(2, Math.round((barVal / maxVal) * 100))}%;background:${providerColor(prov)}"></div></div>` +
+              `<div class="rank-sub num">${escHtml(sub)}</div>`
+            if (clickable) {
+              el.addEventListener('click', () =>
+                jumpFromFlowRetroEvidence({
+                  nodeId: row.nodeId,
+                  sessionId: row.sessionId,
+                  label: row.label,
+                })
+              )
+            }
+            dList.appendChild(el)
+          }
+        }
+
+        const c = report.codeOutput
+        const codeEl = $('flow-retro-code')
+        if (c && c.attribution !== 'unavailable' && (c.filesChanged > 0 || c.commitsCount > 0)) {
+          const roiTxt =
+            c.costPer100LinesUsd !== null || c.tokensPer100Lines !== null
+              ? t('retroCodeRoi', {
+                  cost: c.costPer100LinesUsd !== null ? fmtUsd(c.costPer100LinesUsd) : '—',
+                  tok: c.tokensPer100Lines !== null ? fmtTokens(c.tokensPer100Lines) : '—',
+                })
+              : ''
+          codeEl.textContent =
+            t('retroCodeLine', {
+              files: c.filesChanged,
+              ins: c.insertions,
+              del: c.deletions,
+              commits: c.commitsCount,
+              attr: retroAttrLabel(c.attribution),
+            }) + roiTxt
+          codeEl.classList.remove('hidden')
+        } else {
+          codeEl.classList.add('hidden')
+        }
+      }
+
+      async function loadFlowRetro(runId, force = false) {
+        if (!runId) {
+          state.lastFlowRetro = null
+          hideFlowRetroCards()
           return
         }
-        const maxVal = Math.max(1, ...rows.map((x) => x.barVal || 0))
-        for (const row of rows.slice(0, 10)) {
-          const el = document.createElement('div')
-          el.className = 'rank-row' + (row.nodeId ? ' retro-row-click' : '')
-          const nameHtml = row.provider
-            ? `<span class="rank-name-inner">${agentIconHtml(row.provider, 11)}<span class="rank-name-txt">${escHtml(row.label)}</span></span>`
-            : escHtml(row.label)
-          el.innerHTML =
-            `<div class="rank-top"><span class="rank-name">${nameHtml}</span><span class="rank-meta num${row.metaCls || ''}">${escHtml(row.metaText)}</span></div>` +
-            `<div class="rank-bar-bg"><div class="rank-bar-fill" style="width:${Math.max(2, Math.round(((row.barVal || 0) / maxVal) * 100))}%;background:${providerColor(row.provider)}"></div></div>` +
-            `<div class="rank-sub num">${escHtml(row.sub)}</div>`
-          if (row.nodeId) {
-            el.addEventListener('click', () => {
-              const target = state.nodeById.get(row.nodeId)
-              state.selectedNodeId = target ? target.id : row.nodeId
-              if (state.tab === 'flow') {
-                if (state.flowMode !== 'timeline') {
-                  let p = state.displayParentById.get(state.selectedNodeId)
-                  while (p) {
-                    state.dirExpanded.add(p)
-                    state.branchCollapsed.delete(p)
-                    p = state.displayParentById.get(p)
-                  }
-                  renderTreeView()
-                } else {
-                  updateTimelineSelectionInPlace()
-                }
-              }
-              if (target) openDrawer(target)
-            })
+        const seq = ++state.flowRetroSeq
+        try {
+          const req = {
+            subjectType: 'run',
+            runId,
+            detail: 'compact',
+            includeMarkdown: false,
+            locale: state.lang === 'en' ? 'en' : 'zh',
           }
-          list.appendChild(el)
+          if (state.orchConfs.length > 0) req.confidences = state.orchConfs
+          if (force) req.force = true
+          const report = await orca.plugin.request('insight.retro', req)
+          if (seq !== state.flowRetroSeq || state.selectedRunId !== runId) return
+          state.lastFlowRetro = report
+          renderFlowRetroCard(report)
+        } catch {
+          if (seq !== state.flowRetroSeq) return
+          state.lastFlowRetro = null
+          hideFlowRetroCards()
         }
       }
 
@@ -8765,7 +9031,7 @@
           else renderTimelineSkeleton()
         }
         try {
-          const req = { runId: state.selectedRunId, presetMode: state.presetMode }
+          const req = { runId: state.selectedRunId }
           if (state.orchConfs.length > 0) req.confidences = state.orchConfs
           if (force) req.force = true
           const graph = await orca.plugin.request('insight.runGraph', req)
@@ -8794,12 +9060,9 @@
               }
             }
           }
-          if (state.presetMode === 'bodapi' && graph.retrospective && graph.retrospective.matchedTasks === 0 && state.retroTab === 'matrix') {
-            state.retroTab = 'bottleneck'
-          }
           renderFlowDurationOverview()
           renderRunStrip(graph)
-          renderRetrospective(graph)
+          void loadFlowRetro(graph.run.runId, force)
           if (state.tab === 'flow') {
             if (state.flowMode !== 'timeline') renderTreeView()
             else renderTimeline(graph)
@@ -8850,13 +9113,16 @@
         }
         if (node.reworkCount > 0) badges.appendChild(mkBadge(t('drawerReworkBadge', { count: node.reworkCount }), 'warn'))
         if (node.isRetry) badges.appendChild(mkBadge(t('tagRetry'), 'warn'))
-        if (node.presetMeta) {
-          const pm = node.presetMeta
-          if (pm.wave !== undefined) badges.appendChild(mkBadge(`W${pm.wave}`))
-          if (pm.issue !== undefined) badges.appendChild(mkBadge(`#${pm.issue}`))
-          if (pm.pr !== undefined) badges.appendChild(mkBadge(`PR#${pm.pr}`))
-          if (pm.role) badges.appendChild(mkBadge(roleLabel(pm.role)))
-          if (pm.round !== undefined) badges.appendChild(mkBadge(t('drawerRoundBadge', { round: pm.round }), 'warn'))
+        if (node.meta) {
+          const m = node.meta
+          if (m.group !== undefined) badges.appendChild(mkBadge(String(m.group)))
+          if (m.workItem !== undefined) badges.appendChild(mkBadge(String(m.workItem)))
+          if (m.stage !== undefined) badges.appendChild(mkBadge(String(m.stage)))
+          if (m.role) badges.appendChild(mkBadge(roleLabel(m.role)))
+          if (m.round !== undefined) badges.appendChild(mkBadge(t('drawerRoundBadge', { round: m.round }), 'warn'))
+          if (Array.isArray(m.tags)) {
+            for (const tag of m.tags.slice(0, 2)) badges.appendChild(mkBadge(String(tag)))
+          }
         }
 
         const nodeWaitPct = node.wallMs > 0 ? (node.waitMs / node.wallMs) * 100 : null
@@ -8888,8 +9154,13 @@
         const subSessions = collectSubtreeSessionIds(node)
         $('drawer-jump-requests').disabled = subSessions.length === 0
         $('drawer-jump-requests').textContent = subSessions.length > 0 ? t('drawerJumpReqs', { count: subSessions.length }) : t('drawerNoLinkedSess')
-        $('drawer-backdrop').classList.remove('hidden')
-        $('drawer').classList.remove('hidden')
+        const drawerEl = $('drawer')
+        const backdropEl = $('drawer-backdrop')
+        drawerEl.removeAttribute('inert')
+        drawerEl.setAttribute('aria-hidden', 'false')
+        backdropEl.setAttribute('aria-hidden', 'false')
+        backdropEl.classList.add('open')
+        drawerEl.classList.add('open')
       }
 
       function collectSubtreeSessionIds(node) {
@@ -9297,6 +9568,32 @@
             [t('reqLinkSource'), linkSourceLabel(item.linkSource)],
           ]
           if (item.reasoningTokens > 0) kvs.push(['Reasoning', fmtTokens(item.reasoningTokens)])
+          if (item.agentRole) kvs.push([t('sessHealthRole'), roleLabel(item.agentRole)])
+          const rwTotal = (item.reworkCount || 0) + (item.retryCount || 0)
+          kvs.push([
+            t('sessHealthRework'),
+            `${item.reworkCount || 0} / ${item.retryCount || 0}`,
+            rwTotal >= 3 ? ' val-err' : rwTotal > 0 ? ' val-warn' : '',
+          ])
+          const teCnt = item.toolErrorCount || 0
+          const teMax = item.consecutiveToolErrorMax || 0
+          kvs.push([
+            t('sessHealthToolErr'),
+            teMax >= 2 ? t('sessHealthToolErrStreak', { count: teCnt, streak: teMax }) : String(teCnt),
+            teMax >= 4 || teCnt >= 5 ? ' val-err' : teCnt > 0 ? ' val-warn' : '',
+          ])
+          const cmpCnt = item.compactionCount || 0
+          kvs.push([
+            t('sessHealthCompact'),
+            String(cmpCnt),
+            cmpCnt >= 4 ? ' val-err' : cmpCnt >= 2 ? ' val-warn' : '',
+          ])
+          const abCnt = item.abortedCount || 0
+          kvs.push([
+            t('sessHealthAbort'),
+            String(abCnt),
+            abCnt > 0 ? ' val-err' : '',
+          ])
           if (item.branch || item.cwd) {
             kvs.push([t('sessDetailBranchWs'), [item.branch, item.cwd ? shortPath(item.cwd) : ''].filter(Boolean).join(' · ')])
           }
@@ -9455,6 +9752,28 @@
             card.append(titleEl)
           }
           card.append(l2)
+          const hBadges = []
+          if (item.agentRole) hBadges.push(`<span class="role-tag">${escHtml(roleLabel(item.agentRole))}</span>`)
+          if ((item.reworkCount || 0) + (item.retryCount || 0) > 0) {
+            hBadges.push(`<span class="sess-health-pill">${escHtml(t('sessBadgeRework', { count: (item.reworkCount || 0) + (item.retryCount || 0) }))}</span>`)
+          }
+          if ((item.toolErrorCount || 0) > 0) {
+            const cls = (item.consecutiveToolErrorMax || 0) >= 3 ? ' err' : ''
+            hBadges.push(`<span class="sess-health-pill${cls}">${escHtml(t('sessBadgeErr', { count: item.toolErrorCount }))}</span>`)
+          }
+          if ((item.compactionCount || 0) >= 2) {
+            const cls = item.compactionCount >= 4 ? ' err' : ''
+            hBadges.push(`<span class="sess-health-pill${cls}">${escHtml(t('sessBadgeCompact', { count: item.compactionCount }))}</span>`)
+          }
+          if ((item.abortedCount || 0) > 0) {
+            hBadges.push(`<span class="sess-health-pill err">${escHtml(t('sessBadgeAbort', { count: item.abortedCount }))}</span>`)
+          }
+          if (hBadges.length > 0) {
+            const hRow = document.createElement('div')
+            hRow.className = 'sess-health-row num'
+            hRow.innerHTML = hBadges.join('')
+            card.append(hRow)
+          }
 
           if (isExp) {
             card.appendChild(wrapCollapsible(buildSessionDetailEl(item), true))
@@ -10105,15 +10424,13 @@
       }
 
       function closeDrawer() {
-        $('drawer-backdrop').classList.add('hidden')
-        $('drawer').classList.add('hidden')
-      }
-
-      function syncPresetButtons() {
-        $('btn-preset-mode').textContent = presetModeLabel(state.presetMode)
-        document.querySelectorAll('.dim-btn[data-setpreset]').forEach((b) => {
-          b.classList.toggle('active', b.dataset.setpreset === state.presetMode)
-        })
+        const drawerEl = $('drawer')
+        const backdropEl = $('drawer-backdrop')
+        backdropEl.classList.remove('open')
+        drawerEl.classList.remove('open')
+        backdropEl.setAttribute('aria-hidden', 'true')
+        drawerEl.setAttribute('aria-hidden', 'true')
+        drawerEl.setAttribute('inert', '')
       }
 
       function syncLangButtons() {
@@ -10129,7 +10446,6 @@
         state.lang = resolveLang(state.langPref)
         applyStaticI18n()
         syncLangButtons()
-        syncPresetButtons()
         renderWorkspaceBar()
         syncAllFilterControls()
         renderWarnings()
@@ -10166,11 +10482,11 @@
           state.topoRoot = buildTopologyTree(state.lastGraph)
           renderFlowDurationOverview()
           renderRunStrip(state.lastGraph)
-          renderRetrospective(state.lastGraph)
           if (state.tab === 'flow') {
             if (state.flowMode !== 'timeline') renderTreeView()
             else renderTimeline(state.lastGraph)
           }
+          if (state.lastFlowRetro) void loadFlowRetro(state.lastGraph.run.runId, false)
         }
         if (state.reqLoaded) renderRequests()
         renderRequestsNewBanner()
@@ -10194,7 +10510,6 @@
       }
 
       async function loadSettingsAndStatus() {
-        syncPresetButtons()
         syncLangButtons()
         try {
           if (window.orca && orca.settings && typeof orca.settings.get === 'function') {
@@ -10679,32 +10994,11 @@
           renderSessions()
         }, 120)
       })
-      $('btn-preset-mode').addEventListener('click', () => {
-        const order = ['auto', 'bodapi', 'off']
-        const nextMode = order[(order.indexOf(state.presetMode) + 1) % order.length]
-        state.presetMode = nextMode
-        if (nextMode === 'bodapi') state.retroCollapsed = false
-        syncPresetButtons()
-        if (window.orca && orca.storage) void orca.storage.set('ui:presetMode', nextMode).catch(() => {})
-        void loadRunGraph(false).then(() => {
-          if (nextMode === 'bodapi') showToast(t('toastRetroOn'))
-          else if (nextMode === 'off') showToast(t('toastRetroOff'))
-          else if (state.lastGraph && state.lastGraph.retrospective) showToast(t('toastRetroAutoFound'))
-          else showToast(t('toastRetroAutoNone'))
-        })
-      })
-      $('retro-head').addEventListener('click', () => {
-        state.retroCollapsed = !state.retroCollapsed
-        $('retro-chev').textContent = '▸'
-        $('retro-chev').classList.toggle('open', !state.retroCollapsed)
-        setCollapsibleOpen($('retro-collapse'), !state.retroCollapsed)
-      })
-      document.querySelectorAll('.dim-btn[data-retrotab]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          state.retroTab = btn.dataset.retrotab
-          document.querySelectorAll('.dim-btn[data-retrotab]').forEach((b) => b.classList.toggle('active', b === btn))
-          if (state.lastGraph) renderRetrospective(state.lastGraph)
-        })
+      $('flow-retro-head').addEventListener('click', () => {
+        state.flowRetroCollapsed = !state.flowRetroCollapsed
+        $('flow-retro-chev').textContent = '▸'
+        $('flow-retro-chev').classList.toggle('open', !state.flowRetroCollapsed)
+        setCollapsibleOpen($('flow-retro-collapse'), !state.flowRetroCollapsed)
       })
       // Merged Flow view toggles (目录树 | 分支图 | 时间流 | 甘特图)
       document.querySelectorAll('.dim-btn[data-orchview]').forEach((btn) => {
@@ -11002,15 +11296,6 @@
 
       if (window.orca && orca.storage) {
         orca.storage
-          .get('ui:presetMode')
-          .then((v) => {
-            if (v === 'auto' || v === 'bodapi' || v === 'off') {
-              state.presetMode = v
-              syncPresetButtons()
-            }
-          })
-          .catch(() => {})
-        orca.storage
           .get(OV_ORDER_STORAGE_KEY)
           .then((v) => {
             if (Array.isArray(v) && v.length > 0) applyOverviewCardOrder(v)
@@ -11091,22 +11376,22 @@
         '  - `insight_catalog` / `catalog`: discover Orca projects & workspaces (global registry + live worktrees + sessions)',
         '  - `insight_overview` / `overview`: KPIs (tokens, cache hit rate, est. API cost, idle-excluded LLM/tool/wait turns, multi-agent parallelism), rankings & activity summary',
         '  - `insight_activity` / `activity`: recent token activity heatmap & stacked bar buckets (`--range today|24h|yesterday|7d|30d|all`)',
-        '  - `insight_sessions` / `sessions`: sessions with title, status, link confidence, est. cost, turn timing, peak Context & curve (`sort: cost_desc | context_peak | ...`)',
+        '  - `insight_sessions` / `sessions`: sessions with title, status, link confidence, `agentRole`, health signals (`toolErrorCount`, `consecutiveToolErrorMax`, `compactionCount`, `abortedCount`, `reworkCount`, `retryCount`), est. cost, turn timing, peak Context & curve (`sort: cost_desc | context_peak | ...`)',
         '  - `insight_session_context` / `context <sessionId>`: SpaceSniffer/Magpie Context breakdown (prompts, tool defs, rules, skills, tool I/O, reasoning, compactions)',
-        '  - `insight_runs` / `runs`: Orca orchestration & standalone session subagent runs (`source: \'session\'`) with link counts',
-        '  - `insight_run_retro` / `run <runId>`: Run summary, role/ticket retrospective, top latency bottlenecks & gates',
+        '  - `insight_runs` / `runs`: Orca orchestration & standalone session subagent runs (`source: \'session\'`, Codex/Pi/Agy incl. `/swarm` & `invoke_subagent`) with resolved `meta` and link counts (CLI: `run <runId> --full`)',
+        '  - `insight_retro` / `retro`: universal diagnostic retrospective across `run`, `session`, or `scope` (5 diagnostic dimensions, dynamic semantic breakdowns, Git output ROI, Top-N context samples, `format: \'json\' | \'markdown\'`)',
         '  - `insight_requests` / `requests`: cursor-paginated per-request metrics (tokens, est. cost, `tokensPerSec`, duration, context delta)',
         '  - `insight_worktree_space` / `space --disk`: Git diff stats, `source`/`test`/`doc` change distribution, disk size & 2-level directory breakdown',
         '  - `insight_storage` / `storage`: read-only global archive size & missing-workspace diagnostics (CLI supports `--clean <mode>`)',
-        '- Before writing a Wave retrospective, call `insight_run_retro` once and call `insight_session_context` on the highest-Context session(s).',
+        '- Before writing a retrospective, call `insight_retro` once (with `detail: \'full\'` when needed) and call `insight_session_context` on the highest-Context session(s).',
         '',
         '### 2. Orchestration Caller Best Practices (For 100% Exact Linkage & Retro)',
-        '- Start each wave with `orca orchestration run-create --objective "[W<n>][#<issue>] ..."`, then pass `--run <run_id>` on all tasks/workers.',
+        '- Start each batch with `orca orchestration run-create --objective "[<group>][#<workItem>] ..."`, then pass `--run <run_id>` on all tasks/workers.',
         '- Always wire DAG & attribution flags: `--parent <task_id>`, `--deps \'["task_a"]\'`, `--from <handle>`, `--task-title`, `--display-name`.',
         '- Same-author rework/follow-up -> `orca orchestration send --to dispatch:<id>` (`followUpOf`); failed/reassigned retry -> `worker-start --task <id> --retry-of <id>` (`retryOf`).',
         '- Record human/decision blockers with `orca orchestration gate-create` so Timeline attributes Wait accurately.',
-        '- Title format: `[W<wave>][#<issue>][<Role>(-R<round>)?] <short title>` (Role: Coordinator | Implementer | Reviewer | Fixer).',
-        '- First line of `--spec`: `<!-- meta: {"wave":4,"issue":1160,"ticket":1160,"role":"implementer","round":1,"pr":1205} -->`.',
+        '- Optional title format: `[<group>][#<id>][<Role>(-R<round>)?] <short title>` (e.g. Coordinator | Implementer | Reviewer | Fixer); standalone role words, Agy `/swarm` `@roster`, and `invoke_subagent` `Role` are also auto-detected.',
+        '- First line of `--spec`: `<!-- meta: {"role":"implementer","stage":"verify","workItem":"#123","group":"sprint-4","round":1,"tags":["backend"]} -->`.',
       ].join('\n')
 
       let guideCollapsed = false
@@ -11138,16 +11423,6 @@
       document.querySelectorAll('[data-preset-poll]').forEach((btn) => {
         btn.addEventListener('click', () => {
           $('set-space-poll').value = btn.dataset.presetPoll
-        })
-      })
-      document.querySelectorAll('.dim-btn[data-setpreset]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          state.presetMode = btn.dataset.setpreset
-          if (state.presetMode === 'bodapi') state.retroCollapsed = false
-          syncPresetButtons()
-          if (window.orca && orca.storage) void orca.storage.set('ui:presetMode', state.presetMode).catch(() => {})
-          if (state.selectedRunId) void loadRunGraph(false)
-          showToast(t('setPresetUpdated'))
         })
       })
       $('btn-set-save').addEventListener('click', async () => {
@@ -11385,7 +11660,6 @@
 
       applyStaticI18n()
       syncLangButtons()
-      syncPresetButtons()
       syncActivityViewButtons()
       syncSpaceViewButtons()
       syncAllFilterControls()

@@ -5,7 +5,15 @@
  */
 import { normalizeDateRangePreset } from '../domain/activity'
 import type { AgentProvider, LinkConfidence, SessionStatus } from '../domain/model'
-import type { DateRangePreset, OverviewScope, PresetMode, RequestsSort, SessionsSort } from '../protocol'
+import type {
+  DateRangePreset,
+  OverviewScope,
+  RequestsSort,
+  RetroDetailLevel,
+  RetroOutputFormat,
+  RetroSubjectType,
+  SessionsSort,
+} from '../protocol'
 import type { InsighterService } from '../cli/runtime'
 
 export interface McpToolDef {
@@ -89,7 +97,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_sessions',
-    description: 'List Codex/Agy/Pi sessions with title, lifecycle status, link confidence, estimated API cost, idle-excluded turn timing, peak Context, curve, and filter counts.',
+    description: 'List Codex/Agy/Pi sessions with title, lifecycle status, link confidence, agentRole, health signals (toolErrorCount/consecutiveToolErrorMax/compactionCount/abortedCount/reworkCount/retryCount), estimated API cost, idle-excluded turn timing, peak Context, curve, and filter counts.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -126,7 +134,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_runs',
-    description: 'List Orca orchestration Runs and standalone session subagent runs (source="session") with worker/subagent and exact/inferred/unlinked link counts.',
+    description: 'List Orca orchestration Runs and standalone session subagent runs (source="session", covering Codex, Pi, and Antigravity /swarm & invoke_subagent trees) with resolved semantic meta and exact/inferred/unlinked link counts.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -143,17 +151,27 @@ export const MCP_TOOLS: McpToolDef[] = [
     },
   },
   {
-    name: 'insight_run_retro',
-    description: 'Fetch an orchestration or standalone session-subagent Run retrospective (summary, role/ticket matrix, review/rework stats, top latency bottlenecks, gates). Returns compact payload by default; set includeGraph=true for full Tree & Timeline.',
+    name: 'insight_retro',
+    description: 'Run universal deterministic retrospective diagnostics across a run, session (with subagents), or scope/dateRange window. Covers cost/cache, timing/parallelism, context health, rework/errors, and Git output ROI. Supports format="json" (default) or "markdown" with compact/full detail and optional Agent handoff prompt.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
-      required: ['runId'],
       properties: {
+        subjectType: { type: 'string', enum: ['run', 'session', 'scope'] },
         runId: { type: 'string' },
-        presetMode: { type: 'string', enum: ['auto', 'bodapi', 'off'] },
+        sessionId: { type: 'string' },
+        scope: { type: 'string', enum: [...VALID_SCOPES] },
+        projectId: { type: 'string' },
+        workspacePath: { type: 'string' },
+        dateRange: { type: 'string', enum: [...VALID_DATE_RANGES] },
+        tzOffsetMin: { type: 'integer', minimum: -840, maximum: 840 },
+        days: { type: 'integer', minimum: 1, maximum: 365 },
+        agents: { type: 'array', items: { type: 'string', enum: [...VALID_PROVIDERS] } },
         confidences: { type: 'array', items: { type: 'string', enum: [...VALID_CONFS] } },
-        includeGraph: { type: 'boolean' },
+        format: { type: 'string', enum: ['json', 'markdown'] },
+        detail: { type: 'string', enum: ['compact', 'full'] },
+        includeAgentPrompt: { type: 'boolean' },
+        locale: { type: 'string', enum: ['zh', 'en'] },
         force: { type: 'boolean' },
       },
     },
@@ -312,19 +330,38 @@ export function createMcpDispatcher(service: InsighterService) {
           limit: asNum(args.limit),
           force: asBool(args.force),
         })
-      case 'insight_run_retro': {
-        const runId = asStr(args.runId)
-        if (!runId) throw new Error('runId is required')
-        const pmRaw = asStr(args.presetMode)
-        const presetMode: PresetMode =
-          pmRaw === 'bodapi' || pmRaw === 'off' ? pmRaw : 'auto'
-        return service.getRunGraph({
-          runId,
-          presetMode,
+      case 'insight_retro': {
+        const stRaw = asStr(args.subjectType)
+        const subjectType: RetroSubjectType | undefined =
+          stRaw === 'run' || stRaw === 'session' || stRaw === 'scope' ? stRaw : undefined
+        const fmtRaw = asStr(args.format)
+        const format: RetroOutputFormat = fmtRaw === 'markdown' ? 'markdown' : 'json'
+        const detRaw = asStr(args.detail)
+        const detail: RetroDetailLevel = detRaw === 'full' ? 'full' : 'compact'
+        const locRaw = asStr(args.locale)
+        const locale: 'zh' | 'en' | undefined = locRaw === 'en' ? 'en' : locRaw === 'zh' ? 'zh' : undefined
+        const report = await service.getRetro({
+          subjectType,
+          runId: asStr(args.runId) ?? null,
+          sessionId: asStr(args.sessionId) ?? null,
+          scope: asScope(args.scope),
+          projectId: asStr(args.projectId) ?? null,
+          workspacePath: asStr(args.workspacePath) ?? null,
+          dateRange: asDateRange(args.dateRange),
+          tzOffsetMin: asNum(args.tzOffsetMin),
+          days: asNum(args.days),
+          agents: asEnumArr<AgentProvider>(args.agents, VALID_PROVIDERS),
           confidences: asEnumArr<LinkConfidence>(args.confidences, VALID_CONFS),
-          includeGraph: args.includeGraph === true,
+          detail,
+          includeMarkdown: format === 'markdown',
+          includeAgentPrompt: asBool(args.includeAgentPrompt),
+          locale,
           force: asBool(args.force),
         })
+        if (format === 'markdown') {
+          return { __rawText: report.markdown ?? '' }
+        }
+        return report
       }
       case 'insight_requests': {
         const sessionIds = Array.isArray(args.sessionIds)
@@ -388,7 +425,7 @@ export function createMcpDispatcher(service: InsighterService) {
         result: {
           protocolVersion,
           capabilities: { tools: {} },
-          serverInfo: { name: 'orca-insighter', version: '0.4.0' },
+          serverInfo: { name: 'orca-insighter', version: '0.5.0' },
         },
       }
     }
@@ -403,11 +440,15 @@ export function createMcpDispatcher(service: InsighterService) {
       const toolName = typeof p.name === 'string' ? p.name : ''
       try {
         const result = await dispatchTool(toolName, p.arguments)
+        const text =
+          result && typeof result === 'object' && '__rawText' in result && typeof (result as { __rawText?: unknown }).__rawText === 'string'
+            ? (result as { __rawText: string }).__rawText
+            : JSON.stringify(result)
         return {
           jsonrpc: '2.0',
           id,
           result: {
-            content: [{ type: 'text', text: JSON.stringify(result) }],
+            content: [{ type: 'text', text }],
             isError: false,
           },
         }

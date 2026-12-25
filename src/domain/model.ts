@@ -9,14 +9,22 @@ export type LinkConfidence = 'exact' | 'inferred' | 'unlinked';
 export type DurationKind = 'reported' | 'step_delta' | 'wall_clock';
 export type SessionStatus = 'active' | 'waiting' | 'completed' | 'error';
 
-export interface PresetMeta {
-  presetId: string;
+export interface SemanticMeta {
+  source: 'meta_comment' | 'native' | 'title_fallback';
   role?: string;
-  wave?: number | string;
-  issue?: number | string;
-  ticket?: number | string;
+  stage?: string;
+  workItem?: string;
+  group?: string;
   round?: number;
-  pr?: number;
+  tags?: string[];
+}
+
+export interface SessionSignals {
+  abortedCount: number;
+  errorCount: number;
+  toolErrorCount: number;
+  consecutiveToolErrorMax: number;
+  compactionCount: number;
 }
 
 export interface RunNode {
@@ -24,7 +32,7 @@ export interface RunNode {
   objective: string;
   startedAt: number | null;
   endedAt: number | null;
-  presetMeta?: PresetMeta;
+  meta?: SemanticMeta;
 }
 
 export interface TaskNode {
@@ -36,7 +44,7 @@ export interface TaskNode {
   status: string;
   createdAt: number;
   completedAt: number | null;
-  presetMeta?: PresetMeta;
+  meta?: SemanticMeta;
 }
 
 export interface DispatchNode {
@@ -75,6 +83,9 @@ export interface AgentSession {
   startedAt: number | null;
   endedAt: number | null;
   lastStatus?: SessionStatus;
+  agentRole?: string | null;
+  subagentRoles?: Record<string, string>;
+  signals?: SessionSignals;
 }
 
 export interface TurnTimingRecord {
@@ -153,6 +164,12 @@ export interface CodexCarryState {
   agentNickname?: string | null;
   agentRole?: string | null;
   openTurn?: CodexOpenTurnCarry | null;
+  abortedCount?: number;
+  errorCount?: number;
+  toolErrorCount?: number;
+  curToolErrorStreak?: number;
+  consecutiveToolErrorMax?: number;
+  explicitCompactionCount?: number;
 }
 
 export interface PiOpenTurnCarry {
@@ -169,6 +186,12 @@ export interface PiCarryState {
   hasExplicitName?: boolean;
   openTurn?: PiOpenTurnCarry | null;
   lastAssistantTs?: number | null;
+  abortedCount?: number;
+  errorCount?: number;
+  toolErrorCount?: number;
+  curToolErrorStreak?: number;
+  consecutiveToolErrorMax?: number;
+  explicitCompactionCount?: number;
 }
 
 export interface AgyOpenTurnCarry {
@@ -187,6 +210,13 @@ export interface AgyCarryState {
   seq: number;
   lastStepStatus?: string | null;
   openTurn?: AgyOpenTurnCarry | null;
+  hasUserInput?: boolean;
+  pendingSubagentRoles?: string[];
+  abortedCount?: number;
+  errorCount?: number;
+  toolErrorCount?: number;
+  curToolErrorStreak?: number;
+  consecutiveToolErrorMax?: number;
 }
 
 export interface ParsedSessionFile {

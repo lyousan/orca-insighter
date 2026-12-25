@@ -11,6 +11,7 @@ import type {
   ChangeCategoryStatsDto,
   ChangeSpaceNodeDto,
   DiskSpaceNodeDto,
+  RetroCodeOutputDto,
   WorktreeSpacePoint,
   WorktreeSpaceResponse,
 } from '../../protocol'
@@ -682,7 +683,14 @@ export class WorktreeSpaceCollector {
     const c2 = this.cache.delete(targetPath)
     const h1 = this.historyByPath.delete(clean)
     const h2 = this.historyByPath.delete(targetPath)
-    return c1 || c2 || h1 || h2
+    let wRemoved = false
+    for (const k of [...this.windowCache.keys()]) {
+      if ((clean && k.includes(clean)) || (targetPath && k.includes(targetPath))) {
+        this.windowCache.delete(k)
+        wRemoved = true
+      }
+    }
+    return c1 || c2 || h1 || h2 || wRemoved
   }
 
   pruneHistoryBefore(cutoffMs: number): number {
@@ -701,6 +709,7 @@ export class WorktreeSpaceCollector {
   clearHistory(): void {
     this.cache.clear()
     this.historyByPath.clear()
+    this.windowCache.clear()
   }
 
   private pushHistoryPoint(cleanPath: string, pt: WorktreeSpacePoint): WorktreeSpacePoint[] {
@@ -1003,6 +1012,241 @@ export class WorktreeSpaceCollector {
       changeTree: cloneChangeNodes(base.changeTree),
       diskBreakdown: cloneDiskNodes(base.diskBreakdown),
       history: base.history.map((p) => ({ ...p })),
+    }
+  }
+
+  private readonly windowCache = new Map<string, { at: number; data: RetroCodeOutputDto }>()
+
+  async measureWindowChanges(
+    workspacePaths: readonly string[],
+    opts: {
+      sinceMs: number | null
+      untilMs: number | null
+      includeUncommitted: boolean
+      attributionHint: 'exact_worktree' | 'worktree_window'
+      force?: boolean
+    }
+  ): Promise<RetroCodeOutputDto> {
+    const uniquePaths: string[] = []
+    const seen = new Set<string>()
+    for (const raw of workspacePaths) {
+      if (!raw || typeof raw !== 'string') continue
+      const clean = raw.trim().replace(/\/+$/, '')
+      if (!clean || seen.has(clean)) continue
+      seen.add(clean)
+      uniquePaths.push(clean)
+      if (uniquePaths.length >= 6) break
+    }
+
+    if (uniquePaths.length === 0) {
+      return {
+        attribution: 'unavailable',
+        workspacesChecked: 0,
+        commitsCount: 0,
+        filesChanged: 0,
+        insertions: 0,
+        deletions: 0,
+        untrackedFiles: 0,
+        includesUncommitted: false,
+        changeBreakdown: [],
+        costPer100LinesUsd: null,
+        tokensPer100Lines: null,
+        note: null,
+      }
+    }
+
+    const sinceBucket = opts.sinceMs !== null ? Math.floor(opts.sinceMs / 60_000) : 'none'
+    const untilBucket = opts.untilMs !== null ? Math.floor(opts.untilMs / 60_000) : 'none'
+    const cacheKey = `${uniquePaths.join('|')}::${sinceBucket}::${untilBucket}::${opts.includeUncommitted ? 1 : 0}::${opts.attributionHint}`
+    const now = Date.now()
+    const cached = this.windowCache.get(cacheKey)
+    if (!opts.force && cached && now - cached.at < DIFF_CACHE_TTL_MS) {
+      return {
+        ...cached.data,
+        changeBreakdown: cloneChangeBreakdown(cached.data.changeBreakdown),
+      }
+    }
+
+    let validRepos = 0
+    let commitsCount = 0
+    let untrackedFiles = 0
+    let includesUncommitted = false
+    const fileLineMap = new Map<string, { insertions: number; deletions: number }>()
+    const extraPaths: string[] = []
+    const untrackedLineMap = new Map<string, number>()
+    const prefixWithWs = uniquePaths.length > 1
+
+    const addLines = (relKey: string, ins: number, del: number) => {
+      const prev = fileLineMap.get(relKey)
+      if (prev) {
+        prev.insertions += ins
+        prev.deletions += del
+      } else {
+        fileLineMap.set(relKey, { insertions: ins, deletions: del })
+      }
+    }
+
+    const wsResults = await Promise.all(
+      uniquePaths.map(async (wsPath) => {
+        const gitCheck = await this.runner('git', ['-C', wsPath, 'rev-parse', '--is-inside-work-tree'], GIT_TIMEOUT_MS)
+        if (!gitCheck.ok || gitCheck.stdout.trim() !== 'true') return null
+        const wsPrefix = prefixWithWs ? `${path.basename(wsPath)}/` : ''
+        const lines: Array<{ key: string; ins: number; del: number }> = []
+        const wsExtraPaths: string[] = []
+        const wsUntrackedLines: Array<{ key: string; lines: number }> = []
+        let wsCommits = 0
+        let wsUntrackedCount = 0
+        let wsHasUncommitted = false
+
+        const logArgs = [
+          '-C',
+          wsPath,
+          '-c',
+          'core.quotepath=false',
+          'log',
+          '--no-merges',
+          '--numstat',
+          '--format=COMMIT:%H',
+          '-n',
+          '200',
+        ]
+        if (opts.sinceMs !== null && Number.isFinite(opts.sinceMs)) {
+          logArgs.push(`--since=${new Date(opts.sinceMs).toISOString()}`)
+        }
+        if (opts.untilMs !== null && Number.isFinite(opts.untilMs)) {
+          logArgs.push(`--until=${new Date(opts.untilMs).toISOString()}`)
+        }
+        const logRes = await this.runner('git', logArgs, GIT_TIMEOUT_MS)
+        if (logRes.ok && logRes.stdout) {
+          for (const line of logRes.stdout.split('\n')) {
+            if (!line) continue
+            if (line.startsWith('COMMIT:')) {
+              wsCommits++
+              continue
+            }
+            const m = line.match(/^(\d+|-)\t(\d+|-)\t(.+)$/)
+            if (!m) continue
+            const ins = m[1] === '-' ? 0 : Number(m[1])
+            const del = m[2] === '-' ? 0 : Number(m[2])
+            const norm = normalizeGitDiffPath(m[3])
+            if (!norm) continue
+            lines.push({
+              key: `${wsPrefix}${norm}`,
+              ins: Number.isFinite(ins) ? ins : 0,
+              del: Number.isFinite(del) ? del : 0,
+            })
+          }
+        }
+
+        if (opts.includeUncommitted) {
+          const [unstagedRes, stagedRes, statusRes] = await Promise.all([
+            this.runner('git', ['-C', wsPath, '-c', 'core.quotepath=false', 'diff', '--numstat'], GIT_TIMEOUT_MS),
+            this.runner('git', ['-C', wsPath, '-c', 'core.quotepath=false', 'diff', '--cached', '--numstat'], GIT_TIMEOUT_MS),
+            this.runner('git', ['-C', wsPath, '-c', 'core.quotepath=false', 'status', '--porcelain'], GIT_TIMEOUT_MS),
+          ])
+          for (const res of [unstagedRes, stagedRes]) {
+            if (!res.ok || !res.stdout) continue
+            for (const entry of parseGitNumstat(res.stdout)) {
+              lines.push({ key: `${wsPrefix}${entry.path}`, ins: entry.insertions, del: entry.deletions })
+              wsHasUncommitted = true
+            }
+          }
+          const wsUntracked: string[] = []
+          if (statusRes.ok && statusRes.stdout) {
+            for (const line of statusRes.stdout.split('\n')) {
+              if (!line) continue
+              if (line.startsWith('?? ')) {
+                wsUntrackedCount++
+                wsHasUncommitted = true
+                const rawEntry = line.slice(3).trim().replace(/^["']|["']$/g, '')
+                const isDir = rawEntry.endsWith('/')
+                const norm = normalizeGitDiffPath(line.slice(3))
+                if (norm) {
+                  wsExtraPaths.push(`${wsPrefix}${norm}`)
+                  if (!isDir) wsUntracked.push(norm)
+                }
+              }
+            }
+          }
+          if (wsUntracked.length > 0) {
+            const lineCounts = await measureUntrackedLines(wsPath, wsUntracked)
+            for (const [k, v] of lineCounts.entries()) {
+              wsUntrackedLines.push({ key: `${wsPrefix}${k}`, lines: v })
+            }
+          }
+        }
+        return { wsCommits, wsUntrackedCount, wsHasUncommitted, lines, wsExtraPaths, wsUntrackedLines }
+      })
+    )
+
+    for (const r of wsResults) {
+      if (!r) continue
+      validRepos++
+      commitsCount += r.wsCommits
+      untrackedFiles += r.wsUntrackedCount
+      if (r.wsHasUncommitted) includesUncommitted = true
+      for (const l of r.lines) addLines(l.key, l.ins, l.del)
+      extraPaths.push(...r.wsExtraPaths)
+      for (const u of r.wsUntrackedLines) untrackedLineMap.set(u.key, u.lines)
+    }
+
+    if (validRepos === 0) {
+      const empty: RetroCodeOutputDto = {
+        attribution: 'unavailable',
+        workspacesChecked: uniquePaths.length,
+        commitsCount: 0,
+        filesChanged: 0,
+        insertions: 0,
+        deletions: 0,
+        untrackedFiles: 0,
+        includesUncommitted: false,
+        changeBreakdown: [],
+        costPer100LinesUsd: null,
+        tokensPer100Lines: null,
+        note: null,
+      }
+      this.windowCache.set(cacheKey, { at: now, data: empty })
+      return empty
+    }
+
+    const changeBreakdown = buildChangeBreakdown(fileLineMap, extraPaths, untrackedLineMap)
+    const filesChanged = changeBreakdown.reduce((acc, c) => acc + c.files, 0)
+    const insertions = changeBreakdown.reduce((acc, c) => acc + c.insertions, 0)
+    const deletions = changeBreakdown.reduce((acc, c) => acc + c.deletions, 0)
+    const attribution: RetroCodeOutputDto['attribution'] =
+      commitsCount === 0 && includesUncommitted && filesChanged > 0
+        ? 'uncommitted_only'
+        : opts.attributionHint
+    const note =
+      attribution === 'worktree_window'
+        ? 'Changes approximated from worktree git history window'
+        : attribution === 'uncommitted_only'
+          ? 'Only uncommitted working-tree changes found in window'
+          : null
+
+    const out: RetroCodeOutputDto = {
+      attribution,
+      workspacesChecked: validRepos,
+      commitsCount,
+      filesChanged,
+      insertions,
+      deletions,
+      untrackedFiles,
+      includesUncommitted,
+      changeBreakdown,
+      costPer100LinesUsd: null,
+      tokensPer100Lines: null,
+      note,
+    }
+    this.windowCache.set(cacheKey, { at: now, data: out })
+    while (this.windowCache.size > MAX_HISTORY_PATHS) {
+      const oldest = this.windowCache.keys().next().value
+      if (oldest === undefined) break
+      this.windowCache.delete(oldest)
+    }
+    return {
+      ...out,
+      changeBreakdown: cloneChangeBreakdown(out.changeBreakdown),
     }
   }
 }

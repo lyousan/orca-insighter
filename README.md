@@ -6,7 +6,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-![Version](https://img.shields.io/badge/version-0.4.0-3b82f6?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.5.0-3b82f6?style=flat-square)
 ![Orca](https://img.shields.io/badge/Orca-%3E%3D1.4.300-14b8a6?style=flat-square)
 ![Agents](https://img.shields.io/badge/agents-Codex%20%7C%20Antigravity%20%7C%20Pi-8b5cf6?style=flat-square)
 ![Privacy](https://img.shields.io/badge/privacy-local--only-10b981?style=flat-square)
@@ -42,16 +42,16 @@ Insighter for Orca turns raw local agent logs from **Codex**, **Antigravity (`ag
 - **Lifecycle & Linkage Badges** showing `Active` / `Waiting` / `Done` / `Error` status alongside `Exact` / `Inferred` / `Unlinked` orchestration confidence.
 - **Peak Context Curve & SpaceSniffer Context Breakdown** visualizing prompts, tool definitions (built-in vs MCP), project rules, loaded skills, tool I/O, conversation turns, reasoning, compactions, and top tools — proportionally anchored to model-reported context with CJK-weighted token estimation.
 
-### Unified Flow Views & Wave Retrospective
+### Unified Flow Views & Inline Run Diagnostics
 
-- **4 Synchronized Views** sharing one filter bar, Run picker, and Wave retrospective card:
+- **4 Synchronized Flow Views** sharing one filter bar and Run picker, enriched with root Run agent info, resolved semantic tags (`group` / `role` / `workItem` / `stage` / `round`), and native Codex / Pi / Antigravity (`/swarm` & `invoke_subagent`) subagent trees:
   - **Tree** — Collapsible IDE-style hierarchy (`Run -> Task -> Dispatch -> Subagent`).
   - **Graph** — Left-to-right branching DAG topology with free 4-way pan, cursor-anchored pinch zoom, and distinct `Contains` / `Rework/Retry` / `Subagent` / `Dep` edges.
-  - **Feed** — Vertical chronological timeline highlighting idle gaps and active/wait splits.
-  - **Gantt** — Zoomable swimlanes with striped wait/queued segments and Ctrl/pinch zoom.
+  - **Feed** — Vertical chronological timeline with pinned root Run row, idle gaps, and active/wait splits.
+  - **Gantt** — Zoomable swimlanes with pinned root Run envelope, striped wait/queued segments, and Ctrl/pinch zoom.
 - **Session Subagent Fallback** — When a workspace has no orchestration runs, Flow automatically falls back to showing the workspace's session-level subagent tree.
-- **Optional Workflow Retrospective** (`auto` / `bodapi` / `off`) summarizing rework/retries, full vs incremental reviews, wait ratio, ticket/PR counts, Role×Model matrix, and latency bottlenecks.
-- **Bottom Detail Drawer** with cross-tab jump buttons to filter Overview, switch between Tree/Timeline, or inspect linked Requests.
+- **Standalone Dynamic Breakdowns & Collapsed Run Diagnostics** — Inside Flow, a standalone **Dynamic Breakdowns** card sits between the duration overview and the charts (showing only populated dimensions: `bottlenecks`, `byAgent`, `byModel`, `topSessions`, plus `role`/`stage`/`workItem`/`group` when tagged), while the **Run Diagnostics** card stays pure diagnostics and defaults to collapsed with health summary badges and jump-to-evidence chips.
+- **Animated Bottom Detail Drawer** — Smooth slide-up/fade drawer with cross-tab jump buttons to filter Overview, switch between Tree/Timeline, or inspect linked Requests.
 
 <p align="center">
   <img src="docs/images/feature-flow-views.png" alt="Orchestration Flow showing Branch Topology Graph with Retrospective alongside Zoomable Gantt Swimlanes" width="100%" />
@@ -61,7 +61,7 @@ Insighter for Orca turns raw local agent logs from **Codex**, **Antigravity (`ag
 
 - **Cursor-Paginated Requests Tab** sortable by Latest, Tokens, Duration, or Context Spike, with drill-down pills from Flow tasks or Sessions.
 - **Full Bilingual Localization (`English` / `简体中文`)** covering every view, tab bar (`Overview · Sessions · Flow · Requests · Settings` / `概览 · 会话 · 编排 · 请求 · 设置`), ranking dimension tab, tooltip, drawer, and status bar tooltip. Defaults to following Orca's UI locale (`auto`), or pin `zh` / `en` directly in Settings.
-- **Settings & Runtime Diagnostics** exposing history window (`1–365d`), workspace poll interval (`15–3600s`), retrospective mode, live SQLite mode, indexed files/sessions/requests, scan latency, worker RSS, one-click index rebuild, redacted JSON snapshot export, and a copyable Agent Best-Practice Prompt.
+- **Settings & Runtime Diagnostics** exposing history window (`1–365d`), workspace poll interval (`15–3600s`), live SQLite mode, indexed files/sessions/requests, scan latency, worker RSS, one-click index rebuild, redacted JSON snapshot export, and a copyable Agent Best-Practice Prompt.
 
 <p align="center">
   <img src="docs/images/feature-requests-i18n.png" alt="Per-request ledger in English beside Overview in Simplified Chinese with fully localized tab bar" width="100%" />
@@ -133,7 +133,7 @@ The bundled zero-dependency stdio JSON-RPC 2.0 MCP server (`node bin/orca-insigh
 | `insight_sessions` | Sessions with title, status, confidence, est. cost, turn timing & peak Context | `scope`, `projectId`, `dateRange`, `tzOffsetMin`, `days`, `agents`, `statuses`, `confidences`, `sort`, `limit` |
 | `insight_session_context` | SpaceSniffer-style Context breakdown (no raw prose) | `sessionId` (required), `provider`, `days` |
 | `insight_runs` | Orchestration & standalone session subagent runs (`source="session"`) | `scope`, `projectId`, `workspacePath`, `dateRange`, `tzOffsetMin`, `days`, `limit`, `force` |
-| `insight_run_retro` | Run retrospective, Role×Model matrix, bottlenecks & gates | `runId` (required), `presetMode`, `confidences`, `includeGraph`, `force` |
+| `insight_retro` | Universal diagnostic retrospective across `run`, `session`, or `scope` (5 dimensions, Git ROI, Top-N context samples, JSON/Markdown) | `subjectType`, `runId`, `sessionId`, `scope`, `dateRange`, `confidences`, `format`, `detail`, `includeAgentPrompt`, `locale`, `force` |
 | `insight_requests` | Cursor-paginated per-request metrics, est. cost, `tokensPerSec` & context deltas | `scope`, `projectId`, `dateRange`, `tzOffsetMin`, `days`, `agents`, `sessionId`, `sessionIds`, `sort`, `cursor`, `limit` |
 | `insight_worktree_space` | Git diff stats, `source`/`test`/`doc` breakdown, directory-grouped `changeTree` & optional 2-level disk usage | `workspacePath`, `includeDisk`, `force` |
 | `insight_storage` | Read-only global archive size & missing-workspace diagnostics | `force` |
@@ -149,27 +149,28 @@ node bin/orca-insighter.mjs activity --range 30d --scope all
 node bin/orca-insighter.mjs sessions --sort cost_desc --limit 20
 node bin/orca-insighter.mjs context <sessionId> --provider codex
 node bin/orca-insighter.mjs runs --range 7d
-node bin/orca-insighter.mjs run <runId> --preset auto        # add --full for Tree & Timeline
+node bin/orca-insighter.mjs run <runId>                      # add --full for Tree & Timeline
+node bin/orca-insighter.mjs retro [runId|sessionId] --format markdown --detail full --lang en
 node bin/orca-insighter.mjs requests --sort cost_desc --limit 20
 node bin/orca-insighter.mjs space --disk
 node bin/orca-insighter.mjs storage                          # CLI-only: add --clean <mode>
 node bin/orca-insighter.mjs prompt                           # print coordinator best-practice prompt
 ```
 
-Common flags: `--json`, `--scope <workspace|project|all>`, `--project <id|name>`, `--workspace <path>`, `--range <today|24h|yesterday|7d|30d|all>`, `--tz-offset <min>`, `--days <n>`, `--agents <csv>`, `--statuses <csv>`, `--confidences <csv>`, `--model <name>`, `--worktree <path>`, `--session <id>`, `--sort <mode>`, `--limit <n>`, `--cursor <token>`, `--clean <all|older_than_7d|older_than_30d|missing_workspaces>`, `--global-dir <path|none>`, `--force`.
+Common flags: `--json`, `--scope <workspace|project|all>`, `--project <id|name>`, `--workspace <path>`, `--range <today|24h|yesterday|7d|30d|all>`, `--tz-offset <min>`, `--days <n>`, `--agents <csv>`, `--statuses <csv>`, `--confidences <csv>`, `--model <name>`, `--worktree <path>`, `--session <id>`, `--sort <mode>`, `--limit <n>`, `--cursor <token>`, `--type <run|session|scope>`, `--run <id>`, `--format <text|json|markdown>`, `--detail <compact|full>`, `--agent-prompt`, `--lang <zh|en>`, `--clean <all|older_than_7d|older_than_30d|missing_workspaces>`, `--global-dir <path|none>`, `--force`.
 
 ## Orchestration Best Practices
 
-To achieve 100% exact linkage and rich Wave retrospectives when orchestrating agents in Orca:
+To achieve 100% exact linkage and rich retrospectives when orchestrating agents in Orca:
 
-- Create a run with `orca orchestration run-create --objective "[W<n>][#<issue>] ..."` and pass `--run <run_id>` on every task/worker.
+- Create a run with `orca orchestration run-create --objective "[<group>][#<workItem>] ..."` and pass `--run <run_id>` on every task/worker.
 - Wire DAG & attribution flags: `--parent <task_id>`, `--deps '["task_a"]'`, `--from <handle>`, `--task-title`, `--display-name`.
 - Same-author follow-up/rework: `orca orchestration send --to dispatch:<id>` (`followUpOf`).
 - Failed/reassigned retry: `worker-start --task <id> --retry-of <id>` (`retryOf`).
 - Human/decision blockers: `orca orchestration gate-create` so Wait time is attributed accurately.
-- Optional title & spec header for automatic retrospective grouping:
-  - Title: `[W<wave>][#<issue>][<Role>(-R<round>)?] <short title>` (`Coordinator | Implementer | Reviewer | Fixer`)
-  - First line of `--spec`: `<!-- meta: {"wave":4,"issue":1160,"ticket":1160,"role":"implementer","round":1,"pr":1208} -->`
+- Optional title & spec header for automatic semantic grouping:
+  - Title: `[<group>][#<id>][<Role>(-R<round>)?] <short title>` (e.g. `Coordinator | Implementer | Reviewer | Fixer`)
+  - First line of `--spec`: `<!-- meta: {"role":"implementer","stage":"verify","workItem":"#123","group":"sprint-4","round":1,"tags":["backend"]} -->`
 
 Run `node bin/orca-insighter.mjs prompt` (or click **Copy Prompt** in the **Settings** tab) to copy the full snippet into `AGENTS.md` / `CLAUDE.md`.
 

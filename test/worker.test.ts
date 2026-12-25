@@ -215,27 +215,37 @@ test('worker runtime serves overview/status DTOs under 1 MiB and passes hooks un
 
     const graphRes = (await worker.request('insight.runGraph', { runId: 'run_t1' })) as {
       summary: { exactCount: number; tokens: number }
-      presetId: string
-      retrospective: unknown
+      run: { runId: string }
     }
     assert.equal(graphRes.summary.exactCount, 1)
     assert.ok(graphRes.summary.tokens > 0)
-    assert.equal(graphRes.presetId, 'default')
-    assert.equal(graphRes.retrospective, null)
+    assert.equal('presetId' in graphRes, false)
+    assert.equal('retrospective' in graphRes, false)
 
-    const bodapiGraph = (await worker.request('insight.runGraph', { runId: 'run_t1', presetMode: 'bodapi' })) as {
-      presetId: string
-      retrospective: { presetId: string } | null
-    }
-    assert.equal(bodapiGraph.presetId, 'bodapi')
-    assert.equal(bodapiGraph.retrospective?.presetId, 'bodapi')
+    const retroRunRes = (await worker.request('insight.retro', {
+      subjectType: 'run',
+      runId: 'run_t1',
+      includeMarkdown: true,
+      locale: 'en',
+    })) as { subject: { type: string; id: string }; findings: unknown[]; markdown?: string }
+    assert.equal(retroRunRes.subject.type, 'run')
+    assert.equal(retroRunRes.subject.id, 'run_t1')
+    assert.ok(Array.isArray(retroRunRes.findings))
+    assert.ok(retroRunRes.markdown && retroRunRes.markdown.includes('Retrospective Report'))
 
-    const offGraph = (await worker.request('insight.runGraph', { runId: 'run_t1', presetMode: 'off' })) as {
-      presetId: string
-      retrospective: unknown
-    }
-    assert.equal(offGraph.presetId, 'default')
-    assert.equal(offGraph.retrospective, null)
+    const retroSessRes = (await worker.request('insight.retro', {
+      subjectType: 'session',
+      sessionId: 'sess_codex_001',
+    })) as { subject: { type: string; id: string } }
+    assert.equal(retroSessRes.subject.type, 'session')
+    assert.equal(retroSessRes.subject.id, 'sess_codex_001')
+
+    const retroScopeRes = (await worker.request('insight.retro', {
+      subjectType: 'scope',
+      scope: 'all',
+      dateRange: 'all',
+    })) as { subject: { type: string } }
+    assert.equal(retroScopeRes.subject.type, 'scope')
 
     const reqRes = (await worker.request('insight.requests', { scope: 'all', sessionIds: ['sess_codex_001'], limit: 10 })) as {
       items: Array<{ sessionId: string; runId: string | null; confidence: string }>
@@ -883,15 +893,13 @@ test('worker runtime serves standalone session subagent runs alongside Orca runs
       run: { runId: string; source?: string; provider?: string }
       summary: { subagentCount: number; tokens: number }
       timeline: { lanes: Array<{ nodeId: string; kind: string; depth?: number; parentLaneId?: string | null }> }
-      presetId: string
-      retrospective: unknown
     }
     assert.equal(runShowCalls, 0)
     assert.equal(sessionGraph.run.runId, 'session:sess_solo_root')
     assert.equal(sessionGraph.run.source, 'session')
     assert.equal(sessionGraph.run.provider, 'codex')
-    assert.equal(sessionGraph.presetId, 'default')
-    assert.equal(sessionGraph.retrospective, null)
+    assert.equal('presetId' in sessionGraph, false)
+    assert.equal('retrospective' in sessionGraph, false)
     assert.equal(sessionGraph.summary.subagentCount, 1)
     assert.equal(sessionGraph.timeline.lanes.length, 2)
     assert.ok(sessionGraph.timeline.lanes.some((l) => l.nodeId === 'sub:codex:sess_solo_child' && l.depth === 1 && l.parentLaneId === 'run:session:sess_solo_root'))

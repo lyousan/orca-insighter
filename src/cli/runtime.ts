@@ -28,9 +28,11 @@ import {
   normalizeWorktreePath,
   type ScopeSelection,
 } from '../domain/metrics'
-import type { AgentProvider, LinkConfidence, PresetMeta } from '../domain/model'
+import type { AgentProvider, LinkConfidence, ParsedSessionFile } from '../domain/model'
 import { parsePricingOverrides, type PricingOverrideRule } from '../domain/pricing'
 import { queryRequests, querySessions, type SessionLinkMeta } from '../domain/requests'
+import { selectTopContextCandidateFiles } from '../domain/retro'
+import { executeRetroQuery } from '../worker/retro-runner'
 import { analyzeSessionContext } from '../domain/session-context'
 import type {
   CatalogResponse,
@@ -39,11 +41,11 @@ import type {
   OverviewQuery,
   OverviewResponse,
   OverviewScope,
-  PresetId,
-  PresetMode,
   ProjectOptionDto,
   RequestsPageResponse,
   RequestsQuery,
+  RetroQuery,
+  RetroReportDto,
   RunGraphResponse,
   RunsListResponse,
   SessionContextBreakdownResponse,
@@ -56,7 +58,6 @@ import type {
   TokenActivityQuery,
   TokenActivityResponse,
   TreeNodeDto,
-  WaveRetrospectiveDto,
   WorkspaceCatalogItemDto,
   WorktreeSpaceResponse,
 } from '../protocol'
@@ -64,13 +65,11 @@ import { OrcaCliCollector, type RawWorktreeInfo } from '../worker/collectors/orc
 import { getAgySqliteMode, probeAgySqliteMode } from '../worker/collectors/parsers/agy'
 import { defaultPricingDiskCachePath, PricingCatalogManager } from '../worker/collectors/pricing-catalog'
 import { WorktreeSpaceCollector } from '../worker/collectors/worktree-space'
-import { bodapiPreset } from '../worker/presets/bodapi'
-import { defaultPreset } from '../worker/presets/default'
 import { defaultGlobalDataDir, GlobalArchiveStore } from '../worker/store/global-store'
 import { IndexStore, type IndexRoots } from '../worker/store/index-store'
 import { RuntimeTracker } from '../worker/store/runtime-tracker'
 
-const VERSION = '0.4.0'
+const VERSION = '0.5.0'
 const DEFAULT_HISTORY_DAYS = 14
 const DEFAULT_REFRESH_TTL_MS = 15_000
 const MAX_CTX_CACHE = 20
@@ -89,12 +88,10 @@ export interface InsighterServiceOptions {
   globalStorageEnabled?: boolean
 }
 
-export interface CompactRunRetroResponse {
+export interface CompactRunGraphResponse {
   generatedAt: number
-  presetId: PresetId
   run: RunGraphResponse['run']
   summary: RunGraphResponse['summary']
-  retrospective: WaveRetrospectiveDto | null
   gates: GateDto[]
   warnings: string[]
 }
@@ -490,12 +487,17 @@ export class InsighterService {
     if ((node.kind === 'dispatch' || node.kind === 'subagent') && node.sessionId) {
       const dispatchId = node.kind === 'dispatch' ? node.id.replace(/^disp:/, '') : null
       const source = node.linkSource === 'derived' ? 'env_or_meta' : node.linkSource
+      const prev = this.sessionLinks.get(node.sessionId)
+      const nextRework = Math.max(prev?.reworkCount ?? 0, node.reworkCount + (node.isFollowUp ? 1 : 0))
+      const nextRetry = Math.max(prev?.retryCount ?? 0, node.isRetry ? 1 : 0)
       this.sessionLinks.set(node.sessionId, {
         dispatchId,
         taskId: curTaskId,
         runId,
         confidence: node.confidence,
         linkSource: source,
+        reworkCount: nextRework,
+        retryCount: nextRetry,
       })
       while (this.sessionLinks.size > 1000) {
         const first = this.sessionLinks.keys().next().value
@@ -969,11 +971,10 @@ export class InsighterService {
     runId: string
     confidence?: LinkConfidence | 'all'
     confidences?: LinkConfidence[]
-    presetMode?: PresetMode
     force?: boolean
     includeGraph?: boolean
     days?: number
-  }): Promise<RunGraphResponse | CompactRunRetroResponse> {
+  }): Promise<RunGraphResponse | CompactRunGraphResponse> {
     if (!input.runId || typeof input.runId !== 'string') {
       throw new Error('runId is required')
     }
@@ -999,10 +1000,8 @@ export class InsighterService {
       if (input.includeGraph === false) {
         return {
           generatedAt: sessionGraph.generatedAt,
-          presetId: sessionGraph.presetId,
           run: sessionGraph.run,
           summary: sessionGraph.summary,
-          retrospective: sessionGraph.retrospective,
           gates: sessionGraph.gates,
           warnings: sessionGraph.warnings,
         }
@@ -1011,29 +1010,79 @@ export class InsighterService {
     }
     const snap = await this.cli.getRunSnapshot(input.runId, Boolean(input.force))
     const graph = buildRunGraph(snap, files, this.tracker.snapshot(), conf)
-    const mode = input.presetMode === 'bodapi' || input.presetMode === 'off' ? input.presetMode : 'auto'
-    const preset =
-      mode === 'off'
-        ? defaultPreset
-        : mode === 'bodapi'
-          ? bodapiPreset
-          : bodapiPreset.detect(snap, graph)
-            ? bodapiPreset
-            : defaultPreset
-    const enriched = preset.apply(graph, snap)
-    this.recordSessionLinksFromTree(enriched.run.runId, enriched.tree, null)
+    this.recordSessionLinksFromTree(graph.run.runId, graph.tree, null)
     if (input.includeGraph === false) {
       return {
-        generatedAt: enriched.generatedAt,
-        presetId: enriched.presetId,
-        run: enriched.run,
-        summary: enriched.summary,
-        retrospective: enriched.retrospective,
-        gates: enriched.gates,
-        warnings: enriched.warnings,
+        generatedAt: graph.generatedAt,
+        run: graph.run,
+        summary: graph.summary,
+        gates: graph.gates,
+        warnings: graph.warnings,
       }
     }
-    return enriched
+    return graph
+  }
+
+  private async sampleContextsForRetro(
+    files: readonly ParsedSessionFile[],
+    maxCount: number
+  ): Promise<SessionContextBreakdownResponse[]> {
+    const candidates = selectTopContextCandidateFiles(files, maxCount)
+    const out: SessionContextBreakdownResponse[] = []
+    for (const file of candidates) {
+      const cacheKey = `${file.filePath}|${file.mtimeMs}|${file.size}`
+      const cached = this.sessionCtxCache.get(cacheKey)
+      if (cached) {
+        this.sessionCtxCache.delete(cacheKey)
+        this.sessionCtxCache.set(cacheKey, cached)
+        out.push(cached)
+        continue
+      }
+      try {
+        const res = await analyzeSessionContext(file)
+        this.sessionCtxCache.set(cacheKey, res)
+        while (this.sessionCtxCache.size > MAX_CTX_CACHE) {
+          const oldest = this.sessionCtxCache.keys().next().value
+          if (oldest === undefined) break
+          this.sessionCtxCache.delete(oldest)
+        }
+        out.push(res)
+      } catch {
+        // Gracefully skip rotated/deleted archived files
+      }
+    }
+    return out
+  }
+
+  async getRetro(query?: RetroQuery): Promise<RetroReportDto> {
+    const q = query ?? {}
+    const subjectType = q.subjectType ?? (q.runId ? 'run' : q.sessionId ? 'session' : 'scope')
+    await this.ensureIndexed(q.days, false, q.dateRange, q.tzOffsetMin)
+    if (subjectType === 'scope' && q.scope !== 'all') {
+      await this.ensureWorktreeHierarchy(false)
+    }
+    return executeRetroQuery(q, {
+      allFiles: this.getEffectiveFiles(),
+      pricing: { index: this.pricingCatalog.index, overrides: this.pricingOverrides },
+      sessionLinks: this.sessionLinks,
+      trackerSnapshot: this.tracker.snapshot(),
+      worktreeSpace: this.worktreeSpace,
+      defaultWorkspacePath: this.defaultWorkspacePath,
+      defaultHistoryDays: this.resolveTargetDays(q.days, q.dateRange, q.tzOffsetMin),
+      indexedDays: this.store.indexedDays,
+      defaultLocale: 'zh',
+      resolveScopeMeta: (rq) => this.resolveScopeMeta(rq),
+      shortWorkspaceLabel: (p) => shortPathName(p),
+      sampleContexts: (files, maxCount) => this.sampleContextsForRetro(files, maxCount),
+      getRunGraph: (runId, confFilter, force) =>
+        this.getRunGraph({
+          runId,
+          confidences: confFilter,
+          force,
+          includeGraph: true,
+          days: q.days,
+        }) as Promise<RunGraphResponse>,
+    })
   }
 
   async getRequests(query?: RequestsQuery & { workspacePath?: string | null }): Promise<RequestsPageResponse> {
@@ -1118,5 +1167,3 @@ export class InsighterService {
     }
   }
 }
-
-export type { PresetMeta }

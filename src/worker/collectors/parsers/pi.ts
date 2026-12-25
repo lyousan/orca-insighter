@@ -23,8 +23,21 @@ import {
   TOOL_STEP_CAP_MS,
   TURN_MAX_OPEN_GAP_MS,
 } from '../../../domain/time-utils'
+import { deriveCompactionCountFromRequests } from '../../../domain/retro-signals'
 import { parseTimestampMs, streamCompleteJsonlLines } from './jsonl-stream'
 import { sanitizeSessionTitle } from './title-utils'
+
+export function normalizePiParentSessionId(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.endsWith('.jsonl')) {
+    const base = path.basename(trimmed.replace(/\\/g, '/'), '.jsonl')
+    const match = base.match(/^[^_]+_(.+)$/)
+    const id = match?.[1]?.trim() || base.trim()
+    return id || null
+  }
+  return trimmed
+}
 
 function extractPiUserTitle(content: unknown): string | null {
   if (typeof content === 'string') return sanitizeSessionTitle(content)
@@ -52,6 +65,8 @@ const PI_SKIP_TOOL_RESULT = Buffer.from('"role":"toolResult"')
 const PI_SKIP_CUSTOM = Buffer.from('"type":"custom"')
 const PI_KEEP_ASSISTANT = Buffer.from('"role":"assistant"')
 const PI_KEEP_SESSION = Buffer.from('"type":"session"')
+const PI_IS_ERROR_TAG = Buffer.from('"isError":true')
+const PI_IS_ERROR_SP_TAG = Buffer.from('"isError": true')
 const PI_ISO_TS_RE = /"timestamp":"([^"]+)"/
 const PI_NUM_TS_RE = /"timestamp":(\d{10,14})/
 const PI_DUR_RE = /"durationMs":(\d+(?:\.\d+)?)/
@@ -132,6 +147,16 @@ function shouldSkipPiLine(
   if (lineBuf.includes(PI_KEEP_ASSISTANT) || lineBuf.includes(PI_KEEP_SESSION)) return false
   if (isToolResult) {
     inspectPiToolResultTiming(lineBuf, carry, completedTurns)
+    if (lineBuf.includes(PI_IS_ERROR_TAG) || lineBuf.includes(PI_IS_ERROR_SP_TAG)) {
+      carry.toolErrorCount = (carry.toolErrorCount ?? 0) + 1
+      const streak = (carry.curToolErrorStreak ?? 0) + 1
+      carry.curToolErrorStreak = streak
+      if (streak > (carry.consecutiveToolErrorMax ?? 0)) {
+        carry.consecutiveToolErrorMax = streak
+      }
+    } else {
+      carry.curToolErrorStreak = 0
+    }
   }
   return true
 }
@@ -182,7 +207,10 @@ export async function parsePiFile(
     if (type === 'session') {
       if (typeof o.id === 'string' && o.id) session.sessionId = o.id
       if (typeof o.cwd === 'string' && o.cwd) session.cwd = o.cwd
-      if (typeof o.parentSession === 'string' && o.parentSession) session.parentSessionId = o.parentSession
+      if (typeof o.parentSession === 'string' && o.parentSession) {
+        const normParent = normalizePiParentSessionId(o.parentSession)
+        if (normParent && normParent !== session.sessionId) session.parentSessionId = normParent
+      }
       const explicit =
         sanitizeSessionTitle(typeof o.name === 'string' ? o.name : null) ??
         sanitizeSessionTitle(typeof o.title === 'string' ? o.title : null)
@@ -194,6 +222,11 @@ export async function parsePiFile(
       if (ts !== null) {
         session.startedAt = session.startedAt === null ? ts : Math.min(session.startedAt, ts)
       }
+      return
+    }
+
+    if (type === 'compaction') {
+      carry.explicitCompactionCount = (carry.explicitCompactionCount ?? 0) + 1
       return
     }
 
@@ -287,6 +320,10 @@ export async function parsePiFile(
       if (rawLlmDur > 0) carry.openTurn.llmIntervals.push({ startMs: llmStart, endMs: ts })
       if (model && !carry.openTurn.models.includes(model)) carry.openTurn.models.push(model)
       if (stopReason === 'stop' || stopReason === 'endTurn' || /error|abort|fail/i.test(stopReason)) {
+        if (/error|abort|fail/i.test(stopReason)) {
+          carry.abortedCount = (carry.abortedCount ?? 0) + 1
+          carry.errorCount = (carry.errorCount ?? 0) + 1
+        }
         const fin = finalizePiOpenTurn(carry.openTurn)
         if (fin) completedTurns.push(fin)
         carry.openTurn = null
@@ -315,6 +352,16 @@ export async function parsePiFile(
 
   parseErrors += readRes.parseErrors
   session.models = [...modelSet]
+  session.signals = {
+    abortedCount: carry.abortedCount ?? 0,
+    errorCount: carry.errorCount ?? 0,
+    toolErrorCount: carry.toolErrorCount ?? 0,
+    consecutiveToolErrorMax: carry.consecutiveToolErrorMax ?? 0,
+    compactionCount: Math.max(
+      carry.explicitCompactionCount ?? 0,
+      deriveCompactionCountFromRequests(requests)
+    ),
+  }
   if (carry.lastStopReason) {
     if (/error|abort|fail/i.test(carry.lastStopReason)) session.lastStatus = 'error'
     else if (carry.lastStopReason === 'toolUse') session.lastStatus = 'active'

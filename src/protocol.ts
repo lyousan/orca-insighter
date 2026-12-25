@@ -1,7 +1,7 @@
 /**
  * Shared panel <-> worker contract, declared once via `declare module 'orca'`.
  */
-import type { AgentProvider, DispatchNode, DurationKind, LinkConfidence, PresetMeta, RelationEdge, SessionStatus } from './domain/model'
+import type { AgentProvider, DispatchNode, DurationKind, LinkConfidence, RelationEdge, SemanticMeta, SessionStatus } from './domain/model'
 import type { PricingMatchKind, PricingSource } from './domain/pricing'
 export type { SessionStatus, PricingMatchKind, PricingSource }
 
@@ -270,7 +270,7 @@ export interface RunSummary {
   inferredCount: number
   unlinkedCount: number
   workspacePaths: string[]
-  presetMeta?: PresetMeta
+  meta?: SemanticMeta
 }
 
 export interface RunsListResponse {
@@ -324,7 +324,7 @@ export interface TreeNodeDto {
   sessionId: string | null
   workspacePath: string | null
   waitingOnHuman: string | null
-  presetMeta?: PresetMeta
+  meta?: SemanticMeta
   children: TreeNodeDto[]
 }
 
@@ -360,7 +360,7 @@ export interface TimelineLane {
   retryOf: string | null
   depth?: number
   parentLaneId?: string | null
-  presetMeta?: PresetMeta
+  meta?: SemanticMeta
 }
 
 export interface GateDto {
@@ -372,76 +372,213 @@ export interface GateDto {
   resolvedAt: number | null
 }
 
-export type PresetId = 'default' | 'bodapi'
-export type PresetMode = 'auto' | 'bodapi' | 'off'
-export type ReviewKind = 'full' | 'incremental'
+export type RetroSubjectType = 'run' | 'session' | 'scope'
+export type RetroDetailLevel = 'compact' | 'full'
+export type RetroOutputFormat = 'json' | 'markdown'
+export type RetroFindingSeverity = 'critical' | 'warn' | 'info'
+export type RetroFindingDimension =
+  | 'cost_cache'
+  | 'time_parallelism'
+  | 'context_health'
+  | 'rework_errors'
+  | 'output_roi'
+export type RetroBreakdownKey =
+  | 'bottlenecks'
+  | 'byAgent'
+  | 'byModel'
+  | 'topSessions'
+  | 'roleModelMatrix'
+  | 'byRole'
+  | 'byStage'
+  | 'byWorkItem'
+  | 'byGroup'
+export type RetroAttributionKind =
+  | 'exact_worktree'
+  | 'worktree_window'
+  | 'uncommitted_only'
+  | 'unavailable'
 
-export interface RoleMetricRow {
-  role: string
-  tasks: number
-  dispatches: number
-  tokens: number
-  activeMs: number
-  sharePct: number
+export interface RetroEvidenceRef {
+  kind: 'run' | 'task' | 'dispatch' | 'session' | 'request' | 'gate' | 'worktree'
+  id: string
+  label: string
+  sessionId: string | null
+  runId: string | null
+  nodeId: string | null
 }
 
-export interface RoleAgentModelRow {
-  role: string
-  provider: string
-  model: string
-  tasks: number
-  dispatches: number
-  tokens: number
-  activeMs: number
-  sharePct: number
-}
-
-export interface TicketRetroRow {
-  ticket: string
-  wave: string | null
-  tasks: number
-  reworkCount: number
-  reviewCount: number
-  tokens: number
-}
-
-export interface RetroBottleneckRow {
-  nodeId: string
+export interface RetroFindingDto {
+  id: string
+  dimension: RetroFindingDimension
+  severity: RetroFindingSeverity
   title: string
-  role: string
-  provider?: AgentProvider
+  detail: string
+  impactText: string
+  metricValue: number | null
+  thresholdValue: number | null
+  suggestion: string
+  evidence: RetroEvidenceRef[]
+}
+
+export interface RetroBreakdownRowDto {
+  key: string
+  label: string
+  sublabel: string | null
+  provider: AgentProvider | null
+  nodeId: string | null
+  sessionId: string | null
+  count: number
+  dispatches: number
+  reworkCount: number
+  tokens: number
+  estimatedCostUsd: number | null
+  activeMs: number
+  wallMs: number
+  waitMs: number
+  sharePct: number
+}
+
+export interface RetroCodeOutputDto {
+  attribution: RetroAttributionKind
+  workspacesChecked: number
+  commitsCount: number
+  filesChanged: number
+  insertions: number
+  deletions: number
+  untrackedFiles: number
+  includesUncommitted: boolean
+  changeBreakdown: ChangeCategoryStatsDto[]
+  costPer100LinesUsd: number | null
+  tokensPer100Lines: number | null
+  note: string | null
+}
+
+export interface RetroContextSampleDto {
+  sessionId: string
+  provider: AgentProvider
+  title: string
+  peakContextUsed: number | null
+  contextWindow: number | null
+  usedPct: number | null
+  compactionCount: number
+  initialOverheadTokens: number
+  initialOverheadPct: number | null
+  toolOutputSharePct: number | null
+  cacheHitRate: number | null
+  topTools: ContextToolUsageDto[]
+  loadedSkills: string[]
+}
+
+export interface RetroFactsDto {
+  inputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  outputTokens: number
+  reasoningTokens: number
+  totalTokens: number
+  cacheHitRate: number | null
+  estimatedCostUsd: number | null
+  costCoveragePct: number | null
+  unmatchedModelCount: number
+  unmatchedModels: string[]
   wallMs: number
   activeMs: number
   waitMs: number
-  tokens: number
-}
-
-export interface WaveRetrospectiveDto {
-  presetId: 'bodapi'
-  matchedTasks: number
-  totalTasks: number
-  waves: string[]
-  issues: number[]
-  tickets: number[]
-  prs: number[]
-  bodapiMarkerCount: number
-  fixerTaskCount: number
+  llmMs: number
+  toolMs: number
+  inTurnWaitMs: number
+  idleMs: number
+  waitRatioPct: number | null
+  turnCount: number
+  agentWorkMs: number
+  effectiveWallMs: number
+  parallelismRatio: number | null
+  timeSavedMs: number
+  maxConcurrency: number
+  sessionCount: number
+  requestCount: number
+  taskCount: number
+  dispatchCount: number
+  subagentCount: number
+  gateCount: number
   followUpCount: number
   retryCount: number
-  maxRound: number
-  fullReviewCount: number
-  incrementalReviewCount: number
-  waitRatioPct: number | null
-  roleBreakdown: RoleMetricRow[]
-  roleAgentModelMatrix: RoleAgentModelRow[]
-  ticketBreakdown: TicketRetroRow[]
-  bottlenecks?: RetroBottleneckRow[]
+  reworkTotal: number
+  errorSessionCount: number
+  abortedCount: number
+  toolErrorCount: number
+  consecutiveToolErrorMax: number
+  compactionCount: number
+  peakContextUsed: number | null
+  peakContextPct: number | null
+}
+
+export interface RetroSubjectDto {
+  type: RetroSubjectType
+  id: string
+  label: string
+  subtitle: string | null
+  startedAt: number | null
+  endedAt: number | null
+  scope: OverviewScope | null
+  dateRange: DateRangePreset | null
+  workspacePaths: string[]
+  linkCounts: {
+    exact: number
+    inferred: number
+    unlinked: number
+  }
+  confidenceNote: string | null
+}
+
+export interface RetroBreakdownsDto {
+  bottlenecks: RetroBreakdownRowDto[]
+  byAgent: RetroBreakdownRowDto[]
+  byModel: RetroBreakdownRowDto[]
+  topSessions: RetroBreakdownRowDto[]
+  byRole: RetroBreakdownRowDto[]
+  byStage: RetroBreakdownRowDto[]
+  byWorkItem: RetroBreakdownRowDto[]
+  byGroup: RetroBreakdownRowDto[]
+  roleModelMatrix: RetroBreakdownRowDto[]
+}
+
+export interface RetroReportDto {
+  generatedAt: number
+  locale: 'zh' | 'en'
+  detail: RetroDetailLevel
+  subject: RetroSubjectDto
+  facts: RetroFactsDto
+  findings: RetroFindingDto[]
+  availableDimensions: RetroBreakdownKey[]
+  breakdowns: RetroBreakdownsDto
+  codeOutput: RetroCodeOutputDto
+  contextSamples: RetroContextSampleDto[]
+  warnings: string[]
+  markdown?: string
+}
+
+export interface RetroQuery {
+  subjectType?: RetroSubjectType
+  runId?: string | null
+  sessionId?: string | null
+  scope?: OverviewScope
+  projectId?: string | null
+  workspacePath?: string | null
+  dateRange?: DateRangePreset
+  tzOffsetMin?: number
+  days?: number
+  agents?: AgentProvider[]
+  confidences?: LinkConfidence[]
+  detail?: RetroDetailLevel
+  includeMarkdown?: boolean
+  includeAgentPrompt?: boolean
+  locale?: 'zh' | 'en'
+  force?: boolean
 }
 
 export interface RunGraphResponse {
   generatedAt: number
-  presetId: PresetId
-  retrospective: WaveRetrospectiveDto | null
   run: {
     runId: string
     source?: RunSource
@@ -450,7 +587,7 @@ export interface RunGraphResponse {
     startedAt: number | null
     endedAt: number | null
     coordinatorHandle: string | null
-    presetMeta?: PresetMeta
+    meta?: SemanticMeta
   }
   summary: {
     taskCount: number
@@ -690,6 +827,14 @@ export interface SessionSummaryDto {
   dispatchId: string | null
   taskId: string | null
   runId: string | null
+  agentRole: string | null
+  toolErrorCount: number
+  consecutiveToolErrorMax: number
+  compactionCount: number
+  abortedCount: number
+  errorCount: number
+  reworkCount: number
+  retryCount: number
 }
 
 export interface SessionsListResponse {
@@ -848,10 +993,13 @@ declare module 'orca' {
         runId: string
         confidence?: LinkConfidence | 'all'
         confidences?: LinkConfidence[]
-        presetMode?: PresetMode
         force?: boolean
       }
       output: RunGraphResponse
+    }
+    'insight.retro': {
+      input: RetroQuery | undefined
+      output: RetroReportDto
     }
     'insight.requests': { input: RequestsQuery | undefined; output: RequestsPageResponse }
     'insight.sessions': { input: SessionsQuery | undefined; output: SessionsListResponse }

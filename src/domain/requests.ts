@@ -3,6 +3,7 @@
  * Ensures zero `undefined` own keys on every returned DTO.
  */
 import { resolveDateRangeWindow } from './activity'
+import { resolveNormalizedParentId } from './join'
 import {
   deriveTurnsFromRequests,
   matchesScopeSelection,
@@ -19,6 +20,7 @@ import {
   type PricingMatchResult,
 } from './pricing'
 import type { AgentProvider, DispatchNode, LinkConfidence, ParsedSessionFile, SessionStatus } from './model'
+import { resolveSessionSignals } from './retro-signals'
 import type {
   RequestRowDto,
   RequestsPageResponse,
@@ -48,6 +50,8 @@ export interface SessionLinkMeta {
   runId: string | null
   confidence: LinkConfidence
   linkSource: DispatchNode['linkSource'] | 'session_only'
+  reworkCount?: number
+  retryCount?: number
 }
 
 export interface RequestsQueryMeta {
@@ -108,10 +112,13 @@ export function decodeCursor(cursor: string | null | undefined): number {
   }
 }
 
-function buildChildSessionsMap(files: readonly ParsedSessionFile[]): Map<string, string[]> {
+function buildChildSessionsMap(
+  files: readonly ParsedSessionFile[],
+  byFilePath: ReadonlyMap<string, ParsedSessionFile>
+): Map<string, string[]> {
   const map = new Map<string, string[]>()
   for (const f of files) {
-    const pid = f.session.parentSessionId
+    const pid = resolveNormalizedParentId(f, byFilePath)
     if (!pid) continue
     let list = map.get(pid)
     if (!list) {
@@ -229,7 +236,8 @@ export function querySessions(
   const sort = normalizeSessionsSort(query?.sort)
   const limit = Math.max(1, Math.min(MAX_PAGE_LIMIT, Math.round(query?.limit ?? DEFAULT_SESSIONS_LIMIT)))
 
-  const childSessionsMap = buildChildSessionsMap(files)
+  const byFilePath = new Map(files.map((f) => [f.filePath, f]))
+  const childSessionsMap = buildChildSessionsMap(files, byFilePath)
   const getMatch = makeMatchLookup(meta.pricing)
   const statusSet = buildFilterSet(query?.statuses, query?.status, VALID_STATUSES)
   const confSet = buildFilterSet(query?.confidences, query?.confidence, VALID_CONFS)
@@ -338,6 +346,7 @@ export function querySessions(
     if (statusSet && !statusSet.has(status)) continue
     if (confSet && !confSet.has(confidence)) continue
 
+    const sig = resolveSessionSignals(file)
     items.push({
       sessionId: file.session.sessionId,
       provider: file.provider,
@@ -369,13 +378,21 @@ export function querySessions(
       contextWindow: ctxWin,
       peakContextPct,
       contextCurve: sampleContextCurve(orderedReqs, ctxWin),
-      parentSessionId: file.session.parentSessionId ?? null,
+      parentSessionId: resolveNormalizedParentId(file, byFilePath),
       childSessionIds: childSessionsMap.get(file.session.sessionId) ?? [],
       confidence,
       linkSource: link ? link.linkSource : 'session_only',
       dispatchId: link ? link.dispatchId : null,
       taskId: link ? link.taskId : null,
       runId: link ? link.runId : null,
+      agentRole: file.session.agentRole ?? null,
+      toolErrorCount: sig.toolErrorCount,
+      consecutiveToolErrorMax: sig.consecutiveToolErrorMax,
+      compactionCount: sig.compactionCount,
+      abortedCount: sig.abortedCount,
+      errorCount: sig.errorCount,
+      reworkCount: link?.reworkCount ?? 0,
+      retryCount: link?.retryCount ?? 0,
     })
   }
 
@@ -676,7 +693,7 @@ export function queryRequests(
       ? Math.floor(query.offset)
       : 0
 
-  const childSessionsMap = buildChildSessionsMap(files)
+  const childSessionsMap = buildChildSessionsMap(files, new Map(files.map((f) => [f.filePath, f])))
   const rows: RequestRowDto[] = []
 
   for (const file of files) {

@@ -248,6 +248,45 @@ test('queryRequests and querySessions paginate, sort, filter by sessionId, and e
   assert.equal(titledSessions.items.find((s) => s.sessionId === 'sess_parent')?.title, 'Parent title check')
   assert.equal(titledSessions.items.find((s) => s.sessionId === 'sess_edge')?.title, null)
   assertNoUndefined(titledSessions)
+
+  // Verify session health signals & rework/retry link counts propagate to SessionSummaryDto
+  const sigFile: ParsedSessionFile = {
+    ...files[0],
+    filePath: '/tmp/sig.jsonl',
+    session: {
+      ...files[0].session,
+      sessionId: 'sess_sig',
+      agentRole: 'implementer',
+      signals: {
+        abortedCount: 1,
+        errorCount: 2,
+        toolErrorCount: 4,
+        consecutiveToolErrorMax: 3,
+        compactionCount: 2,
+      },
+    },
+  }
+  const sigRes = querySessions(
+    [sigFile],
+    { scope: 'all' },
+    {
+      ...meta,
+      sessionLinks: new Map([
+        ['sess_sig', { dispatchId: 'ctx_1', taskId: 'task_1', runId: 'run_1', confidence: 'exact', linkSource: 'hook_prompt', reworkCount: 2, retryCount: 1 }],
+      ]),
+    },
+    now
+  )
+  const sigItem = sigRes.items[0]
+  assert.equal(sigItem.agentRole, 'implementer')
+  assert.equal(sigItem.toolErrorCount, 4)
+  assert.equal(sigItem.consecutiveToolErrorMax, 3)
+  assert.equal(sigItem.compactionCount, 2)
+  assert.equal(sigItem.abortedCount, 1)
+  assert.equal(sigItem.errorCount, 2)
+  assert.equal(sigItem.reworkCount, 2)
+  assert.equal(sigItem.retryCount, 1)
+  assertNoUndefined(sigRes)
 })
 
 test('queryRequests supports knownRevision unchanged/delta/reset fast paths and offset pagination', () => {
@@ -774,4 +813,68 @@ test('WorktreeSpaceCollector disables git quotePath and keeps Chinese/untracked 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('WorktreeSpaceCollector.measureWindowChanges combines git log commits with uncommitted changes and handles non-git dirs', async () => {
+  const empty = await new WorktreeSpaceCollector(async () => ({ ok: false, stdout: '' })).measureWindowChanges(
+    [],
+    { sinceMs: null, untilMs: null, includeUncommitted: false, attributionHint: 'exact_worktree' }
+  )
+  assert.equal(empty.attribution, 'unavailable')
+  assertNoUndefined(empty)
+
+  const nonGit = await new WorktreeSpaceCollector(async () => ({ ok: false, stdout: '' })).measureWindowChanges(
+    ['/workspace/not-a-repo'],
+    { sinceMs: 1_700_000_000_000, untilMs: 1_700_000_100_000, includeUncommitted: false, attributionHint: 'worktree_window' }
+  )
+  assert.equal(nonGit.attribution, 'unavailable')
+  assertNoUndefined(nonGit)
+
+  const collector = new WorktreeSpaceCollector(async (_cmd, args) => {
+    if (args.includes('rev-parse')) return { ok: true, stdout: 'true\n' }
+    if (args.includes('log')) {
+      return {
+        ok: true,
+        stdout: 'COMMIT:aaa111\n12\t4\tsrc/core.ts\n5\t0\ttest/core.test.ts\nCOMMIT:bbb222\n3\t1\tsrc/core.ts\n',
+      }
+    }
+    if (args.includes('--cached')) return { ok: true, stdout: '' }
+    if (args.includes('--numstat')) return { ok: true, stdout: '2\t1\tREADME.md\n' }
+    if (args.includes('--porcelain')) return { ok: true, stdout: ' M README.md\n' }
+    return { ok: false, stdout: '' }
+  })
+  const res = await collector.measureWindowChanges(['/workspace/demo'], {
+    sinceMs: 1_700_000_000_000,
+    untilMs: 1_700_000_360_000,
+    includeUncommitted: true,
+    attributionHint: 'worktree_window',
+    force: true,
+  })
+  assert.equal(res.attribution, 'worktree_window')
+  assert.equal(res.commitsCount, 2)
+  assert.equal(res.filesChanged, 3)
+  assert.equal(res.insertions, 22)
+  assert.equal(res.deletions, 6)
+  assert.equal(res.includesUncommitted, true)
+  assert.ok(res.note && res.note.includes('approximated'))
+  assertNoUndefined(res)
+
+  const uncommittedCollector = new WorktreeSpaceCollector(async (_cmd, args) => {
+    if (args.includes('rev-parse')) return { ok: true, stdout: 'true\n' }
+    if (args.includes('log')) return { ok: true, stdout: '' }
+    if (args.includes('--cached')) return { ok: true, stdout: '' }
+    if (args.includes('--numstat')) return { ok: true, stdout: '4\t0\tsrc/wip.ts\n' }
+    if (args.includes('--porcelain')) return { ok: true, stdout: ' M src/wip.ts\n' }
+    return { ok: false, stdout: '' }
+  })
+  const unc = await uncommittedCollector.measureWindowChanges(['/workspace/demo'], {
+    sinceMs: 1_700_000_000_000,
+    untilMs: null,
+    includeUncommitted: true,
+    attributionHint: 'exact_worktree',
+    force: true,
+  })
+  assert.equal(unc.attribution, 'uncommitted_only')
+  assert.equal(unc.filesChanged, 1)
+  assertNoUndefined(unc)
 })

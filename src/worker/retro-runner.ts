@@ -1,0 +1,310 @@
+/**
+ * Shared orchestration runner for `insight.retro` (worker) and `InsighterService.getRetro` (CLI/MCP).
+ * Centralizes subject dispatch (`run` | `session` | `scope`), date-range windowing,
+ * Git window change collection, and Top-N context sampling so both paths stay identical.
+ */
+import { resolveDateRangeWindow } from '../domain/activity'
+import {
+  buildSessionSubagentGraph,
+  isSessionRunId,
+} from '../domain/join'
+import {
+  matchesScopeSelection,
+  normalizeWorktreePath,
+  type PricingEvalContext,
+  type ScopeSelection,
+} from '../domain/metrics'
+import type {
+  LinkConfidence,
+  ParsedSessionFile,
+  SemanticMeta,
+} from '../domain/model'
+import type { SessionLinkMeta } from '../domain/requests'
+import {
+  buildRetroReport,
+  collectDescendantSessionFiles,
+} from '../domain/retro'
+import type {
+  DateRangePreset,
+  OverviewScope,
+  RetroQuery,
+  RetroReportDto,
+  RunGraphResponse,
+  SessionContextBreakdownResponse,
+  TreeNodeDto,
+} from '../protocol'
+import type { WorktreeSpaceCollector } from './collectors/worktree-space'
+import type { RuntimeBindingsSnapshot } from './store/runtime-tracker'
+
+export interface RetroScopeMeta {
+  scope: OverviewScope
+  selectedProjectId: string | null
+  selectedWorkspacePath: string | null
+  childWorktrees: readonly { path: string }[]
+  projectRootPaths: readonly string[]
+  excludeRootPaths: readonly string[]
+}
+
+export interface RetroRunnerDeps {
+  allFiles: readonly ParsedSessionFile[]
+  pricing: PricingEvalContext
+  sessionLinks: ReadonlyMap<string, SessionLinkMeta>
+  trackerSnapshot: RuntimeBindingsSnapshot
+  worktreeSpace: WorktreeSpaceCollector
+  defaultWorkspacePath: string | null
+  defaultHistoryDays: number
+  indexedDays: number
+  defaultLocale: 'zh' | 'en'
+  getRunGraph: (runId: string, confFilter: LinkConfidence[], force: boolean) => Promise<RunGraphResponse>
+  resolveScopeMeta: (q: RetroQuery) => RetroScopeMeta
+  sampleContexts: (files: readonly ParsedSessionFile[], maxCount: number) => Promise<SessionContextBreakdownResponse[]>
+  shortWorkspaceLabel: (p: string) => string
+  makeError?: (message: string, code: 'invalid_params' | 'not_found') => Error
+}
+
+function defaultMakeError(message: string, code: 'invalid_params' | 'not_found'): Error {
+  const err = new Error(message) as Error & { code: string }
+  err.code = code
+  return err
+}
+
+export async function executeRetroQuery(
+  query: RetroQuery | undefined,
+  deps: RetroRunnerDeps
+): Promise<RetroReportDto> {
+  const q = query ?? {}
+  const locale: 'zh' | 'en' = q.locale === 'en' ? 'en' : q.locale === 'zh' ? 'zh' : deps.defaultLocale
+  const detail = q.detail === 'full' ? 'full' : 'compact'
+  const maxCtxSamples = detail === 'full' ? 5 : 3
+  const subjectType = q.subjectType ?? (q.runId ? 'run' : q.sessionId ? 'session' : 'scope')
+  const validConfs = Array.isArray(q.confidences)
+    ? q.confidences.filter(
+        (c): c is LinkConfidence => c === 'exact' || c === 'inferred' || c === 'unlinked'
+      )
+    : []
+  const makeError = deps.makeError ?? defaultMakeError
+  const nowMs = Date.now()
+  const { allFiles, pricing, trackerSnapshot, worktreeSpace } = deps
+  const sessionLiveStatuses = trackerSnapshot.latestStatusBySession
+
+  if (subjectType === 'run') {
+    const runId = q.runId?.trim()
+    if (!runId) {
+      throw makeError('runId is required for subjectType="run"', 'invalid_params')
+    }
+    const confFilter: LinkConfidence[] = validConfs.length > 0 ? validConfs : ['exact', 'inferred']
+    const graph = await deps.getRunGraph(runId, confFilter, Boolean(q.force))
+    const matchedSids = new Set<string>()
+    const metaBySid = new Map<string, SemanticMeta>()
+    const wsSet = new Set<string>()
+    const walk = (node: TreeNodeDto) => {
+      if (node.workspacePath) {
+        const nw = normalizeWorktreePath(node.workspacePath)
+        if (nw) wsSet.add(nw)
+      }
+      if (node.sessionId) {
+        matchedSids.add(node.sessionId)
+        if (node.meta && !metaBySid.has(node.sessionId)) metaBySid.set(node.sessionId, node.meta)
+      }
+      for (const ch of node.children) walk(ch)
+    }
+    walk(graph.tree)
+    const matchedFiles = allFiles.filter((f) => matchedSids.has(f.session.sessionId))
+    for (const f of matchedFiles) {
+      const nw = normalizeWorktreePath(f.session.cwd)
+      if (nw) wsSet.add(nw)
+    }
+    const wsPaths = [...wsSet]
+    const endTs = graph.run.endedAt
+    const codeOutput = await worktreeSpace.measureWindowChanges(wsPaths, {
+      sinceMs: graph.run.startedAt,
+      untilMs: endTs,
+      includeUncommitted: endTs === null || nowMs - endTs <= 86_400_000,
+      attributionHint: wsPaths.length === 1 && !isSessionRunId(runId) ? 'exact_worktree' : 'worktree_window',
+      force: Boolean(q.force),
+    })
+    const contextAnalyses = await deps.sampleContexts(matchedFiles, maxCtxSamples)
+    return buildRetroReport({
+      subjectType: 'run',
+      subjectId: graph.run.runId,
+      subjectLabel: graph.run.objective || graph.run.runId,
+      subjectSubtitle: isSessionRunId(runId)
+        ? (locale === 'zh' ? '独立会话子代理树' : 'Standalone session tree')
+        : null,
+      workspacePaths: wsPaths,
+      startedAt: graph.run.startedAt,
+      endedAt: graph.run.endedAt,
+      files: matchedFiles,
+      graph,
+      sessionMetaById: metaBySid,
+      sessionLiveStatuses,
+      pricing,
+      codeOutput,
+      contextAnalyses,
+      warnings: graph.warnings,
+      locale,
+      detail,
+      includeMarkdown: q.includeMarkdown,
+      includeAgentPrompt: q.includeAgentPrompt,
+      nowMs,
+    })
+  }
+
+  if (subjectType === 'session') {
+    const sessionId = q.sessionId?.trim()
+    if (!sessionId) {
+      throw makeError('sessionId is required for subjectType="session"', 'invalid_params')
+    }
+    const matchedFiles = collectDescendantSessionFiles(sessionId, allFiles)
+    if (matchedFiles.length === 0) {
+      throw makeError(`Session not found: ${sessionId}`, 'not_found')
+    }
+    const rootFile = matchedFiles[0]
+    const sessionGraph = buildSessionSubagentGraph(
+      sessionId,
+      allFiles,
+      trackerSnapshot,
+      'all',
+      nowMs
+    )
+    const wsSet = new Set<string>()
+    let minStart: number | null = null
+    let maxEnd: number | null = null
+    for (const f of matchedFiles) {
+      const nw = normalizeWorktreePath(f.session.cwd)
+      if (nw) wsSet.add(nw)
+      if (f.session.startedAt !== null && (minStart === null || f.session.startedAt < minStart)) {
+        minStart = f.session.startedAt
+      }
+      if (f.session.endedAt !== null && (maxEnd === null || f.session.endedAt > maxEnd)) {
+        maxEnd = f.session.endedAt
+      }
+    }
+    const wsPaths = [...wsSet]
+    const codeOutput = await worktreeSpace.measureWindowChanges(wsPaths, {
+      sinceMs: minStart,
+      untilMs: maxEnd,
+      includeUncommitted: maxEnd === null || nowMs - maxEnd <= 86_400_000,
+      attributionHint: 'worktree_window',
+      force: Boolean(q.force),
+    })
+    const contextAnalyses = await deps.sampleContexts(matchedFiles, maxCtxSamples)
+    return buildRetroReport({
+      subjectType: 'session',
+      subjectId: sessionId,
+      subjectLabel: rootFile.session.title || `${rootFile.provider.toUpperCase()} · ${sessionId.slice(0, 8)}`,
+      subjectSubtitle:
+        matchedFiles.length > 1
+          ? (locale === 'zh' ? `含 ${matchedFiles.length - 1} 个子代理` : `incl. ${matchedFiles.length - 1} subagent(s)`)
+          : rootFile.provider.toUpperCase(),
+      workspacePaths: wsPaths,
+      startedAt: minStart,
+      endedAt: maxEnd,
+      files: matchedFiles,
+      graph: sessionGraph,
+      linkCounts: { exact: matchedFiles.length, inferred: 0, unlinked: 0 },
+      sessionLiveStatuses,
+      pricing,
+      codeOutput,
+      contextAnalyses,
+      warnings: [],
+      locale,
+      detail,
+      includeMarkdown: q.includeMarkdown,
+      includeAgentPrompt: q.includeAgentPrompt,
+      nowMs,
+    })
+  }
+
+  // subjectType === 'scope'
+  const scopeMeta = deps.resolveScopeMeta(q)
+  const scopeSel: ScopeSelection = {
+    scope: scopeMeta.scope,
+    workspacePath: scopeMeta.selectedWorkspacePath ?? deps.defaultWorkspacePath,
+    childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
+    projectRootPaths: scopeMeta.projectRootPaths,
+    excludeRootPaths: scopeMeta.excludeRootPaths,
+    worktreeFilter: null,
+  }
+  const effectiveRange: DateRangePreset = q.dateRange ?? '7d'
+  const win = resolveDateRangeWindow(
+    {
+      dateRange: effectiveRange,
+      historyDays: Math.max(deps.defaultHistoryDays, deps.indexedDays),
+      tzOffsetMin: q.tzOffsetMin,
+    },
+    nowMs
+  )
+  const winEnd = win.untilMs ?? win.effectiveUntilMs
+  const agentSet = Array.isArray(q.agents) && q.agents.length > 0 ? new Set(q.agents) : null
+  const confSet = validConfs.length > 0 ? new Set(validConfs) : null
+
+  const filteredFiles: ParsedSessionFile[] = []
+  let exactCount = 0
+  let inferredCount = 0
+  let unlinkedCount = 0
+  const wsSet = new Set<string>()
+  for (const f of allFiles) {
+    if (agentSet && !agentSet.has(f.provider)) continue
+    if (!matchesScopeSelection(normalizeWorktreePath(f.session.cwd), scopeSel)) continue
+    const conf: LinkConfidence = deps.sessionLinks.get(f.session.sessionId)?.confidence ?? 'unlinked'
+    if (confSet && !confSet.has(conf)) continue
+    const reqsInWin = f.requests.filter(
+      (r) => r.timestamp >= win.sinceMs && (win.untilMs === null || r.timestamp < win.untilMs)
+    )
+    if (reqsInWin.length === 0) continue
+    filteredFiles.push(reqsInWin.length === f.requests.length ? f : { ...f, requests: reqsInWin })
+    if (conf === 'exact') exactCount++
+    else if (conf === 'inferred') inferredCount++
+    else unlinkedCount++
+    const nw = normalizeWorktreePath(f.session.cwd)
+    if (nw) wsSet.add(nw)
+  }
+
+  const wsPaths =
+    scopeMeta.scope === 'workspace' && scopeSel.workspacePath
+      ? [scopeSel.workspacePath]
+      : scopeMeta.scope === 'project' && scopeMeta.projectRootPaths.length > 0
+        ? scopeMeta.projectRootPaths.slice(0, 6)
+        : [...wsSet].slice(0, 6)
+  const codeOutput = await worktreeSpace.measureWindowChanges(wsPaths, {
+    sinceMs: win.sinceMs,
+    untilMs: win.untilMs,
+    includeUncommitted: nowMs - winEnd <= 86_400_000,
+    attributionHint: scopeMeta.scope === 'workspace' && wsPaths.length === 1 ? 'exact_worktree' : 'worktree_window',
+    force: Boolean(q.force),
+  })
+  const contextAnalyses = await deps.sampleContexts(filteredFiles, maxCtxSamples)
+  const scopeLabel =
+    scopeMeta.scope === 'workspace'
+      ? (scopeSel.workspacePath
+          ? deps.shortWorkspaceLabel(scopeSel.workspacePath)
+          : (locale === 'zh' ? '当前工作区' : 'Workspace'))
+      : scopeMeta.scope === 'project'
+        ? (scopeMeta.selectedProjectId ?? (locale === 'zh' ? '当前项目' : 'Project'))
+        : (locale === 'zh' ? '全部工作区' : 'All Workspaces')
+
+  return buildRetroReport({
+    subjectType: 'scope',
+    subjectId: `${scopeMeta.scope}:${scopeMeta.selectedProjectId ?? scopeSel.workspacePath ?? 'all'}:${effectiveRange}`,
+    subjectLabel: `${scopeLabel} · ${effectiveRange}`,
+    subjectSubtitle: locale === 'zh' ? '周期聚合复盘' : 'Window Retrospective',
+    scope: scopeMeta.scope,
+    dateRange: effectiveRange,
+    workspacePaths: wsPaths,
+    startedAt: win.sinceMs,
+    endedAt: winEnd,
+    files: filteredFiles,
+    linkCounts: { exact: exactCount, inferred: inferredCount, unlinked: unlinkedCount },
+    sessionLiveStatuses,
+    pricing,
+    codeOutput,
+    contextAnalyses,
+    warnings: [],
+    locale,
+    detail,
+    includeMarkdown: q.includeMarkdown,
+    includeAgentPrompt: q.includeAgentPrompt,
+    nowMs,
+  })
+}
