@@ -6,7 +6,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-![Version](https://img.shields.io/badge/version-0.5.0-3b82f6?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.6.0-3b82f6?style=flat-square)
 ![Orca](https://img.shields.io/badge/Orca-%3E%3D1.4.300-14b8a6?style=flat-square)
 ![Agents](https://img.shields.io/badge/agents-Codex%20%7C%20Antigravity%20%7C%20Pi-8b5cf6?style=flat-square)
 ![Privacy](https://img.shields.io/badge/privacy-local--only-10b981?style=flat-square)
@@ -23,6 +23,12 @@
 **Insighter for Orca** 将本机 **Codex**、**Antigravity (`agy`)** 与 **Pi** 的会话日志汇总为 **Orca** 右侧边栏内的统一可观测面板，同时内置零依赖 **MCP 服务** 与独立 **CLI**，方便 Agent 直接查询遥测数据而无需反复解析原始日志。
 
 ## 核心功能详解
+
+### 独立宽屏页面（`v0.6.0`）
+
+- **Orca 内嵌浏览器标签页 & 本地 Web 服务（仅 `127.0.0.1`）**：点击侧边栏顶部的「打开独立宽屏页」按钮即可直接在 Orca 浏览器标签页中打开并复用已有标签页（`Shift+点击` 可在外部系统浏览器打开），也可通过 `node bin/orca-insighter.mjs web [--orca]` 独立启动；内置每实例随机 Token、`HttpOnly; SameSite=Strict` Cookie、严格 `Host`/`Origin` 校验与 SSE 实时推送。
+- **居中顶栏宽屏布局**：跟随 Orca 原生中性色深/浅主题，窄屏下 Tab 栏自动迁移至右上角按钮组前；支持会话左右分栏（列表 + 上下文 SpaceSniffer）与编排页动态维度拆解 / 图表左右响应式布局。
+- **剔除完全空置耗时、统一冷静「提醒」与矢量分支图缩放**：Flow / Gantt / Retro 自动剔除无人与无脚本运行的完全空置间隔（含人机休息、`swarm_wait` 与 `schedule` 休眠）；诊断徽章统一为冷静「提醒」；分支图采用原生 SVG 矢量缩放不模糊；最佳实践 Prompt 新增「仅在 Owner 显式要求时续跑中断编排」规范。
 
 ### 概览（Overview）与响应式工作区空间分布
 
@@ -154,6 +160,7 @@ node bin/orca-insighter.mjs retro [runId|sessionId] --format markdown --detail f
 node bin/orca-insighter.mjs requests --sort cost_desc --limit 20
 node bin/orca-insighter.mjs space --disk
 node bin/orca-insighter.mjs storage                          # 仅 CLI 支持 --clean <mode>
+node bin/orca-insighter.mjs web --orca                       # 本地 127.0.0.1 独立宽屏页（支持 --no-open、--port <n>）
 node bin/orca-insighter.mjs prompt                           # 输出编排最佳实践 Prompt
 ```
 

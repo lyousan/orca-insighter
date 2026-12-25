@@ -31,10 +31,8 @@ function fmtPct(pct: number | null): string {
   return pct === null ? '—' : `${pct.toFixed(1)}%`
 }
 
-function sevTag(sev: RetroFindingSeverity): string {
-  if (sev === 'critical') return 'CRITICAL'
-  if (sev === 'warn') return 'WARN'
-  return 'INFO'
+function sevTag(_sev: RetroFindingSeverity, isZh: boolean): string {
+  return isZh ? '提醒' : 'Notice'
 }
 
 function dimTitle(key: RetroBreakdownKey, isZh: boolean): string {
@@ -130,7 +128,7 @@ export function renderRetroMarkdown(
     `| ${isZh ? 'Tokens / 估算费用' : 'Tokens / Est. Cost'} | ${formatTokensCompact(f.totalTokens)} / ${f.estimatedCostUsd !== null ? formatUsdCompact(f.estimatedCostUsd) : '—'} | ${isZh ? '缓存命中率' : 'Cache hit'} ${fmtPct(f.cacheHitRate !== null ? f.cacheHitRate * 100 : null)} |`
   )
   lines.push(
-    `| ${isZh ? '耗时拆分' : 'Timing'} | ${fmtDur(f.wallMs)} (${isZh ? 'Wait' : 'wait'} ${fmtPct(f.waitRatioPct)}) | Active ${fmtDur(f.activeMs)} · LLM ${fmtDur(f.llmMs)} · Tool ${fmtDur(f.toolMs)}${f.parallelismRatio !== null ? ` · ${f.parallelismRatio.toFixed(2)}×` : ''} |`
+    `| ${isZh ? '耗时拆分' : 'Timing'} | ${fmtDur(f.wallMs)} (${isZh ? 'Wait' : 'wait'} ${fmtPct(f.waitRatioPct)}) | Active ${fmtDur(f.activeMs)} · LLM ${fmtDur(f.llmMs)} · Tool ${fmtDur(f.toolMs)}${f.idleMs > 0 ? (isZh ? ` · 已剔除空置 ${fmtDur(f.idleMs)}` : ` · excl. idle ${fmtDur(f.idleMs)}`) : ''}${f.parallelismRatio !== null ? ` · ${f.parallelismRatio.toFixed(2)}×` : ''} |`
   )
   lines.push(
     `| ${isZh ? '返修 / 错误 / 压缩' : 'Rework / Errors / Compactions'} | ${f.reworkTotal} / ${f.toolErrorCount} / ${f.compactionCount} | followUp=${f.followUpCount}, retry=${f.retryCount}, aborted=${f.abortedCount}, maxStreak=${f.consecutiveToolErrorMax} |`
@@ -155,7 +153,7 @@ export function renderRetroMarkdown(
     lines.push(isZh ? '- 未发现显著异常，各项指标均在默认参考门槛内。' : '- No notable anomalies detected within built-in reference thresholds.')
   } else {
     for (const item of report.findings) {
-      lines.push(`- **[${sevTag(item.severity)}] ${item.title}** (\`${item.impactText}\`)`)
+      lines.push(`- **[${sevTag(item.severity, isZh)}] ${item.title}** (\`${item.impactText}\`)`)
       lines.push(`  - ${item.detail}`)
       lines.push(`  - ${isZh ? '建议' : 'Action'}: ${item.suggestion}`)
       if (detail === 'full' && item.evidence.length > 0) {
@@ -219,7 +217,7 @@ export function renderRetroMarkdown(
   }
 
   if (report.warnings.length > 0) {
-    lines.push(`## ${isZh ? '提醒' : 'Warnings'}`)
+    lines.push(`## ${isZh ? '提醒' : 'Notices'}`)
     lines.push('')
     for (const w of report.warnings) lines.push(`- ${w}`)
     lines.push('')

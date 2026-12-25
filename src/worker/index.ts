@@ -2,7 +2,8 @@
  * Orca Insighter trusted-worker entrypoint.
  * MVP providers: Codex, Antigravity (agy), Pi.
  */
-import type { OrcaWorkerApi } from 'orca/worker'
+import type { JsonValue, OrcaWorkerApi, PanelRequestContext } from 'orca/worker'
+import type { PluginRequestInput, PluginRequestOutput, PluginRequests } from 'orca'
 import {
   buildRunGraph,
   buildRunSummaries,
@@ -27,8 +28,7 @@ import {
   type ScopeSelection,
 } from '../domain/metrics'
 import {
-  estimateRequestCost,
-  matchModelPricing,
+  buildPricingStatusResponse as buildPricingStatusDto,
   parsePricingOverrides,
   type PricingOverrideRule,
 } from '../domain/pricing'
@@ -43,7 +43,6 @@ import type {
   OverviewQuery,
   OverviewResponse,
   OverviewScope,
-  PricingModelRowDto,
   PricingStatusResponse,
   ProjectOptionDto,
   RunsListResponse,
@@ -56,8 +55,17 @@ import type {
   TokenActivityQuery,
   TokenActivityResponse,
   TreeNodeDto,
+  WebServerInfoResponse,
   WorkspaceCatalogItemDto,
 } from '../protocol'
+import {
+  extractOptionalRpcKey,
+  extractRequiredRpcKey,
+  extractRpcKeyValue,
+  InsighterWebServer,
+  makeRpcError,
+  type InsighterRpcDispatcher,
+} from '../web/server'
 import { OrcaCliCollector, type RawWorktreeInfo } from './collectors/orca-cli'
 import { getAgySqliteMode, probeAgySqliteMode } from './collectors/parsers/agy'
 import { PricingCatalogManager } from './collectors/pricing-catalog'
@@ -67,7 +75,7 @@ import { defaultIndexRoots, IndexStore, type IndexRoots } from './store/index-st
 import { LogWatcher, type WatchTarget } from './store/log-watcher'
 import { RuntimeTracker } from './store/runtime-tracker'
 
-const VERSION = '0.5.0'
+const VERSION = '0.6.0'
 const REFRESH_INTERVAL_MS = 30_000
 const BINDINGS_STORAGE_KEY = 'bindings:v1'
 const SPACE_HISTORY_STORAGE_KEY = 'spaceHistory:v1'
@@ -76,7 +84,7 @@ const PERSIST_DEBOUNCE_MS = 1_500
 const DEFAULT_SPACE_POLL_SEC = 60
 const CONTEXT_CHECK_THROTTLE_MS = 500
 
-let activeDisposables: Array<{ dispose(): void }> = []
+let activeDisposables: Array<{ dispose(): void | Promise<void> }> = []
 
 export interface WorkerRuntimeOptions {
   roots?: IndexRoots
@@ -91,6 +99,7 @@ export interface WorkerRuntimeOptions {
   watchMaxWaitMs?: number
   fallbackPollMs?: number
   statusBarThrottleMs?: number
+  webPort?: number
 }
 
 function shortPathName(p: string): string {
@@ -156,7 +165,7 @@ interface CatalogWorkspaceEntry {
 const MAX_ALL_HISTORY_FILES = 6_000
 
 export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntimeOptions): {
-  dispose(): void
+  dispose(): Promise<void>
 } {
   const roots = options?.roots ?? defaultIndexRoots()
   const effectiveDataDir =
@@ -350,85 +359,16 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
   }
 
   function buildPricingStatusResponse(): PricingStatusResponse {
-    const cutoffMs = Date.now() - historyDays * 86_400_000
-    const acc = new Map<
-      string,
-      { model: string; provider: 'codex' | 'pi' | 'agy'; requests: number; tokens: number; costUsd: number; hasCost: boolean }
-    >()
-    const matchCache = new Map<string, ReturnType<typeof matchModelPricing>>()
-
-    for (const file of getEffectiveFiles()) {
-      if ((file.session.endedAt ?? file.mtimeMs) < cutoffMs) continue
-      for (const req of file.requests) {
-        if (req.timestamp < cutoffMs || !req.model || !req.model.trim()) continue
-        const model = req.model.trim()
-        const key = `${file.provider}:${model}`
-        let entry = acc.get(key)
-        if (!entry) {
-          entry = { model, provider: file.provider, requests: 0, tokens: 0, costUsd: 0, hasCost: false }
-          acc.set(key, entry)
-        }
-        entry.requests++
-        entry.tokens += req.inputTokens + req.cacheReadTokens + req.cacheWriteTokens + req.outputTokens
-        let m = matchCache.get(model)
-        if (!m) {
-          m = matchModelPricing(model, pricingCatalog.index, parsedPricingOverrides)
-          matchCache.set(model, m)
-        }
-        const c = estimateRequestCost(req, m)
-        if (c.totalUsd !== null) {
-          entry.costUsd += c.totalUsd
-          entry.hasCost = true
-        }
-      }
-    }
-
-    const detectedModels: PricingModelRowDto[] = []
-    let unmatchedCount = 0
-    for (const item of acc.values()) {
-      const m = matchCache.get(item.model) ?? matchModelPricing(item.model, pricingCatalog.index, parsedPricingOverrides)
-      if (!m.matched) unmatchedCount++
-      const hasOverride =
-        m.matchKind === 'override_exact' ||
-        m.matchKind === 'override_pattern' ||
-        m.matchKind === 'override_alias'
-      detectedModels.push({
-        model: item.model,
-        provider: item.provider,
-        requests: item.requests,
-        tokens: item.tokens,
-        estimatedCostUsd: item.hasCost ? Math.round(item.costUsd * 1_000_000) / 1_000_000 : null,
-        matchKind: m.matchKind,
-        matchedKey: m.matchedKey,
-        source: m.entry?.source ?? null,
-        inputRate: m.entry ? m.entry.input : null,
-        outputRate: m.entry ? m.entry.output : null,
-        cacheReadRate: m.entry?.cacheRead ?? null,
-        cacheWriteRate: m.entry?.cacheWrite ?? null,
-        hasOverride,
-      })
-    }
-    detectedModels.sort((a, b) => {
-      const aUn = a.matchKind === 'unmatched' ? 0 : 1
-      const bUn = b.matchKind === 'unmatched' ? 0 : 1
-      if (aUn !== bUn) return aUn - bUn
-      return (b.estimatedCostUsd ?? -1) - (a.estimatedCostUsd ?? -1) || b.tokens - a.tokens
-    })
-
-    const meta = pricingCatalog.getMeta()
-    return {
-      generatedAt: Date.now(),
+    return buildPricingStatusDto({
+      files: getEffectiveFiles(),
+      historyDays,
+      index: pricingCatalog.index,
+      overrides: parsedPricingOverrides,
       autoSync: pricingAutoSync,
-      sources: meta.sources,
-      syncedAt: meta.syncedAt,
-      entryCount: meta.entryCount,
-      lastError: meta.lastError,
-      syncing: meta.syncing,
       overridesJson: pricingOverridesJson,
       overridesError: pricingOverridesError,
-      detectedModels,
-      unmatchedCount,
-    }
+      meta: pricingCatalog.getMeta(),
+    })
   }
 
   function registerWorkspaceId(id: string | null | undefined, entry: WorkspaceEntry): void {
@@ -1331,17 +1271,33 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     return summary.text
   }
 
+  const rpcHandlers = new Map<string, (input: unknown) => Promise<unknown>>()
+  const webEventListeners = new Set<(event: string, payload: unknown) => void>()
+  let webServer: InsighterWebServer | null = null
+
+  function emitWebEvent(event: string, payload: unknown): void {
+    for (const listener of webEventListeners) {
+      try {
+        listener(event, payload)
+      } catch {
+        // Ignore individual listener errors
+      }
+    }
+  }
+
   function notifyPanels(
     reason: 'scan' | 'workspace' | 'settings' | 'space' | 'watch' | 'agent',
     opts?: { requestsChanged?: boolean }
   ): void {
-    orca.panels.post('insight.updated', {
+    const payload = {
       reason,
       timestamp: Date.now(),
       statusBarText: lastStatusText,
       revision: store.requestsRevision,
       requestsChanged: opts?.requestsChanged ?? reason !== 'space',
-    })
+    }
+    orca.panels.post('insight.updated', payload)
+    emitWebEvent('insight.updated', payload)
   }
 
   async function runIncrementalRefresh(targets: WatchTarget[], reason: 'watch' | 'agent') {
@@ -1505,11 +1461,20 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
   )
 
   disposables.push(
-    orca.settings.onDidChange(async () => {
+    orca.settings.onDidChange(async (change) => {
+      emitWebEvent('settings.changed', change ?? { key: '' })
       await readSettings()
       await runRefresh(false, 'settings')
     })
   )
+
+  if (typeof orca.storage?.onDidChange === 'function') {
+    disposables.push(
+      orca.storage.onDidChange((change) => {
+        emitWebEvent('storage.changed', change ?? { key: '' })
+      })
+    )
+  }
 
   disposables.push(
     orca.commands.register('open-panel', async () => {
@@ -1518,8 +1483,126 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     })
   )
 
+  function handlePanel<K extends keyof PluginRequests>(
+    name: K,
+    handler: (
+      input: PluginRequestInput<K>,
+      context: PanelRequestContext
+    ) => PluginRequestOutput<K> | Promise<PluginRequestOutput<K>>
+  ): { dispose(): void } {
+    rpcHandlers.set(name, (input) =>
+      Promise.resolve(
+        handler(input as PluginRequestInput<K>, {
+          panel: { id: 'standalone-web', surface: 'panel', contributionId: 'insight' },
+          signal: new AbortController().signal,
+        })
+      )
+    )
+    return orca.panels.handle(name, handler)
+  }
+
+  const webDispatcher: InsighterRpcDispatcher = {
+    async dispatch(name: string, input: unknown): Promise<unknown> {
+      const handler = rpcHandlers.get(name)
+      if (handler) {
+        return await handler(input)
+      }
+      if (name === 'settings.get') {
+        const key = extractOptionalRpcKey(input)
+        if (key !== null) {
+          const val = await orca.settings.get(key)
+          return val === undefined ? null : val
+        }
+        return await orca.settings.get()
+      }
+      if (name === 'settings.set') {
+        const { key, value } = extractRpcKeyValue<JsonValue>(input)
+        await orca.settings.set(key, value)
+        return { ok: true }
+      }
+      if (name === 'storage.get') {
+        const key = extractRequiredRpcKey(input)
+        return await orca.storage.get(key)
+      }
+      if (name === 'storage.set') {
+        const { key, value } = extractRpcKeyValue<JsonValue>(input)
+        await orca.storage.set(key, value)
+        return { ok: true }
+      }
+      if (name === 'storage.delete') {
+        const key = extractRequiredRpcKey(input)
+        await orca.storage.delete(key)
+        return { ok: true }
+      }
+      if (name === 'storage.keys') {
+        return await orca.storage.keys()
+      }
+      throw makeRpcError('unknown_method', `Unknown RPC method: ${name}`)
+    },
+    subscribe(listener) {
+      webEventListeners.add(listener)
+      return () => {
+        webEventListeners.delete(listener)
+      }
+    },
+  }
+
   disposables.push(
-    orca.panels.handle('insight.syncWorkspace', async (input): Promise<SyncWorkspaceResponse> => {
+    handlePanel('insight.openWeb', async (input): Promise<WebServerInfoResponse> => {
+      if (!webServer) {
+        webServer = new InsighterWebServer({
+          dispatcher: webDispatcher,
+          mode: 'worker',
+          version: VERSION,
+          port: options?.webPort ?? 0,
+          logger: (msg) => orca.log(msg),
+        })
+      }
+      const info = await webServer.start()
+      const target = input?.open === false || input?.target === 'none'
+        ? 'none'
+        : input?.target === 'external'
+          ? 'external'
+          : 'orca'
+
+      if (target === 'none' || target === 'external' || !info.url || !info.port) {
+        return {
+          ...info,
+          openedIn: 'none',
+          openError: null,
+        }
+      }
+
+      const openRes = await cli.openBrowserTab(info.url, {
+        worktree: input?.worktree ?? activeWorkspacePath ?? null,
+        originPrefix: `http://127.0.0.1:${info.port}/`,
+      })
+      if (openRes.ok) {
+        orca.log(
+          `Insighter standalone page opened in Orca browser tab (reused=${Boolean(openRes.reused)}, pageId=${openRes.pageId ?? 'unknown'})`
+        )
+      } else {
+        orca.log(`Insighter standalone openBrowserTab failed: ${openRes.error ?? 'unknown error'}`)
+      }
+      return {
+        ...info,
+        openedIn: openRes.ok ? 'orca' : 'none',
+        openError: openRes.ok ? null : (openRes.error ?? 'failed'),
+      }
+    }),
+    handlePanel('insight.webStatus', async (): Promise<WebServerInfoResponse> => {
+      if (!webServer) {
+        return {
+          running: false,
+          url: null,
+          port: null,
+          startedAt: null,
+          mode: 'worker',
+        }
+      }
+      return webServer.getStatus()
+    }),
+    handlePanel('insight.syncWorkspace', async (input): Promise<SyncWorkspaceResponse> => {
       if (store.lastScanAt === null) {
         await startupReady
       }
@@ -1554,7 +1637,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         changed,
       }
     }),
-    orca.panels.handle('insight.catalog', async (input): Promise<CatalogResponse> => {
+    handlePanel('insight.catalog', async (input): Promise<CatalogResponse> => {
       if (store.lastScanAt === null) {
         await startupReady
       }
@@ -1564,7 +1647,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       await ensureActiveWorkspaceFresh(false)
       return buildCatalogResponse()
     }),
-    orca.panels.handle('insight.overview', async (query) => {
+    handlePanel('insight.overview', async (query) => {
       if (store.lastScanAt === null) {
         await startupReady
       }
@@ -1579,7 +1662,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         : false
       return buildOverview(query, expanding)
     }),
-    orca.panels.handle('insight.tokenActivity', async (query) => {
+    handlePanel('insight.tokenActivity', async (query) => {
       if (store.lastScanAt === null) {
         await startupReady
       }
@@ -1588,20 +1671,20 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       const expanding = await ensureHistoryForRange(range, range === 'all' ? 200 : 500)
       return buildTokenActivity(query, expanding)
     }),
-    orca.panels.handle('insight.refresh', async (input) => {
+    handlePanel('insight.refresh', async (input) => {
       const force = Boolean(input?.force)
       await readSettings()
       await refreshWorkspaceMap(force)
       await ensureActiveWorkspaceFresh(false)
       return runRefresh(force, 'scan')
     }),
-    orca.panels.handle('insight.pricing', async (): Promise<PricingStatusResponse> => {
+    handlePanel('insight.pricing', async (): Promise<PricingStatusResponse> => {
       if (store.lastScanAt === null) {
         await startupReady
       }
       return buildPricingStatusResponse()
     }),
-    orca.panels.handle('insight.refreshPricing', async (input): Promise<PricingStatusResponse> => {
+    handlePanel('insight.refreshPricing', async (input): Promise<PricingStatusResponse> => {
       if (store.lastScanAt === null) {
         await startupReady
       }
@@ -1618,7 +1701,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       }
       return buildPricingStatusResponse()
     }),
-    orca.panels.handle('insight.status', async (): Promise<StatusResponse> => {
+    handlePanel('insight.status', async (): Promise<StatusResponse> => {
       await probeAgySqliteMode()
       const effFiles = getEffectiveFiles()
       const effSessions = new Set<string>()
@@ -1646,7 +1729,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         rssMb: Math.round((process.memoryUsage().rss / 1_048_576) * 10) / 10,
       }
     }),
-    orca.panels.handle('insight.storage', async (): Promise<StorageStatsResponse> => {
+    handlePanel('insight.storage', async (): Promise<StorageStatsResponse> => {
       if (store.lastScanAt === null) {
         await startupReady
       }
@@ -1657,7 +1740,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         liveWorkspacePaths: getLiveWorkspacePathSet(),
       })
     }),
-    orca.panels.handle('insight.cleanupStorage', async (input): Promise<StorageCleanupResult> => {
+    handlePanel('insight.cleanupStorage', async (input): Promise<StorageCleanupResult> => {
       const mode: StorageCleanupMode =
         input?.mode === 'all' ||
         input?.mode === 'older_than_7d' ||
@@ -1714,7 +1797,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         stats: afterStats,
       }
     }),
-    orca.panels.handle('insight.runs', async (input): Promise<RunsListResponse> => {
+    handlePanel('insight.runs', async (input): Promise<RunsListResponse> => {
       if (store.lastScanAt === null) {
         await startupReady
       }
@@ -1775,7 +1858,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         warnings: [...runsRes.warnings, ...workersRes.warnings],
       }
     }),
-    orca.panels.handle('insight.runGraph', async (input) => {
+    handlePanel('insight.runGraph', async (input) => {
       if (!input || typeof input.runId !== 'string' || !input.runId) {
         const err = new Error('runId is required') as Error & { code: string }
         err.code = 'invalid_params'
@@ -1812,7 +1895,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       }
       return graph
     }),
-    orca.panels.handle('insight.retro', async (input) => {
+    handlePanel('insight.retro', async (input) => {
       if (store.lastScanAt === null) {
         await startupReady
       }
@@ -1882,7 +1965,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         },
       })
     }),
-    orca.panels.handle('insight.requests', async (input) => {
+    handlePanel('insight.requests', async (input) => {
       if (store.lastScanAt === null) {
         await startupReady
       }
@@ -1908,7 +1991,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         delta,
       })
     }),
-    orca.panels.handle('insight.sessions', async (input) => {
+    handlePanel('insight.sessions', async (input) => {
       if (store.lastScanAt === null) {
         await startupReady
       }
@@ -1929,7 +2012,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         pricing: getPricingEvalContext(),
       })
     }),
-    orca.panels.handle('insight.sessionContext', async (input) => {
+    handlePanel('insight.sessionContext', async (input) => {
       if (!input || typeof input.sessionId !== 'string' || !input.sessionId) {
         const err = new Error('sessionId is required') as Error & { code: string }
         err.code = 'invalid_params'
@@ -1966,7 +2049,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       }
       return res
     }),
-    orca.panels.handle('insight.worktreeSpace', async (input) => {
+    handlePanel('insight.worktreeSpace', async (input) => {
       if (store.lastScanAt === null) {
         await startupReady
       }
@@ -2059,9 +2142,12 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
   }
 
   return {
-    dispose() {
+    async dispose() {
       logWatcher.dispose()
       globalArchive.dispose()
+      webEventListeners.clear()
+      const activeWeb = webServer
+      webServer = null
       if (timer) {
         clearInterval(timer)
         timer = null
@@ -2091,6 +2177,9 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         }
       }
       disposables.length = 0
+      if (activeWeb) {
+        await activeWeb.stop()
+      }
     },
   }
 }
@@ -2100,13 +2189,16 @@ export default function activate(orca: OrcaWorkerApi): void {
   activeDisposables = [{ dispose: () => runtime.dispose() }]
 }
 
-export function deactivate(): void {
-  for (const d of activeDisposables) {
-    try {
-      d.dispose()
-    } catch {
-      // ignore
-    }
-  }
+export async function deactivate(): Promise<void> {
+  const list = activeDisposables
   activeDisposables = []
+  await Promise.all(
+    list.map(async (d) => {
+      try {
+        await d.dispose()
+      } catch {
+        // ignore
+      }
+    })
+  )
 }

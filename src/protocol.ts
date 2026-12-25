@@ -319,6 +319,8 @@ export interface TreeNodeDto {
   wallMs: number
   activeMs: number
   waitMs: number
+  idleMs?: number
+  rawSpanMs?: number
   tokens: number
   requestCount: number
   sessionId: string | null
@@ -353,6 +355,8 @@ export interface TimelineLane {
   wallMs: number
   activeMs: number
   waitMs: number
+  idleMs?: number
+  rawSpanMs?: number
   tokens: number
   segments: TimelineSegment[]
   deps: string[]
@@ -603,6 +607,8 @@ export interface RunGraphResponse {
     wallMs: number
     activeMs: number
     waitMs: number
+    idleMs?: number
+    rawSpanMs?: number
   }
   tree: TreeNodeDto
   timeline: {
@@ -962,6 +968,16 @@ export interface StorageCleanupResult {
   stats: StorageStatsResponse
 }
 
+export interface WebServerInfoResponse {
+  running: boolean
+  url: string | null
+  port: number | null
+  startedAt: number | null
+  mode: 'worker' | 'cli'
+  openedIn?: 'orca' | 'external' | 'none'
+  openError?: string | null
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'insight.overview': { input: OverviewQuery | undefined; output: OverviewResponse }
@@ -973,6 +989,11 @@ declare module 'orca' {
     'insight.status': { output: StatusResponse }
     'insight.pricing': { output: PricingStatusResponse }
     'insight.refreshPricing': { input: { force?: boolean } | undefined; output: PricingStatusResponse }
+    'insight.openWeb': {
+      input: { open?: boolean; target?: 'orca' | 'external' | 'none'; worktree?: string | null } | undefined
+      output: WebServerInfoResponse
+    }
+    'insight.webStatus': { output: WebServerInfoResponse }
     'insight.runs': {
       input:
         | {

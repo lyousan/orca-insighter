@@ -516,8 +516,12 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
     outputTokens += sOut
     reasoningTokens += sReas
 
-    const sWall = Math.max(sStart !== null && sEnd !== null ? Math.max(0, sEnd - sStart) : 0, sLlm + sTool + sInWait, sActive)
+    const sTurnTotal = sLlm + sTool + sInWait
     const sEffActive = Math.max(sLlm + sTool, sActive)
+    const sWall =
+      sTurnTotal > 0
+        ? Math.max(sTurnTotal, sEffActive)
+        : Math.max(sStart !== null && sEnd !== null ? Math.max(0, sEnd - sStart) : 0, sEffActive)
     const sWait = Math.max(0, sWall - sEffActive)
 
     agAcc.tokens += sTokens
@@ -583,16 +587,21 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
   const sumTurnActive = llmMs + toolMs
   const sumSessionWall = sessionEvals.reduce((a, s) => a + s.wallMs, 0)
   const wallMs = graphSummary && graphSummary.wallMs > 0
-    ? Math.max(graphSummary.wallMs, sumTurnActive)
+    ? graphSummary.wallMs
     : para.effectiveWallMs > 0
       ? Math.max(para.effectiveWallMs, sumTurnActive)
       : sumSessionWall
   const activeMs = graphSummary && graphSummary.activeMs > 0
-    ? Math.max(graphSummary.activeMs, sumTurnActive)
+    ? Math.min(wallMs, graphSummary.activeMs)
     : sumTurnActive > 0
-      ? sumTurnActive
-      : sessionEvals.reduce((a, s) => a + s.activeMs, 0)
-  const waitMs = Math.max(0, wallMs - activeMs)
+      ? Math.min(wallMs, sumTurnActive)
+      : Math.min(wallMs, sessionEvals.reduce((a, s) => a + s.activeMs, 0))
+  const waitMs = graphSummary && typeof graphSummary.waitMs === 'number'
+    ? Math.max(0, graphSummary.waitMs)
+    : Math.max(0, wallMs - activeMs)
+  const effectiveIdleMs = graphSummary && typeof graphSummary.idleMs === 'number'
+    ? Math.max(0, graphSummary.idleMs)
+    : idleMs
   const waitRatioPct = wallMs > 0 ? round1((waitMs / wallMs) * 100) : null
 
   const followUpCount = (graphSummary?.followUpCount ?? 0) + (input.extraRework?.followUpCount ?? 0)
@@ -621,7 +630,7 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
     llmMs: Math.round(llmMs),
     toolMs: Math.round(toolMs),
     inTurnWaitMs: Math.round(inTurnWaitMs),
-    idleMs: Math.round(idleMs),
+    idleMs: Math.round(effectiveIdleMs),
     waitRatioPct,
     turnCount,
     agentWorkMs: Math.round(para.agentWorkMs),

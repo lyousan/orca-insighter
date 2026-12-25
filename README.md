@@ -6,7 +6,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-![Version](https://img.shields.io/badge/version-0.5.0-3b82f6?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.6.0-3b82f6?style=flat-square)
 ![Orca](https://img.shields.io/badge/Orca-%3E%3D1.4.300-14b8a6?style=flat-square)
 ![Agents](https://img.shields.io/badge/agents-Codex%20%7C%20Antigravity%20%7C%20Pi-8b5cf6?style=flat-square)
 ![Privacy](https://img.shields.io/badge/privacy-local--only-10b981?style=flat-square)
@@ -23,6 +23,12 @@
 Insighter for Orca turns raw local agent logs from **Codex**, **Antigravity (`agy`)**, and **Pi** into a unified, local-first observability sidebar inside **Orca** — plus a zero-dependency **MCP server** and standalone **CLI** so agents can inspect telemetry without re-parsing transcripts.
 
 ## Features at a Glance
+
+### Standalone Widescreen Dashboard (`v0.6.0`)
+
+- **Orca Embedded Browser Tab & Local Web Server (`127.0.0.1` only)** — Click the **Open Standalone** button in the sidebar header to open the full widescreen dashboard directly inside an Orca browser tab (reusing the existing tab automatically; `Shift+Click` opens in your external browser), or launch standalone via `node bin/orca-insighter.mjs web [--orca]`. Protected by per-instance random token, `HttpOnly; SameSite=Strict` cookies, strict `Host`/`Origin` validation, and live SSE updates.
+- **Powertools-Style Centered Top-Bar Layout** — Flat Orca-native Dark & Light neutral styling, responsive tab relocation into the top header on narrower widths, 2-column Sessions master-detail split, and side-by-side Flow Dynamic Breakdowns + Charts.
+- **Idle-Excluded Flow Timing & Calm Notice Diagnostics** — Excludes completely idle inter-turn gaps (human breaks and parked `swarm_wait`/`schedule` sleeps) from Flow `waitMs`, `wallMs`, Gantt tracks, and Retro diagnostics; unifies all diagnostic badges as calm `Notice` (`提醒`); renders Branch Graph zoom in razor-sharp native SVG vectors; and adds opt-in Run continuation guidance to the copyable Agent Best-Practice Prompt.
 
 ### Overview & Responsive Workspace Space Treemap
 
@@ -154,6 +160,7 @@ node bin/orca-insighter.mjs retro [runId|sessionId] --format markdown --detail f
 node bin/orca-insighter.mjs requests --sort cost_desc --limit 20
 node bin/orca-insighter.mjs space --disk
 node bin/orca-insighter.mjs storage                          # CLI-only: add --clean <mode>
+node bin/orca-insighter.mjs web --orca                       # local 127.0.0.1 widescreen dashboard (--no-open, --port <n>)
 node bin/orca-insighter.mjs prompt                           # print coordinator best-practice prompt
 ```
 

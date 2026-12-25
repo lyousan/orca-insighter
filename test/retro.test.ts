@@ -337,11 +337,18 @@ test('buildRetroReport triggers all 5 diagnostic dimensions, confidence warning,
   assert.ok(report.findings.some((f) => f.evidence.length > 0))
   assert.ok(report.markdown?.includes('Agent Deep-Dive Prompt'))
   assert.ok(report.markdown?.includes('Top Session Context Samples'))
+  assert.ok(report.markdown?.includes('**[Notice] '), 'EN markdown uses unified [Notice] tag')
+  assert.ok(!report.markdown?.includes('[CRITICAL]'), 'EN markdown omits [CRITICAL] tag')
+  assert.ok(!report.markdown?.includes('[WARN]'), 'EN markdown omits [WARN] tag')
+  assert.ok(!report.markdown?.includes('[INFO]'), 'EN markdown omits [INFO] tag')
   assertNoUndefined(report)
 
   const compactZh = renderRetroMarkdown(report, { detail: 'compact', includeAgentPrompt: false, locale: 'zh' })
   assert.ok(compactZh.includes('复盘报告'))
   assert.ok(compactZh.includes('诊断与改进线索'))
+  assert.ok(compactZh.includes('**[提醒] '), 'ZH markdown uses unified [提醒] tag')
+  assert.ok(!compactZh.includes('[CRITICAL]') && !compactZh.includes('[WARN]'))
+  assert.ok(!compactZh.includes('严重') && !compactZh.includes('高危') && !compactZh.includes('警告'))
   assert.ok(!compactZh.includes('Agent 深度复盘提示'))
 
   // Backward compatibility: archived file without session.signals falls back gracefully
@@ -442,4 +449,42 @@ test('buildRetroReport avoids double-counting shared follow-up cost, keeps peak 
     nowMs: start + 200_000,
   })
   assert.deepEqual(scopeRep.breakdowns.byRole.map((r) => r.key), ['Flow UI Layout Auditor'])
+})
+
+test('buildRetroReport excludes inter-turn idle gaps from waitRatioPct and omits false high-wait notices', () => {
+  const start = 1_700_000_000_000
+  const HOUR = 3_600_000
+  const f = makeFile({
+    sessionId: 's_idle_retro',
+    title: 'Long human break session',
+    startMs: start,
+    endMs: start + 120_000 + HOUR,
+    llmMs: 50_000,
+    toolMs: 50_000,
+    inTurnWaitMs: 20_000,
+  })
+  // Override turns with a 60-minute completely idle gap between Turn 1 (60s) and Turn 2 (60s)
+  f.turns = [
+    { startedAt: start, endedAt: start + 60_000, llmMs: 25_000, toolMs: 25_000, inTurnWaitMs: 10_000, models: ['gpt-5'] },
+    { startedAt: start + 60_000 + HOUR, endedAt: start + 120_000 + HOUR, llmMs: 25_000, toolMs: 25_000, inTurnWaitMs: 10_000, models: ['gpt-5'] },
+  ]
+
+  const report = buildRetroReport({
+    subjectType: 'session',
+    subjectId: 's_idle_retro',
+    subjectLabel: 'Long human break session',
+    files: [f],
+    locale: 'zh',
+    includeMarkdown: true,
+    nowMs: start + 2 * HOUR,
+  })
+
+  assert.equal(report.facts.idleMs, HOUR)
+  assert.equal(report.facts.wallMs, 120_000)
+  assert.equal(report.facts.waitMs, 20_000)
+  assert.ok(report.facts.waitRatioPct !== null && report.facts.waitRatioPct < 20, `expected low waitRatioPct (<20%), got ${report.facts.waitRatioPct}`)
+  assert.ok(!report.findings.some((x) => x.id === 'time_parallelism.high_wait'), '60m owner break must not trigger false high-wait notice')
+  assert.ok(report.markdown?.includes('已剔除空置'), 'ZH markdown should mention excluded idle time')
+  const mdEn = renderRetroMarkdown(report, { locale: 'en' })
+  assert.ok(mdEn.includes('excl. idle'), 'EN markdown should mention excluded idle time')
 })

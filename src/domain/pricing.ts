@@ -3,7 +3,8 @@
  * All rates are USD per 1,000,000 tokens.
  * Never double-bills reasoningTokens (already included inside outputTokens across Codex/Pi/Agy).
  */
-import type { RequestRecord } from './model'
+import type { AgentProvider, ParsedSessionFile, RequestRecord } from './model'
+import type { PricingModelRowDto, PricingStatusResponse } from '../protocol'
 import { BUILTIN_PRICING_SNAPSHOT } from './pricing-snapshot'
 
 export type PricingSource = 'override' | 'models.dev' | 'openrouter' | 'litellm' | 'builtin'
@@ -811,4 +812,104 @@ export function formatUsdCompact(usd: number | null): string {
   if (usd < 100) return `$${usd.toFixed(2)}`
   if (usd < 10_000) return `$${usd.toFixed(1)}`
   return `$${(usd / 1000).toFixed(1)}K`
+}
+
+export interface BuildPricingStatusInput {
+  files: readonly ParsedSessionFile[]
+  historyDays: number
+  index: PricingCatalogIndex
+  overrides: readonly PricingOverrideRule[]
+  autoSync: boolean
+  overridesJson: string
+  overridesError: string | null
+  meta: {
+    sources: string[]
+    syncedAt: number | null
+    entryCount: number
+    lastError: string | null
+    syncing: boolean
+  }
+  nowMs?: number
+}
+
+export function buildPricingStatusResponse(input: BuildPricingStatusInput): PricingStatusResponse {
+  const nowMs = input.nowMs ?? Date.now()
+  const cutoffMs = nowMs - input.historyDays * 86_400_000
+  const acc = new Map<
+    string,
+    { model: string; provider: AgentProvider; requests: number; tokens: number; costUsd: number; hasCost: boolean }
+  >()
+  const matchCache = new Map<string, PricingMatchResult>()
+
+  for (const file of input.files) {
+    if ((file.session.endedAt ?? file.mtimeMs) < cutoffMs) continue
+    for (const req of file.requests) {
+      if (req.timestamp < cutoffMs || !req.model || !req.model.trim()) continue
+      const model = req.model.trim()
+      const key = `${file.provider}:${model}`
+      let entry = acc.get(key)
+      if (!entry) {
+        entry = { model, provider: file.provider, requests: 0, tokens: 0, costUsd: 0, hasCost: false }
+        acc.set(key, entry)
+      }
+      entry.requests++
+      entry.tokens += req.inputTokens + req.cacheReadTokens + req.cacheWriteTokens + req.outputTokens
+      let m = matchCache.get(model)
+      if (!m) {
+        m = matchModelPricing(model, input.index, input.overrides)
+        matchCache.set(model, m)
+      }
+      const c = estimateRequestCost(req, m)
+      if (c.totalUsd !== null) {
+        entry.costUsd += c.totalUsd
+        entry.hasCost = true
+      }
+    }
+  }
+
+  const detectedModels: PricingModelRowDto[] = []
+  let unmatchedCount = 0
+  for (const item of acc.values()) {
+    const m = matchCache.get(item.model) ?? matchModelPricing(item.model, input.index, input.overrides)
+    if (!m.matched) unmatchedCount++
+    const hasOverride =
+      m.matchKind === 'override_exact' ||
+      m.matchKind === 'override_pattern' ||
+      m.matchKind === 'override_alias'
+    detectedModels.push({
+      model: item.model,
+      provider: item.provider,
+      requests: item.requests,
+      tokens: item.tokens,
+      estimatedCostUsd: item.hasCost ? Math.round(item.costUsd * 1_000_000) / 1_000_000 : null,
+      matchKind: m.matchKind,
+      matchedKey: m.matchedKey,
+      source: m.entry?.source ?? null,
+      inputRate: m.entry ? m.entry.input : null,
+      outputRate: m.entry ? m.entry.output : null,
+      cacheReadRate: m.entry?.cacheRead ?? null,
+      cacheWriteRate: m.entry?.cacheWrite ?? null,
+      hasOverride,
+    })
+  }
+  detectedModels.sort((a, b) => {
+    const aUn = a.matchKind === 'unmatched' ? 0 : 1
+    const bUn = b.matchKind === 'unmatched' ? 0 : 1
+    if (aUn !== bUn) return aUn - bUn
+    return (b.estimatedCostUsd ?? -1) - (a.estimatedCostUsd ?? -1) || b.tokens - a.tokens
+  })
+
+  return {
+    generatedAt: nowMs,
+    autoSync: input.autoSync,
+    sources: input.meta.sources,
+    syncedAt: input.meta.syncedAt,
+    entryCount: input.meta.entryCount,
+    lastError: input.meta.lastError,
+    syncing: input.meta.syncing,
+    overridesJson: input.overridesJson,
+    overridesError: input.overridesError,
+    detectedModels,
+    unmatchedCount,
+  }
 }

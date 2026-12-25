@@ -29,7 +29,7 @@ import {
   type ScopeSelection,
 } from '../domain/metrics'
 import type { AgentProvider, LinkConfidence, ParsedSessionFile } from '../domain/model'
-import { parsePricingOverrides, type PricingOverrideRule } from '../domain/pricing'
+import { buildPricingStatusResponse, parsePricingOverrides, type PricingOverrideRule } from '../domain/pricing'
 import { queryRequests, querySessions, type SessionLinkMeta } from '../domain/requests'
 import { selectTopContextCandidateFiles } from '../domain/retro'
 import { executeRetroQuery } from '../worker/retro-runner'
@@ -41,7 +41,9 @@ import type {
   OverviewQuery,
   OverviewResponse,
   OverviewScope,
+  PricingStatusResponse,
   ProjectOptionDto,
+  RefreshResult,
   RequestsPageResponse,
   RequestsQuery,
   RetroQuery,
@@ -55,12 +57,22 @@ import type {
   StorageCleanupMode,
   StorageCleanupResult,
   StorageStatsResponse,
+  SyncWorkspaceInput,
+  SyncWorkspaceResponse,
   TokenActivityQuery,
   TokenActivityResponse,
   TreeNodeDto,
+  WebServerInfoResponse,
   WorkspaceCatalogItemDto,
   WorktreeSpaceResponse,
 } from '../protocol'
+import {
+  extractOptionalRpcKey,
+  extractRequiredRpcKey,
+  extractRpcKeyValue,
+  makeRpcError,
+  type InsighterRpcDispatcher,
+} from '../web/server'
 import { OrcaCliCollector, type RawWorktreeInfo } from '../worker/collectors/orca-cli'
 import { getAgySqliteMode, probeAgySqliteMode } from '../worker/collectors/parsers/agy'
 import { defaultPricingDiskCachePath, PricingCatalogManager } from '../worker/collectors/pricing-catalog'
@@ -69,7 +81,7 @@ import { defaultGlobalDataDir, GlobalArchiveStore } from '../worker/store/global
 import { IndexStore, type IndexRoots } from '../worker/store/index-store'
 import { RuntimeTracker } from '../worker/store/runtime-tracker'
 
-const VERSION = '0.5.0'
+const VERSION = '0.6.0'
 const DEFAULT_HISTORY_DAYS = 14
 const DEFAULT_REFRESH_TTL_MS = 15_000
 const MAX_CTX_CACHE = 20
@@ -149,14 +161,18 @@ export class InsighterService {
   private readonly cli: OrcaCliCollector
   private readonly worktreeSpace: WorktreeSpaceCollector
   private readonly pricingCatalog: PricingCatalogManager
-  private readonly pricingOverrides: PricingOverrideRule[]
+  private pricingOverrides: PricingOverrideRule[]
+  private pricingOverridesJson: string
+  private pricingOverridesError: string | null = null
+  private pricingAutoSync = true
   private pricingCacheLoaded = false
   private readonly tracker = new RuntimeTracker()
-  private readonly defaultWorkspacePath: string | null
-  private readonly defaultHistoryDays: number
+  private defaultWorkspacePath: string | null
+  private defaultHistoryDays: number
   private readonly refreshTtlMs: number
   private readonly globalDataDir: string | null
-  private readonly globalStorageEnabled: boolean
+  private globalStorageEnabled: boolean
+  private cleanupOnRemove = false
   private globalArchive: GlobalArchiveStore
   private archiveLoaded = false
   private archiveMtimeMs = 0
@@ -169,6 +185,13 @@ export class InsighterService {
   private liveWorktrees: RawWorktreeInfo[] = []
   private worktreeHierarchyLoadedAt = 0
   private lastHistoryDays = DEFAULT_HISTORY_DAYS
+  private webPrefsLoaded = false
+  private webPrefsLoadPromise: Promise<void> | null = null
+  private webPrefsWriteChain: Promise<void> = Promise.resolve()
+  private webPrefsWriteSeq = 0
+  private webSettings: Record<string, unknown>
+  private readonly webStorage = new Map<string, unknown>()
+  private readonly eventListeners = new Set<(event: string, payload: unknown) => void>()
 
   constructor(options?: InsighterServiceOptions) {
     this.store = new IndexStore(options?.roots)
@@ -177,7 +200,10 @@ export class InsighterService {
     this.pricingCatalog =
       options?.pricingCatalog ?? new PricingCatalogManager({ diskCachePath: defaultPricingDiskCachePath() })
     const rawOv = options?.pricingOverridesJson ?? process.env.ORCA_INSIGHTER_PRICING_OVERRIDES
-    this.pricingOverrides = parsePricingOverrides(rawOv).rules
+    this.pricingOverridesJson = typeof rawOv === 'string' && rawOv.trim() ? rawOv : '{}'
+    const parsedOv = parsePricingOverrides(this.pricingOverridesJson)
+    this.pricingOverrides = parsedOv.rules
+    this.pricingOverridesError = parsedOv.error
     this.defaultWorkspacePath =
       options && 'defaultWorkspacePath' in options
         ? normalizeWorktreePath(options.defaultWorkspacePath)
@@ -191,6 +217,15 @@ export class InsighterService {
     this.globalDataDir = resolveInitialGlobalDataDir(options)
     this.globalStorageEnabled = options?.globalStorageEnabled ?? this.globalDataDir !== null
     this.globalArchive = new GlobalArchiveStore(this.globalDataDir, { persistDebounceMs: 0 })
+    this.webSettings = {
+      historyDays: this.defaultHistoryDays,
+      spacePollIntervalSec: 60,
+      language: 'auto',
+      pricingAutoSync: this.pricingAutoSync,
+      pricingOverridesJson: this.pricingOverridesJson,
+      globalStorageEnabled: this.globalStorageEnabled,
+      cleanupOnRemove: this.cleanupOnRemove,
+    }
   }
 
   private resolveWorkspacePath(explicit?: string | null): string | null {
@@ -1092,6 +1127,10 @@ export class InsighterService {
       await this.ensureWorktreeHierarchy(false)
     }
     const scopeMeta = this.resolveScopeMeta(query)
+    const delta =
+      typeof query?.knownRevision === 'number' && Number.isFinite(query.knownRevision)
+        ? this.store.getRequestsDeltaSince(query.knownRevision)
+        : undefined
     return queryRequests(
       this.getEffectiveFiles(),
       { ...query, scope: scopeMeta.scope },
@@ -1104,6 +1143,8 @@ export class InsighterService {
         childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
         sessionLinks: this.sessionLinks,
         pricing: { index: this.pricingCatalog.index, overrides: this.pricingOverrides },
+        revision: this.store.requestsRevision,
+        delta,
       }
     )
   }
@@ -1154,16 +1195,410 @@ export class InsighterService {
     }
     const afterStats = await this.globalArchive.getStats({
       globalStorageEnabled: this.globalStorageEnabled,
-      cleanupOnRemove: false,
+      cleanupOnRemove: this.cleanupOnRemove,
       cacheBytes,
       liveWorkspacePaths,
     })
+    this.store.markRequestsReset()
+    this.emitInsightUpdated('settings', true)
     return {
       mode,
       removedSessions: cleaned.removedSessions,
       removedWorkspaces: cleaned.removedWorkspaces,
       freedBytes: Math.max(0, beforeStats.totalBytes - afterStats.totalBytes),
       stats: afterStats,
+    }
+  }
+
+  subscribeEvents(listener: (event: string, payload: unknown) => void): () => void {
+    this.eventListeners.add(listener)
+    return () => {
+      this.eventListeners.delete(listener)
+    }
+  }
+
+  emitEvent(event: string, payload: unknown): void {
+    for (const listener of this.eventListeners) {
+      try {
+        listener(event, payload)
+      } catch {
+        // Ignore individual subscriber failures
+      }
+    }
+  }
+
+  private emitInsightUpdated(
+    reason: 'scan' | 'workspace' | 'settings' | 'space' | 'watch' | 'agent',
+    requestsChanged = true
+  ): void {
+    this.emitEvent('insight.updated', {
+      reason,
+      timestamp: Date.now(),
+      statusBarText: '',
+      revision: this.store.requestsRevision,
+      requestsChanged,
+    })
+  }
+
+  private webPrefsPath(): string | null {
+    if (!this.globalDataDir) return null
+    return path.join(this.globalDataDir, 'web-prefs.json')
+  }
+
+  private applyWebSettingsLive(): void {
+    const prevDays = this.defaultHistoryDays
+    const prevOverrides = this.pricingOverridesJson
+    const prevGlobalStorage = this.globalStorageEnabled
+
+    const rawDays = this.webSettings.historyDays
+    if (typeof rawDays === 'number' && Number.isFinite(rawDays)) {
+      this.defaultHistoryDays = Math.max(1, Math.min(365, Math.round(rawDays)))
+    }
+    if (typeof this.webSettings.pricingAutoSync === 'boolean') {
+      this.pricingAutoSync = this.webSettings.pricingAutoSync
+    }
+    if (typeof this.webSettings.pricingOverridesJson === 'string') {
+      this.pricingOverridesJson = this.webSettings.pricingOverridesJson
+      const parsed = parsePricingOverrides(this.pricingOverridesJson)
+      this.pricingOverrides = parsed.rules
+      this.pricingOverridesError = parsed.error
+    }
+    if (typeof this.webSettings.globalStorageEnabled === 'boolean' && this.globalDataDir !== null) {
+      this.globalStorageEnabled = this.webSettings.globalStorageEnabled
+    }
+    if (typeof this.webSettings.cleanupOnRemove === 'boolean') {
+      this.cleanupOnRemove = this.webSettings.cleanupOnRemove
+    }
+    if (
+      this.defaultHistoryDays !== prevDays ||
+      this.pricingOverridesJson !== prevOverrides ||
+      this.globalStorageEnabled !== prevGlobalStorage
+    ) {
+      this.store.markRequestsReset()
+    }
+  }
+
+  private async ensureWebPrefsLoaded(): Promise<void> {
+    if (this.webPrefsLoaded) return
+    if (this.webPrefsLoadPromise) {
+      await this.webPrefsLoadPromise
+      return
+    }
+    this.webPrefsLoadPromise = (async () => {
+      const prefsPath = this.webPrefsPath()
+      if (!prefsPath) {
+        this.webPrefsLoaded = true
+        return
+      }
+      try {
+        const raw = await fs.readFile(prefsPath, 'utf8')
+        const parsed = JSON.parse(raw) as { settings?: Record<string, unknown>; storage?: Record<string, unknown> }
+        if (parsed && typeof parsed === 'object') {
+          if (parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings)) {
+            this.webSettings = { ...this.webSettings, ...parsed.settings }
+            this.applyWebSettingsLive()
+          }
+          if (parsed.storage && typeof parsed.storage === 'object' && !Array.isArray(parsed.storage)) {
+            for (const [k, v] of Object.entries(parsed.storage)) {
+              this.webStorage.set(k, v)
+            }
+          }
+        }
+      } catch {
+        // Missing or unreadable prefs file; keep defaults
+      } finally {
+        this.webPrefsLoaded = true
+        this.webPrefsLoadPromise = null
+      }
+    })()
+    await this.webPrefsLoadPromise
+  }
+
+  private persistWebPrefs(): Promise<void> {
+    const prefsPath = this.webPrefsPath()
+    if (!prefsPath) return Promise.resolve()
+    const run = async () => {
+      try {
+        await fs.mkdir(path.dirname(prefsPath), { recursive: true })
+        const storageObj: Record<string, unknown> = {}
+        for (const [k, v] of this.webStorage.entries()) {
+          storageObj[k] = v
+        }
+        const payload = JSON.stringify({ settings: this.webSettings, storage: storageObj }, null, 2)
+        const tmpPath = `${prefsPath}.${process.pid}.${++this.webPrefsWriteSeq}.tmp`
+        await fs.writeFile(tmpPath, payload, 'utf8')
+        await fs.rename(tmpPath, prefsPath)
+      } catch {
+        // Non-fatal persistence failure
+      }
+    }
+    this.webPrefsWriteChain = this.webPrefsWriteChain.then(run, run)
+    return this.webPrefsWriteChain
+  }
+
+  async getPricingStatus(): Promise<PricingStatusResponse> {
+    await this.ensureWebPrefsLoaded()
+    await this.ensureIndexed(this.defaultHistoryDays, false)
+    return buildPricingStatusResponse({
+      files: this.getEffectiveFiles(),
+      historyDays: this.defaultHistoryDays,
+      index: this.pricingCatalog.index,
+      overrides: this.pricingOverrides,
+      autoSync: this.pricingAutoSync,
+      overridesJson: this.pricingOverridesJson,
+      overridesError: this.pricingOverridesError,
+      meta: this.pricingCatalog.getMeta(),
+    })
+  }
+
+  async refreshPricing(input?: { force?: boolean }): Promise<PricingStatusResponse> {
+    await this.ensureWebPrefsLoaded()
+    await this.ensureIndexed(this.defaultHistoryDays, false)
+    const force = input?.force !== false
+    const updated = await this.pricingCatalog.sync({ force, autoSync: true })
+    if (updated) {
+      this.store.markRequestsReset()
+      this.emitInsightUpdated('settings', true)
+    }
+    return this.getPricingStatus()
+  }
+
+  async refresh(input?: { force?: boolean }): Promise<RefreshResult> {
+    const force = Boolean(input?.force)
+    await this.ensureWebPrefsLoaded()
+    await this.ensureArchiveLoaded(force)
+    await this.ensureWorktreeHierarchy(force)
+    await probeAgySqliteMode()
+    const targetDays = Math.max(this.defaultHistoryDays, this.lastHistoryDays)
+    const prevRev = this.store.revision
+    const prevReqRev = this.store.requestsRevision
+    const res = await this.store.refresh(targetDays, {
+      force,
+      maxFiles: targetDays >= 365 ? MAX_ALL_HISTORY_FILES : undefined,
+    })
+    const changed = force || res.changed || this.store.revision !== prevRev
+    const requestsChanged = force || res.requestsChanged || this.store.requestsRevision !== prevReqRev
+    if (changed) {
+      this.emitInsightUpdated('scan', requestsChanged)
+    }
+    return {
+      lastScanAt: res.lastScanAt,
+      lastScanMs: res.lastScanMs,
+      fileCount: res.fileCount,
+      reparsedFiles: res.reparsedFiles,
+      appendedFiles: res.appendedFiles,
+      cacheHits: res.cacheHits,
+      parseErrors: res.parseErrors,
+    }
+  }
+
+  async pollForUpdates(): Promise<boolean> {
+    await this.ensureArchiveLoaded(false)
+    await probeAgySqliteMode()
+    const targetDays = Math.max(this.defaultHistoryDays, this.lastHistoryDays)
+    const prevRev = this.store.revision
+    const prevReqRev = this.store.requestsRevision
+    const res = await this.store.refresh(targetDays, {
+      force: false,
+      maxFiles: targetDays >= 365 ? MAX_ALL_HISTORY_FILES : undefined,
+    })
+    const changed = res.changed || this.store.revision !== prevRev
+    const requestsChanged = res.requestsChanged || this.store.requestsRevision !== prevReqRev
+    if (changed) {
+      this.emitInsightUpdated('scan', requestsChanged)
+    }
+    return changed
+  }
+
+  async syncWorkspace(input?: SyncWorkspaceInput): Promise<SyncWorkspaceResponse> {
+    await this.ensureIndexed(this.defaultHistoryDays, false)
+    await this.ensureWorktreeHierarchy(false)
+    let changed = false
+    if (input?.context?.workspaceId) {
+      const nextPath = pathFromWorktreeId(input.context.workspaceId)
+      if (nextPath && nextPath !== this.defaultWorkspacePath) {
+        this.defaultWorkspacePath = nextPath
+        changed = true
+      }
+    }
+    const wsPath = this.defaultWorkspacePath
+    const activeWt = wsPath
+      ? this.liveWorktrees.find((w) => normalizeWorktreePath(w.path) === wsPath)
+      : undefined
+    const activeRegWs = wsPath
+      ? this.globalArchive.getRegisteredWorkspaces().find((w) => w.path === wsPath)
+      : undefined
+    if (changed) {
+      this.emitInsightUpdated('workspace', true)
+    }
+    return {
+      activeProjectId: this.inferProjectIdForWorkspace(wsPath),
+      activeWorkspacePath: wsPath,
+      activeWorkspaceName: wsPath
+        ? (activeWt?.displayName?.trim() ?? activeRegWs?.name ?? this.workspaceLabels.get(wsPath) ?? shortPathName(wsPath))
+        : null,
+      activeWorkspaceBranch: activeWt?.branch?.trim() || activeRegWs?.branch || null,
+      changed,
+    }
+  }
+
+  async dispatchRpc(
+    name: string,
+    input?: unknown,
+    opts?: { getWebStatus?: () => WebServerInfoResponse }
+  ): Promise<unknown> {
+    await this.ensureWebPrefsLoaded()
+    const defaultWebStatus = (): WebServerInfoResponse =>
+      opts?.getWebStatus?.() ?? {
+        running: false,
+        url: null,
+        port: null,
+        startedAt: null,
+        mode: 'cli',
+      }
+
+    switch (name) {
+      case 'insight.status':
+        return this.getStatus()
+      case 'insight.catalog':
+        return this.getCatalog((input as { force?: boolean } | undefined) ?? undefined)
+      case 'insight.overview':
+        return this.getOverview((input as OverviewQuery | undefined) ?? undefined)
+      case 'insight.tokenActivity':
+        return this.getTokenActivity((input as TokenActivityQuery | undefined) ?? undefined)
+      case 'insight.sessions':
+        return this.getSessions((input as SessionsQuery | undefined) ?? undefined)
+      case 'insight.sessionContext': {
+        const req = input as { sessionId?: unknown; provider?: AgentProvider } | undefined
+        if (!req || typeof req.sessionId !== 'string' || !req.sessionId) {
+          throw makeRpcError('invalid_params', 'sessionId is required')
+        }
+        try {
+          return await this.getSessionContext({ sessionId: req.sessionId, provider: req.provider })
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          if (msg.toLowerCase().includes('not found')) {
+            throw makeRpcError('not_found', msg)
+          }
+          throw err
+        }
+      }
+      case 'insight.runs':
+        return this.getRuns(
+          (input as {
+            limit?: number
+            force?: boolean
+            scope?: OverviewScope
+            projectId?: string | null
+            workspacePath?: string | null
+            dateRange?: DateRangePreset
+            tzOffsetMin?: number
+          } | undefined) ?? undefined
+        )
+      case 'insight.runGraph': {
+        const req = input as {
+          runId?: unknown
+          confidence?: LinkConfidence | 'all'
+          confidences?: LinkConfidence[]
+          force?: boolean
+        } | undefined
+        if (!req || typeof req.runId !== 'string' || !req.runId) {
+          throw makeRpcError('invalid_params', 'runId is required')
+        }
+        try {
+          return await this.getRunGraph({
+            runId: req.runId,
+            confidence: req.confidence,
+            confidences: req.confidences,
+            force: req.force,
+            includeGraph: true,
+          })
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          if (msg.toLowerCase().includes('not found')) {
+            throw makeRpcError('not_found', msg)
+          }
+          throw err
+        }
+      }
+      case 'insight.retro':
+        return this.getRetro((input as RetroQuery | undefined) ?? undefined)
+      case 'insight.requests':
+        return this.getRequests((input as RequestsQuery | undefined) ?? undefined)
+      case 'insight.worktreeSpace':
+        return this.getWorktreeSpace(
+          (input as { workspacePath?: string | null; includeDisk?: boolean; force?: boolean } | undefined) ?? undefined
+        )
+      case 'insight.storage':
+        return this.getStorageStats()
+      case 'insight.cleanupStorage': {
+        const rawMode = (input as { mode?: StorageCleanupMode } | undefined)?.mode
+        const mode: StorageCleanupMode =
+          rawMode === 'all' ||
+          rawMode === 'older_than_7d' ||
+          rawMode === 'older_than_30d' ||
+          rawMode === 'missing_workspaces'
+            ? rawMode
+            : 'missing_workspaces'
+        return this.cleanupStorage(mode)
+      }
+      case 'insight.pricing':
+        return this.getPricingStatus()
+      case 'insight.refreshPricing':
+        return this.refreshPricing((input as { force?: boolean } | undefined) ?? undefined)
+      case 'insight.refresh':
+        return this.refresh((input as { force?: boolean } | undefined) ?? undefined)
+      case 'insight.syncWorkspace':
+        return this.syncWorkspace((input as SyncWorkspaceInput | undefined) ?? undefined)
+      case 'insight.webStatus':
+      case 'insight.openWeb':
+        return defaultWebStatus()
+      case 'settings.get': {
+        const key = extractOptionalRpcKey(input)
+        if (key !== null) {
+          const val = this.webSettings[key]
+          return val === undefined ? null : val
+        }
+        return { ...this.webSettings }
+      }
+      case 'settings.set': {
+        const { key, value } = extractRpcKeyValue(input)
+        this.webSettings[key] = value
+        this.applyWebSettingsLive()
+        await this.persistWebPrefs()
+        this.emitEvent('settings.changed', { key })
+        this.emitInsightUpdated('settings', true)
+        return { ok: true }
+      }
+      case 'storage.get': {
+        const key = extractRequiredRpcKey(input)
+        return this.webStorage.has(key) ? (this.webStorage.get(key) ?? null) : null
+      }
+      case 'storage.set': {
+        const { key, value } = extractRpcKeyValue(input)
+        this.webStorage.set(key, value)
+        await this.persistWebPrefs()
+        this.emitEvent('storage.changed', { key })
+        return { ok: true }
+      }
+      case 'storage.delete': {
+        const key = extractRequiredRpcKey(input)
+        this.webStorage.delete(key)
+        await this.persistWebPrefs()
+        this.emitEvent('storage.changed', { key })
+        return { ok: true }
+      }
+      case 'storage.keys':
+        return [...this.webStorage.keys()]
+      default:
+        throw makeRpcError('unknown_method', `Unknown RPC method: ${name}`)
+    }
+  }
+
+  createRpcDispatcher(opts?: { getWebStatus?: () => WebServerInfoResponse }): InsighterRpcDispatcher {
+    return {
+      dispatch: (name, input) => this.dispatchRpc(name, input, opts),
+      subscribe: (listener) => this.subscribeEvents(listener),
     }
   }
 }

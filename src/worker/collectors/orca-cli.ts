@@ -4,6 +4,8 @@
  * Never invokes `orca orchestration brief` (caller-scoped / forbidden externally).
  */
 import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
@@ -127,24 +129,102 @@ export interface RunSnapshot {
   warnings: string[]
 }
 
+export interface OpenBrowserTabResult {
+  ok: boolean
+  reused?: boolean
+  pageId?: string | null
+  error?: string
+}
+
+function formatWorktreeSelector(worktree: string | null | undefined): string {
+  const trimmed = typeof worktree === 'string' ? worktree.trim() : ''
+  if (!trimmed) return 'active'
+  if (
+    trimmed === 'active' ||
+    trimmed === 'current' ||
+    /^(?:path|id|folder|name|branch|identity|issue):/i.test(trimmed)
+  ) {
+    return trimmed
+  }
+  return `path:${trimmed}`
+}
+
+function extractTabPageId(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object') return null
+  const rec = raw as Record<string, unknown>
+  for (const key of ['browserPageId', 'pageId', 'id']) {
+    if (typeof rec[key] === 'string' && rec[key]) return rec[key] as string
+  }
+  if (rec.tab && typeof rec.tab === 'object') {
+    const tabRec = rec.tab as Record<string, unknown>
+    for (const key of ['browserPageId', 'pageId', 'id']) {
+      if (typeof tabRec[key] === 'string' && tabRec[key]) return tabRec[key] as string
+    }
+  }
+  return null
+}
+
+function resolveOrcaCliBin(): string {
+  const fromEnv = process.env.ORCA_CLI_COMMAND?.trim()
+  if (fromEnv) return fromEnv
+  const binDir = process.env.ORCA_CLI_BIN_DIR?.trim()
+  if (binDir) {
+    const candidate = path.join(binDir, process.platform === 'win32' ? 'orca.exe' : 'orca')
+    if (fs.existsSync(candidate)) return candidate
+  }
+  if (process.platform === 'darwin') {
+    const appBin = '/Applications/Orca.app/Contents/Resources/bin/orca'
+    if (fs.existsSync(appBin)) return appBin
+  }
+  return 'orca'
+}
+
+function extractCliExecError(err: unknown): string {
+  if (err && typeof err === 'object') {
+    const e = err as { stdout?: unknown; stderr?: unknown; message?: unknown; code?: unknown }
+    if (typeof e.stdout === 'string' && e.stdout.trim()) {
+      try {
+        const parsed = JSON.parse(e.stdout) as { error?: { code?: string; message?: string } }
+        if (parsed?.error?.message) {
+          const codePrefix = parsed.error.code ? `[${parsed.error.code}] ` : ''
+          return `${codePrefix}${parsed.error.message}`.slice(0, 240)
+        }
+      } catch {
+        // Not JSON; fall through
+      }
+    }
+    if (typeof e.stderr === 'string' && e.stderr.trim()) {
+      return e.stderr.trim().slice(0, 240)
+    }
+    if (typeof e.stdout === 'string' && e.stdout.trim()) {
+      return e.stdout.trim().slice(0, 240)
+    }
+    if (typeof e.message === 'string' && e.message.trim()) {
+      return e.message.trim().slice(0, 240)
+    }
+  }
+  return String(err).slice(0, 240)
+}
+
 export function defaultOrcaCliRunner(): OrcaCliRunner {
   return async (args: string[]) => {
-    const bin = process.env.ORCA_CLI_COMMAND || 'orca'
+    const bin = resolveOrcaCliBin()
     try {
       const { stdout } = await execFileAsync(bin, [...args, '--json'], {
         encoding: 'utf8',
         timeout: CLI_TIMEOUT_MS,
         maxBuffer: MAX_BUFFER_BYTES,
       })
-      const parsed = JSON.parse(stdout) as { ok?: boolean; result?: unknown; error?: { message?: string } }
+      const parsed = JSON.parse(stdout) as { ok?: boolean; result?: unknown; error?: { code?: string; message?: string } }
       if (parsed && parsed.ok === false) {
-        return { ok: false, error: parsed.error?.message || 'cli_returned_error' }
+        const codePrefix = parsed.error?.code ? `[${parsed.error.code}] ` : ''
+        return { ok: false, error: `${codePrefix}${parsed.error?.message || 'cli_returned_error'}` }
       }
       return { ok: true, result: parsed?.result }
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message.slice(0, 180) : String(err).slice(0, 180),
+        error: extractCliExecError(err),
       }
     }
   }
@@ -395,6 +475,97 @@ export class OrcaCliCollector {
       workerDetailsByDispatch,
       gates,
       warnings,
+    }
+  }
+
+  async openBrowserTab(
+    url: string,
+    options?: { worktree?: string | null; originPrefix?: string }
+  ): Promise<OpenBrowserTabResult> {
+    try {
+      const explicitSelector =
+        typeof options?.worktree === 'string' && options.worktree.trim()
+          ? formatWorktreeSelector(options.worktree)
+          : null
+      const candidateSelectors: Array<string | null> = []
+      if (explicitSelector) candidateSelectors.push(explicitSelector)
+      if (!candidateSelectors.includes('active')) candidateSelectors.push('active')
+      candidateSelectors.push(null) // final fallback: omit --worktree completely
+
+      let prefix = options?.originPrefix?.trim() || ''
+      if (!prefix) {
+        try {
+          prefix = `${new URL(url).origin}/`
+        } catch {
+          prefix = url
+        }
+      }
+
+      const withSelector = (base: string[], sel: string | null): string[] =>
+        sel ? [...base, '--worktree', sel] : [...base]
+
+      // 1. Best-effort check for an existing tab matching this standalone server origin.
+      let preferredSelector: string | null = candidateSelectors[0] ?? null
+      for (const sel of candidateSelectors) {
+        const listRes = await this.runner(withSelector(['tab', 'list'], sel))
+        if (!listRes.ok) continue
+        preferredSelector = sel
+        if (listRes.result && typeof listRes.result === 'object') {
+          const tabs = (listRes.result as { tabs?: unknown[] }).tabs
+          if (Array.isArray(tabs)) {
+            const match = tabs.find((item) => {
+              if (!item || typeof item !== 'object') return false
+              const tabUrl = (item as { url?: unknown }).url
+              return typeof tabUrl === 'string' && tabUrl.startsWith(prefix)
+            }) as Record<string, unknown> | undefined
+
+            if (match) {
+              const pageId = extractTabPageId(match)
+              const idx = typeof match.index === 'number' && Number.isFinite(match.index) ? match.index : null
+              let switchRes: { ok: boolean; result?: unknown; error?: string } | null = null
+              if (pageId) {
+                switchRes = await this.runner([...withSelector(['tab', 'switch', '--page', pageId], sel), '--focus'])
+              } else if (idx !== null) {
+                switchRes = await this.runner([
+                  ...withSelector(['tab', 'switch', '--index', String(idx)], sel),
+                  '--focus',
+                ])
+              }
+              if (switchRes?.ok) {
+                return { ok: true, reused: true, pageId }
+              }
+            }
+          }
+        }
+        break
+      }
+
+      // 2. Otherwise create and focus a new embedded browser tab in Orca, trying fallback selectors.
+      const createSelectors: Array<string | null> = [
+        preferredSelector,
+        ...candidateSelectors.filter((s) => s !== preferredSelector),
+      ]
+      let lastError = 'orca tab create failed'
+      for (const sel of createSelectors) {
+        const createRes = await this.runner([...withSelector(['tab', 'create', '--url', url], sel), '--focus'])
+        if (createRes.ok) {
+          return {
+            ok: true,
+            reused: false,
+            pageId: extractTabPageId(createRes.result),
+          }
+        }
+        if (createRes.error) {
+          lastError = createRes.error
+        }
+      }
+
+      return { ok: false, error: lastError }
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message.slice(0, 240) : String(err).slice(0, 240),
+      }
     }
   }
 }

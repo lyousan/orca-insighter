@@ -11,7 +11,7 @@
  * Ensures zero `undefined` own keys on every DTO returned to Orca IPC.
  */
 import crypto from 'node:crypto'
-import { normalizeWorktreePath, resolveSessionStatus, STEP_DELTA_CAP_MS } from './metrics'
+import { deriveTurnsFromRequests, normalizeWorktreePath, resolveSessionStatus, STEP_DELTA_CAP_MS } from './metrics'
 import type {
   AgentProvider,
   DispatchNode,
@@ -19,8 +19,16 @@ import type {
   ParsedSessionFile,
   RelationEdge,
   SemanticMeta,
+  TurnTimingRecord,
 } from './model'
 import { resolveSemanticMeta } from './semantic-meta'
+import {
+  LLM_STEP_CAP_MS,
+  mergeIntervals,
+  subtractIntervals,
+  sumIntervalsMs,
+  type TimeInterval,
+} from './time-utils'
 import type {
   GateDto,
   RunGraphResponse,
@@ -37,7 +45,7 @@ import type { RuntimeBindingsSnapshot, StatusInterval } from '../worker/store/ru
 
 const WINDOW_PAD_MS = 300_000 // ±5 min overlap slack for heuristic matching
 const MAX_SEGMENTS_PER_LANE = 40
-const GAP_MERGE_MS = 60_000
+const SAME_KIND_TOUCH_MERGE_MS = 2_000
 export const SESSION_RUN_PREFIX = 'session:'
 
 export function isSessionRunId(runId: string): boolean {
@@ -127,7 +135,66 @@ interface LaneOwnData {
   wallMs: number
   activeMs: number
   waitMs: number
+  idleMs: number
+  rawSpanMs: number
   tokens: number
+}
+
+interface NodeIntervals {
+  active: TimeInterval[]
+  wait: TimeInterval[]
+}
+
+function summarizeIntervals(
+  activeInput: readonly TimeInterval[],
+  waitInput: readonly TimeInterval[],
+  startedAt: number | null,
+  endedAt: number | null
+): {
+  active: TimeInterval[]
+  wait: TimeInterval[]
+  busy: TimeInterval[]
+  activeMs: number
+  waitMs: number
+  wallMs: number
+  rawSpanMs: number
+  idleMs: number
+} {
+  const active = mergeIntervals(activeInput)
+  const wait = subtractIntervals(mergeIntervals(waitInput), active)
+  const busy = mergeIntervals([...active, ...wait])
+  const activeMs = Math.round(sumIntervalsMs(active))
+  const waitMs = Math.round(sumIntervalsMs(wait))
+  const wallMs = activeMs + waitMs
+  const rawSpanMs =
+    startedAt !== null && endedAt !== null ? Math.max(0, Math.round(endedAt - startedAt)) : wallMs
+  const idleMs = Math.max(0, rawSpanMs - wallMs)
+  return { active, wait, busy, activeMs, waitMs, wallMs, rawSpanMs, idleMs }
+}
+
+function intervalsToTimelineSegments(
+  active: readonly TimeInterval[],
+  wait: readonly TimeInterval[]
+): TimelineSegment[] {
+  const raw: TimelineSegment[] = []
+  for (const iv of active) {
+    if (iv.endMs > iv.startMs) raw.push({ kind: 'active', startMs: iv.startMs, endMs: iv.endMs })
+  }
+  for (const iv of wait) {
+    if (iv.endMs > iv.startMs) raw.push({ kind: 'wait', startMs: iv.startMs, endMs: iv.endMs })
+  }
+  if (raw.length === 0) return []
+  raw.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs)
+  const merged: TimelineSegment[] = []
+  for (const seg of raw) {
+    const prev = merged[merged.length - 1]
+    if (prev && prev.kind === seg.kind && seg.startMs <= prev.endMs + SAME_KIND_TOUCH_MERGE_MS) {
+      prev.endMs = Math.max(prev.endMs, seg.endMs)
+    } else {
+      merged.push({ kind: seg.kind, startMs: seg.startMs, endMs: Math.max(seg.startMs + 500, seg.endMs) })
+    }
+  }
+  return capSegments(merged)
 }
 
 function parseConfidenceFilter(
@@ -144,18 +211,20 @@ function buildSessionSegments(
   m: SessionMetrics,
   bindings: RuntimeBindingsSnapshot,
   nowMs: number,
-  fallbackStart: number | null,
   fallbackEnd: number | null
 ): TimelineSegment[] {
   const rtIntervals = bindings.intervalsBySession.get(file.session.sessionId)
   if (rtIntervals && rtIntervals.length > 0) {
-    return intervalsToSegments(rtIntervals, fallbackEnd ?? m.endedAt ?? nowMs)
+    const rtSegs = intervalsToSegments(rtIntervals, fallbackEnd ?? m.endedAt ?? nowMs)
+    if (rtSegs.length > 0) {
+      // Guard against synthetic/epoch-offset runtime timestamps far outside the session's real bounds
+      const refStart = m.startedAt
+      if (refStart === null || Math.abs(rtSegs[0].startMs - refStart) <= 86_400_000) {
+        return rtSegs
+      }
+    }
   }
-  if (m.segments.length > 0) return m.segments
-  if (fallbackStart !== null && fallbackEnd !== null && fallbackEnd > fallbackStart) {
-    return [{ kind: 'wait', startMs: fallbackStart, endMs: fallbackEnd }]
-  }
-  return []
+  return m.segments
 }
 
 function buildSubagentSubtree(
@@ -170,6 +239,7 @@ function buildSubagentSubtree(
     getMetrics: (f: ParsedSessionFile) => SessionMetrics
     edges: RelationEdge[]
     laneOwnData: Map<string, LaneOwnData>
+    nodeIntervals: Map<string, NodeIntervals>
     onSubagent: () => void
   }
 ): TreeNodeDto[] {
@@ -183,7 +253,7 @@ function buildSubagentSubtree(
     const m = ctx.getMetrics(f)
     const nodeId = `sub:${f.provider}:${f.session.sessionId}`
     const wsNorm = normalizeWorktreePath(f.session.cwd)
-    const ownSegs = buildSessionSegments(f, m, ctx.bindings, ctx.nowMs, m.startedAt, m.endedAt)
+    const ownSegs = buildSessionSegments(f, m, ctx.bindings, ctx.nowMs, m.endedAt)
     ctx.laneOwnData.set(nodeId, {
       segments: ownSegs,
       agent: f.provider.toUpperCase(),
@@ -193,13 +263,14 @@ function buildSubagentSubtree(
       wallMs: m.wallMs,
       activeMs: m.activeMs,
       waitMs: m.waitMs,
+      idleMs: m.idleMs,
+      rawSpanMs: m.rawSpanMs,
       tokens: m.tokens,
     })
     ctx.edges.push({ from: parentNodeId, to: nodeId, type: 'subagent', confidence: 'exact' })
     const nested = buildSubagentSubtree(f.session.sessionId, nodeId, visited, depth + 1, ctx)
     const totalTokens = m.tokens + nested.reduce((a, c) => a + c.tokens, 0)
     const totalReqs = m.requestCount + nested.reduce((a, c) => a + c.requestCount, 0)
-    const totalActiveMs = m.activeMs + nested.reduce((a, c) => a + c.activeMs, 0)
     const starts = nested.map((c) => c.startedAt).filter((x): x is number => x !== null)
     const ends = nested.map((c) => c.endedAt).filter((x): x is number => x !== null)
     const startedAt =
@@ -218,9 +289,17 @@ function buildSubagentSubtree(
         : ends.length > 0
           ? Math.max(...ends)
           : null
-    const ownSpan = startedAt !== null && endedAt !== null ? Math.max(0, endedAt - startedAt) : 0
-    const wallMs = Math.max(ownSpan, totalActiveMs, m.wallMs, nested.reduce((a, c) => Math.max(a, c.wallMs), 0))
-    const waitMs = Math.max(0, wallMs - totalActiveMs)
+    const combinedActive: TimeInterval[] = [...m.activeIntervals]
+    const combinedWait: TimeInterval[] = [...m.waitIntervals]
+    for (const ch of nested) {
+      const chIv = ctx.nodeIntervals.get(ch.id)
+      if (chIv) {
+        combinedActive.push(...chIv.active)
+        combinedWait.push(...chIv.wait)
+      }
+    }
+    const timing = summarizeIntervals(combinedActive, combinedWait, startedAt, endedAt)
+    ctx.nodeIntervals.set(nodeId, { active: timing.active, wait: timing.wait })
     const node: TreeNodeDto = {
       id: nodeId,
       parentId: parentNodeId,
@@ -238,9 +317,11 @@ function buildSubagentSubtree(
       deps: [],
       startedAt,
       endedAt,
-      wallMs,
-      activeMs: totalActiveMs,
-      waitMs,
+      wallMs: timing.wallMs,
+      activeMs: timing.activeMs,
+      waitMs: timing.waitMs,
+      idleMs: timing.idleMs,
+      rawSpanMs: timing.rawSpanMs,
       tokens: totalTokens,
       requestCount: totalReqs,
       sessionId: f.session.sessionId,
@@ -285,12 +366,10 @@ function collectTimelineLanes(
       const wallMs = own ? own.wallMs : node.wallMs
       const activeMs = own ? own.activeMs : node.activeMs
       const waitMs = own ? own.waitMs : node.waitMs
+      const idleMs = own ? own.idleMs : (node.idleMs ?? 0)
+      const rawSpanMs = own ? own.rawSpanMs : (node.rawSpanMs ?? wallMs)
       const tokens = own ? own.tokens : node.tokens
-      const segs =
-        own?.segments ??
-        (startedAt !== null && endedAt !== null && endedAt > startedAt
-          ? [{ kind: 'wait' as const, startMs: startedAt, endMs: endedAt }]
-          : [])
+      const segs = own ? own.segments : []
       const agent = own?.agent ?? (node.provider ? node.provider.toUpperCase() : 'TASK')
       const worktree = own?.worktree ?? shortWorkspaceLabel(node.workspacePath)
 
@@ -319,6 +398,8 @@ function collectTimelineLanes(
         wallMs,
         activeMs,
         waitMs,
+        idleMs,
+        rawSpanMs,
         tokens,
         segments: segs,
         deps: node.deps,
@@ -359,19 +440,82 @@ interface SessionMetrics {
   activeMs: number
   wallMs: number
   waitMs: number
+  idleMs: number
+  rawSpanMs: number
   startedAt: number | null
   endedAt: number | null
   primaryModel: string | null
+  activeIntervals: TimeInterval[]
+  waitIntervals: TimeInterval[]
   segments: TimelineSegment[]
+}
+
+function allocateTurnIntervals(
+  turn: TurnTimingRecord,
+  reqActive: readonly TimeInterval[]
+): NodeIntervals {
+  const tStart = turn.startedAt
+  const tEnd = turn.endedAt
+  if (!Number.isFinite(tStart) || !Number.isFinite(tEnd)) return { active: [], wait: [] }
+  if (tEnd <= tStart) {
+    const activeDur = Math.max(0, turn.llmMs) + Math.max(0, turn.toolMs)
+    return activeDur > 0
+      ? { active: [{ startMs: tStart, endMs: tStart + activeDur }], wait: [] }
+      : { active: [], wait: [] }
+  }
+
+  // When a turn has explicit LLM/tool work and zero in-turn wait, the entire turn is active work.
+  if ((turn.llmMs > 0 || turn.toolMs > 0) && turn.inTurnWaitMs <= 0) {
+    return { active: [{ startMs: tStart, endMs: tEnd }], wait: [] }
+  }
+
+  const clampedReq: TimeInterval[] = []
+  for (const iv of reqActive) {
+    if (iv.endMs <= tStart || iv.startMs >= tEnd) continue
+    const s = Math.max(tStart, iv.startMs)
+    const e = Math.min(tEnd, iv.endMs)
+    if (e > s) clampedReq.push({ startMs: s, endMs: e })
+  }
+
+  const activeList: TimeInterval[] = mergeIntervals(clampedReq)
+  const reportedActiveTarget = Math.max(0, turn.llmMs) + Math.max(0, turn.toolMs)
+  if (activeList.length === 0 && reportedActiveTarget > 0) {
+    activeList.push({ startMs: tStart, endMs: Math.min(tEnd, tStart + reportedActiveTarget) })
+  }
+
+  const gaps = subtractIntervals([{ startMs: tStart, endMs: tEnd }], activeList)
+  const waitList: TimeInterval[] = []
+
+  // Allocate reported LLM/tool execution budget across intra-turn gaps so active work isn't miscounted as wait.
+  let extraActiveBudget = Math.max(0, reportedActiveTarget - sumIntervalsMs(activeList))
+  for (const gap of gaps) {
+    const gLen = gap.endMs - gap.startMs
+    if (extraActiveBudget > 0) {
+      if (gLen <= extraActiveBudget) {
+        activeList.push(gap)
+        extraActiveBudget -= gLen
+      } else {
+        const splitAt = gap.startMs + extraActiveBudget
+        activeList.push({ startMs: gap.startMs, endMs: splitAt })
+        waitList.push({ startMs: splitAt, endMs: gap.endMs })
+        extraActiveBudget = 0
+      }
+    } else {
+      waitList.push(gap)
+    }
+  }
+
+  const mergedActive = mergeIntervals(activeList)
+  const mergedWait = subtractIntervals(mergeIntervals(waitList), mergedActive)
+  return { active: mergedActive, wait: mergedWait }
 }
 
 function computeSessionMetrics(file: ParsedSessionFile): SessionMetrics {
   let tokens = 0
-  let activeMs = 0
   let startedAt = file.session.startedAt
   let endedAt = file.session.endedAt
   const modelCounts = new Map<string, number>()
-  const rawSegs: TimelineSegment[] = []
+  const reqActiveIntervals: TimeInterval[] = []
 
   const sortedReqs = [...file.requests].sort((a, b) => a.timestamp - b.timestamp)
   for (const r of sortedReqs) {
@@ -381,14 +525,13 @@ function computeSessionMetrics(file: ParsedSessionFile): SessionMetrics {
       typeof r.durationMs === 'number' && r.durationMs > 0
         ? r.durationKind === 'step_delta'
           ? Math.min(r.durationMs, STEP_DELTA_CAP_MS)
-          : r.durationMs
+          : Math.min(r.durationMs, LLM_STEP_CAP_MS)
         : 1000
-    activeMs += r.durationMs && r.durationMs > 0 ? dur : 0
     const segStart = Math.max(0, r.timestamp - dur)
     const segEnd = Math.max(segStart + 500, r.timestamp)
-    rawSegs.push({ kind: 'active', startMs: segStart, endMs: segEnd })
-    if (startedAt === null || r.timestamp < startedAt) startedAt = r.timestamp
-    if (endedAt === null || r.timestamp > endedAt) endedAt = r.timestamp
+    reqActiveIntervals.push({ startMs: segStart, endMs: segEnd })
+    if (startedAt === null || segStart < startedAt) startedAt = segStart
+    if (endedAt === null || segEnd > endedAt) endedAt = segEnd
   }
 
   let primaryModel: string | null = file.session.models[0] ?? null
@@ -400,60 +543,33 @@ function computeSessionMetrics(file: ParsedSessionFile): SessionMetrics {
     }
   }
 
-  const wallMs = startedAt !== null && endedAt !== null ? Math.max(endedAt - startedAt, activeMs) : activeMs
-  const waitMs = Math.max(0, wallMs - activeMs)
+  const turns = file.turns && file.turns.length > 0 ? file.turns : deriveTurnsFromRequests(sortedReqs)
+  const allActive: TimeInterval[] = []
+  const allWait: TimeInterval[] = []
+  for (const t of turns) {
+    if (startedAt === null || t.startedAt < startedAt) startedAt = t.startedAt
+    if (endedAt === null || t.endedAt > endedAt) endedAt = t.endedAt
+    const alloc = allocateTurnIntervals(t, reqActiveIntervals)
+    allActive.push(...alloc.active)
+    allWait.push(...alloc.wait)
+  }
+
+  const timing = summarizeIntervals(allActive, allWait, startedAt, endedAt)
   return {
     tokens,
     requestCount: sortedReqs.length,
-    activeMs,
-    wallMs,
-    waitMs,
+    activeMs: timing.activeMs,
+    wallMs: timing.wallMs,
+    waitMs: timing.waitMs,
+    idleMs: timing.idleMs,
+    rawSpanMs: timing.rawSpanMs,
     startedAt,
     endedAt,
     primaryModel,
-    segments: mergeAndFillSegments(rawSegs, startedAt, endedAt),
+    activeIntervals: timing.active,
+    waitIntervals: timing.wait,
+    segments: intervalsToTimelineSegments(timing.active, timing.wait),
   }
-}
-
-function mergeAndFillSegments(
-  input: TimelineSegment[],
-  boundsStart: number | null,
-  boundsEnd: number | null
-): TimelineSegment[] {
-  if (input.length === 0) {
-    if (boundsStart !== null && boundsEnd !== null && boundsEnd > boundsStart) {
-      return [{ kind: 'wait', startMs: boundsStart, endMs: boundsEnd }]
-    }
-    return []
-  }
-  const sorted = [...input].sort((a, b) => a.startMs - b.startMs)
-  const merged: TimelineSegment[] = []
-  for (const seg of sorted) {
-    const prev = merged[merged.length - 1]
-    if (prev && prev.kind === seg.kind && seg.startMs <= prev.endMs + GAP_MERGE_MS) {
-      prev.endMs = Math.max(prev.endMs, seg.endMs)
-    } else {
-      merged.push({ kind: seg.kind, startMs: seg.startMs, endMs: Math.max(seg.startMs + 500, seg.endMs) })
-    }
-  }
-  const filled: TimelineSegment[] = []
-  if (boundsStart !== null && boundsStart + GAP_MERGE_MS < merged[0].startMs) {
-    filled.push({ kind: 'wait', startMs: boundsStart, endMs: merged[0].startMs })
-  }
-  for (let i = 0; i < merged.length; i++) {
-    const cur = merged[i]
-    if (i > 0) {
-      const prev = merged[i - 1]
-      if (cur.startMs > prev.endMs + GAP_MERGE_MS) {
-        filled.push({ kind: 'wait', startMs: prev.endMs, endMs: cur.startMs })
-      }
-    }
-    filled.push(cur)
-  }
-  if (boundsEnd !== null && boundsEnd > merged[merged.length - 1].endMs + GAP_MERGE_MS) {
-    filled.push({ kind: 'wait', startMs: merged[merged.length - 1].endMs, endMs: boundsEnd })
-  }
-  return capSegments(filled)
 }
 
 function capSegments(segs: TimelineSegment[]): TimelineSegment[] {
@@ -899,6 +1015,7 @@ export function buildRunGraph(
   let retryCount = 0
   const dispatchCounts = { exact: 0, inferred: 0, unlinked: 0 }
   const laneOwnData = new Map<string, LaneOwnData>()
+  const nodeIntervals = new Map<string, NodeIntervals>()
   const subagentCtx = {
     lookup,
     bindings,
@@ -906,6 +1023,7 @@ export function buildRunGraph(
     getMetrics,
     edges,
     laneOwnData,
+    nodeIntervals,
     onSubagent: () => {
       subagentCount++
     },
@@ -1119,31 +1237,72 @@ export function buildRunGraph(
       const effStart = dStart ?? m?.startedAt ?? null
       const effEnd = dEnd ?? m?.endedAt ?? null
       const ownTokens = m?.tokens ?? 0
-      const ownActiveMs = m?.activeMs ?? 0
-      const ownWallMs =
-        effStart !== null && effEnd !== null
-          ? Math.max(effEnd - effStart, ownActiveMs)
-          : m?.wallMs ?? ownActiveMs
-      const ownWaitMs = Math.max(0, ownWallMs - ownActiveMs)
-      const activeMs = ownActiveMs + subagents.reduce((a, c) => a + c.activeMs, 0)
-      const wallMs =
-        effStart !== null && effEnd !== null
-          ? Math.max(effEnd - effStart, activeMs)
-          : m?.wallMs ?? activeMs
-      const waitMs = Math.max(0, wallMs - activeMs)
 
-      // Prefer real runtime status intervals over derived request bursts
+      // Prefer real runtime status intervals when plausibly aligned with dispatch/session timestamps
       const rtIntervals =
         (w?.agentTerminalHandle ? bindings.intervalsByTerminal.get(w.agentTerminalHandle) : undefined) ??
         (linked.linkedSessionId ? bindings.intervalsBySession.get(linked.linkedSessionId) : undefined)
+      const rtSegs =
+        rtIntervals && rtIntervals.length > 0 ? intervalsToSegments(rtIntervals, effEnd ?? nowMs) : []
+      const refStartForRt = m?.startedAt ?? effStart
+      const usableRtSegs =
+        rtSegs.length > 0 && (refStartForRt === null || Math.abs(rtSegs[0].startMs - refStartForRt) <= 86_400_000)
+          ? rtSegs
+          : []
+
+      let ownActiveIvs: TimeInterval[] = []
+      let ownWaitIvs: TimeInterval[] = []
+      if (!isSharedFollowUp && m) {
+        ownActiveIvs = [...m.activeIntervals]
+        ownWaitIvs = [...m.waitIntervals]
+        if (wd?.waitingOnHuman && effStart !== null && effEnd !== null && effEnd > effStart) {
+          ownWaitIvs.push({ startMs: effStart, endMs: effEnd })
+        }
+      } else if (!isSharedFollowUp && usableRtSegs.length > 0) {
+        for (const s of usableRtSegs) {
+          if (s.kind === 'active') ownActiveIvs.push({ startMs: s.startMs, endMs: s.endMs })
+          else ownWaitIvs.push({ startMs: s.startMs, endMs: s.endMs })
+        }
+      } else if (!isSharedFollowUp && !linked.file && effStart !== null && effEnd !== null && effEnd > effStart) {
+        // Unlinked dispatch with no session log: retain its dispatch window as wait visibility
+        ownWaitIvs.push({ startMs: effStart, endMs: effEnd })
+      }
+
+      const ownTiming = summarizeIntervals(ownActiveIvs, ownWaitIvs, effStart, effEnd)
+      const combinedActive: TimeInterval[] = [...ownTiming.active]
+      const combinedWait: TimeInterval[] = [...ownTiming.wait]
+      for (const ch of subagents) {
+        const chIv = nodeIntervals.get(ch.id)
+        if (chIv) {
+          combinedActive.push(...chIv.active)
+          combinedWait.push(...chIv.wait)
+        }
+      }
+      const subStarts = subagents.map((c) => c.startedAt).filter((x): x is number => x !== null)
+      const subEnds = subagents.map((c) => c.endedAt).filter((x): x is number => x !== null)
+      const nodeStart =
+        effStart !== null
+          ? subStarts.length > 0
+            ? Math.min(effStart, ...subStarts)
+            : effStart
+          : subStarts.length > 0
+            ? Math.min(...subStarts)
+            : null
+      const nodeEnd =
+        effEnd !== null
+          ? subEnds.length > 0
+            ? Math.max(effEnd, ...subEnds)
+            : effEnd
+          : subEnds.length > 0
+            ? Math.max(...subEnds)
+            : null
+      const nodeTiming = summarizeIntervals(combinedActive, combinedWait, nodeStart, nodeEnd)
+      nodeIntervals.set(nodeId, { active: nodeTiming.active, wait: nodeTiming.wait })
+
       const segs =
-        rtIntervals && rtIntervals.length > 0
-          ? intervalsToSegments(rtIntervals, effEnd ?? nowMs)
-          : !isSharedFollowUp && m && m.segments.length > 0
-            ? m.segments
-            : effStart !== null && effEnd !== null && effEnd > effStart
-              ? [{ kind: 'wait' as const, startMs: effStart, endMs: effEnd }]
-              : []
+        !isSharedFollowUp && usableRtSegs.length > 0
+          ? usableRtSegs
+          : intervalsToTimelineSegments(ownTiming.active, ownTiming.wait)
 
       const resolvedProvider = linked.file?.provider ?? providerHint ?? undefined
       laneOwnData.set(nodeId, {
@@ -1152,9 +1311,11 @@ export function buildRunGraph(
         worktree: shortWorkspaceLabel(wsPath ?? normalizeWorktreePath(linked.file?.session.cwd)),
         startedAt: effStart,
         endedAt: effEnd,
-        wallMs: ownWallMs,
-        activeMs: ownActiveMs,
-        waitMs: ownWaitMs,
+        wallMs: ownTiming.wallMs,
+        activeMs: ownTiming.activeMs,
+        waitMs: ownTiming.waitMs,
+        idleMs: ownTiming.idleMs,
+        rawSpanMs: ownTiming.rawSpanMs,
         tokens: ownTokens,
       })
 
@@ -1178,11 +1339,13 @@ export function buildRunGraph(
         followUpOf: followUpOf ? `disp:${followUpOf}` : null,
         retryOf: retryOf ? `disp:${retryOf}` : null,
         deps: [],
-        startedAt: effStart,
-        endedAt: effEnd,
-        wallMs,
-        activeMs,
-        waitMs,
+        startedAt: nodeStart,
+        endedAt: nodeEnd,
+        wallMs: nodeTiming.wallMs,
+        activeMs: nodeTiming.activeMs,
+        waitMs: nodeTiming.waitMs,
+        idleMs: nodeTiming.idleMs,
+        rawSpanMs: nodeTiming.rawSpanMs,
         tokens,
         requestCount,
         sessionId: linked.linkedSessionId,
@@ -1278,15 +1441,35 @@ export function buildRunGraph(
         }
         node.tokens = ch.reduce((a, c) => a + c.tokens, 0)
         node.requestCount = ch.reduce((a, c) => a + c.requestCount, 0)
-        node.activeMs = ch.reduce((a, c) => a + c.activeMs, 0)
-        const ownWall =
-          node.startedAt !== null && node.endedAt !== null ? Math.max(0, node.endedAt - node.startedAt) : 0
-        node.wallMs = Math.max(ownWall, node.activeMs, ch.reduce((a, c) => Math.max(a, c.wallMs), 0))
-        node.waitMs = Math.max(0, node.wallMs - node.activeMs)
+        const combinedActive: TimeInterval[] = []
+        const combinedWait: TimeInterval[] = []
+        for (const c of ch) {
+          const cIv = nodeIntervals.get(c.id)
+          if (cIv) {
+            combinedActive.push(...cIv.active)
+            combinedWait.push(...cIv.wait)
+          }
+        }
+        const timing = summarizeIntervals(combinedActive, combinedWait, node.startedAt, node.endedAt)
+        nodeIntervals.set(node.id, { active: timing.active, wait: timing.wait })
+        node.activeMs = timing.activeMs
+        node.waitMs = timing.waitMs
+        node.wallMs = timing.wallMs
+        node.idleMs = timing.idleMs
+        node.rawSpanMs = timing.rawSpanMs
         node.confidence = worstOrBestConfidence(ch)
       } else if (node.startedAt !== null && node.endedAt !== null) {
-        node.wallMs = Math.max(0, node.endedAt - node.startedAt)
-        node.waitMs = node.wallMs
+        const rawSpan = Math.max(0, Math.round(node.endedAt - node.startedAt))
+        nodeIntervals.set(node.id, { active: [], wait: [] })
+        node.activeMs = 0
+        node.waitMs = 0
+        node.wallMs = 0
+        node.idleMs = rawSpan
+        node.rawSpanMs = rawSpan
+      } else {
+        nodeIntervals.set(node.id, { active: [], wait: [] })
+        node.idleMs = 0
+        node.rawSpanMs = 0
       }
     }
   }
@@ -1419,16 +1602,18 @@ export function buildRunGraph(
         coordMetrics.endedAt !== null && runNode.endedAt !== null
           ? Math.max(coordMetrics.endedAt, runNode.endedAt)
           : coordMetrics.endedAt ?? runNode.endedAt
-      const coordSegs = buildSessionSegments(coordFile, coordMetrics, bindings, nowMs, coordMetrics.startedAt, coordMetrics.endedAt)
+      const coordSegs = buildSessionSegments(coordFile, coordMetrics, bindings, nowMs, coordMetrics.endedAt)
       laneOwnData.set(runNode.id, {
         segments: coordSegs,
         agent: coordFile.provider.toUpperCase(),
         worktree: shortWorkspaceLabel(normalizeWorktreePath(coordFile.session.cwd) ?? runNode.workspacePath),
-        startedAt: cStart,
-        endedAt: cEnd,
-        wallMs: cStart !== null && cEnd !== null ? Math.max(0, cEnd - cStart) : Math.max(coordMetrics.wallMs, runNode.wallMs),
+        startedAt: coordMetrics.startedAt ?? cStart,
+        endedAt: coordMetrics.endedAt ?? cEnd,
+        wallMs: coordMetrics.wallMs,
         activeMs: coordMetrics.activeMs,
-        waitMs: cStart !== null && cEnd !== null ? Math.max(0, cEnd - cStart - coordMetrics.activeMs) : coordMetrics.waitMs,
+        waitMs: coordMetrics.waitMs,
+        idleMs: coordMetrics.idleMs,
+        rawSpanMs: coordMetrics.rawSpanMs,
         tokens: coordMetrics.tokens,
       })
       attributedSessionFiles.add(coordFile.filePath)
@@ -1439,12 +1624,14 @@ export function buildRunGraph(
         1,
         subagentCtx
       )
+      const prevRunIvs = nodeIntervals.get(runNode.id) ?? { active: [], wait: [] }
+      const mergedRunActive: TimeInterval[] = [...prevRunIvs.active, ...coordMetrics.activeIntervals]
+      const mergedRunWait: TimeInterval[] = [...prevRunIvs.wait, ...coordMetrics.waitIntervals]
       if (coordSubagents.length > 0) {
         runNode.children.push(...coordSubagents)
         runNode.children.sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity))
         const subTokens = coordSubagents.reduce((a, c) => a + c.tokens, 0)
         const subReqs = coordSubagents.reduce((a, c) => a + c.requestCount, 0)
-        const subActive = coordSubagents.reduce((a, c) => a + c.activeMs, 0)
         const subStarts = coordSubagents.map((c) => c.startedAt).filter((x): x is number => x !== null)
         const subEnds = coordSubagents.map((c) => c.endedAt).filter((x): x is number => x !== null)
         if (subStarts.length > 0) {
@@ -1457,12 +1644,23 @@ export function buildRunGraph(
         }
         runNode.tokens += subTokens
         runNode.requestCount += subReqs
-        runNode.activeMs += subActive
-        const ownWall =
-          runNode.startedAt !== null && runNode.endedAt !== null ? Math.max(0, runNode.endedAt - runNode.startedAt) : 0
-        runNode.wallMs = Math.max(ownWall, runNode.wallMs, runNode.activeMs)
-        runNode.waitMs = Math.max(0, runNode.wallMs - runNode.activeMs)
+        for (const ch of coordSubagents) {
+          const chIv = nodeIntervals.get(ch.id)
+          if (chIv) {
+            mergedRunActive.push(...chIv.active)
+            mergedRunWait.push(...chIv.wait)
+          }
+        }
       }
+      if (cStart !== null) runNode.startedAt = runNode.startedAt === null ? cStart : Math.min(runNode.startedAt, cStart)
+      if (cEnd !== null) runNode.endedAt = runNode.endedAt === null ? cEnd : Math.max(runNode.endedAt, cEnd)
+      const runTiming = summarizeIntervals(mergedRunActive, mergedRunWait, runNode.startedAt, runNode.endedAt)
+      nodeIntervals.set(runNode.id, { active: runTiming.active, wait: runTiming.wait })
+      runNode.activeMs = runTiming.activeMs
+      runNode.waitMs = runTiming.waitMs
+      runNode.wallMs = runTiming.wallMs
+      runNode.idleMs = runTiming.idleMs
+      runNode.rawSpanMs = runTiming.rawSpanMs
     }
   } else if (resolvedRunProvider) {
     runNode.provider = resolvedRunProvider
@@ -1480,12 +1678,11 @@ export function buildRunGraph(
   }
 
   if (!laneOwnData.has(runNode.id)) {
-    // Synthetic wait envelope so the root Run lane never inflates active concurrency
+    // Synthetic non-idle envelope (never fills completely idle gaps as wait and never inflates active concurrency)
+    const runIvs = nodeIntervals.get(runNode.id)
+    const busyBlocks = runIvs ? mergeIntervals([...runIvs.active, ...runIvs.wait]) : []
     laneOwnData.set(runNode.id, {
-      segments:
-        runNode.startedAt !== null && runNode.endedAt !== null && runNode.endedAt > runNode.startedAt
-          ? [{ kind: 'wait', startMs: runNode.startedAt, endMs: runNode.endedAt }]
-          : [],
+      segments: capSegments(busyBlocks.map((b) => ({ kind: 'wait' as const, startMs: b.startMs, endMs: b.endMs }))),
       agent: runNode.provider ? runNode.provider.toUpperCase() : 'ORCA',
       worktree: shortWorkspaceLabel(runNode.workspacePath),
       startedAt: runNode.startedAt,
@@ -1493,6 +1690,8 @@ export function buildRunGraph(
       wallMs: runNode.wallMs,
       activeMs: runNode.activeMs,
       waitMs: runNode.waitMs,
+      idleMs: runNode.idleMs ?? 0,
+      rawSpanMs: runNode.rawSpanMs ?? runNode.wallMs,
       tokens: runNode.tokens,
     })
   }
@@ -1549,6 +1748,8 @@ export function buildRunGraph(
       wallMs: runNode.wallMs,
       activeMs: runNode.activeMs,
       waitMs: runNode.waitMs,
+      idleMs: runNode.idleMs ?? 0,
+      rawSpanMs: runNode.rawSpanMs ?? runNode.wallMs,
     },
     tree: filteredTree,
     timeline,
@@ -1581,12 +1782,13 @@ export function buildSessionSubagentGraph(
 
   const edges: RelationEdge[] = []
   const laneOwnData = new Map<string, LaneOwnData>()
+  const nodeIntervals = new Map<string, NodeIntervals>()
   let subagentCount = 0
 
   const rootNodeId = `run:${SESSION_RUN_PREFIX}${rootSessionId}`
   const rootMetrics = getMetrics(rootFile)
   const rootWs = normalizeWorktreePath(rootFile.session.cwd)
-  const rootSegs = buildSessionSegments(rootFile, rootMetrics, bindings, nowMs, rootMetrics.startedAt, rootMetrics.endedAt)
+  const rootSegs = buildSessionSegments(rootFile, rootMetrics, bindings, nowMs, rootMetrics.endedAt)
   laneOwnData.set(rootNodeId, {
     segments: rootSegs,
     agent: rootFile.provider.toUpperCase(),
@@ -1596,6 +1798,8 @@ export function buildSessionSubagentGraph(
     wallMs: rootMetrics.wallMs,
     activeMs: rootMetrics.activeMs,
     waitMs: rootMetrics.waitMs,
+    idleMs: rootMetrics.idleMs,
+    rawSpanMs: rootMetrics.rawSpanMs,
     tokens: rootMetrics.tokens,
   })
 
@@ -1611,6 +1815,7 @@ export function buildSessionSubagentGraph(
       getMetrics,
       edges,
       laneOwnData,
+      nodeIntervals,
       onSubagent: () => {
         subagentCount++
       },
@@ -1638,10 +1843,16 @@ export function buildSessionSubagentGraph(
         : null
   const totalTokens = rootMetrics.tokens + subagents.reduce((a, c) => a + c.tokens, 0)
   const totalReqs = rootMetrics.requestCount + subagents.reduce((a, c) => a + c.requestCount, 0)
-  const totalActiveMs = rootMetrics.activeMs + subagents.reduce((a, c) => a + c.activeMs, 0)
-  const ownSpan = startedAt !== null && endedAt !== null ? Math.max(0, endedAt - startedAt) : 0
-  const wallMs = Math.max(ownSpan, totalActiveMs, rootMetrics.wallMs, subagents.reduce((a, c) => Math.max(a, c.wallMs), 0))
-  const waitMs = Math.max(0, wallMs - totalActiveMs)
+  const combinedActive: TimeInterval[] = [...rootMetrics.activeIntervals]
+  const combinedWait: TimeInterval[] = [...rootMetrics.waitIntervals]
+  for (const ch of subagents) {
+    const chIv = nodeIntervals.get(ch.id)
+    if (chIv) {
+      combinedActive.push(...chIv.active)
+      combinedWait.push(...chIv.wait)
+    }
+  }
+  const runTiming = summarizeIntervals(combinedActive, combinedWait, startedAt, endedAt)
   const rootTitle = formatSessionRootTitle(rootFile)
 
   const runNode: TreeNodeDto = {
@@ -1661,9 +1872,11 @@ export function buildSessionSubagentGraph(
     deps: [],
     startedAt,
     endedAt,
-    wallMs,
-    activeMs: totalActiveMs,
-    waitMs,
+    wallMs: runTiming.wallMs,
+    activeMs: runTiming.activeMs,
+    waitMs: runTiming.waitMs,
+    idleMs: runTiming.idleMs,
+    rawSpanMs: runTiming.rawSpanMs,
     tokens: totalTokens,
     requestCount: totalReqs,
     sessionId: rootSessionId,
@@ -1714,6 +1927,8 @@ export function buildSessionSubagentGraph(
       wallMs: runNode.wallMs,
       activeMs: runNode.activeMs,
       waitMs: runNode.waitMs,
+      idleMs: runNode.idleMs ?? 0,
+      rawSpanMs: runNode.rawSpanMs ?? runNode.wallMs,
     },
     tree: filteredTree,
     timeline,

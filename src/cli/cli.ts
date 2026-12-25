@@ -2,6 +2,7 @@
  * Standalone CLI for Orca Insighter (`bin/orca-insighter.mjs`).
  * Supports `--json` (machine-readable) and compact human/agent text summaries.
  */
+import { spawn } from 'node:child_process'
 import { normalizeDateRangePreset } from '../domain/activity'
 import { BEST_PRACTICE_PROMPT } from '../domain/best-practice-prompt'
 import { formatTokensCompact } from '../domain/metrics'
@@ -15,7 +16,10 @@ import type {
   RetroSubjectType,
   SessionsSort,
   StorageCleanupMode,
+  WebServerInfoResponse,
 } from '../protocol'
+import { InsighterWebServer } from '../web/server'
+import { OrcaCliCollector, type OpenBrowserTabResult } from '../worker/collectors/orca-cli'
 import { InsighterService, type CompactRunGraphResponse } from './runtime'
 
 const VALID_PROVIDERS = ['codex', 'agy', 'pi'] as const
@@ -41,6 +45,7 @@ Commands:
   requests                  Paginated per-request usage metrics (cost, tokensPerSec, context delta)
   space                     Git diff stats, source/test/doc breakdown & optional 2-level disk breakdown
   storage                   Global archive size & missing-workspace stats (supports --clean <mode>)
+  web                       Launch the local standalone widescreen web dashboard (127.0.0.1 only)
   prompt                    Print the recommended agent/coordinator best-practice prompt
   help                      Show this help message
 
@@ -72,6 +77,11 @@ Common Options:
   --disk                    Run du -d 2 -k for space command
   --clean <mode>            Clean archive (storage only): all|older_than_7d|older_than_30d|missing_workspaces
   --global-dir <path|none>  Override ~/.orca-insighter archive directory (use "none" to disable)
+  --port <n>                Bind port for web command (default: 0 ephemeral)
+  --no-open                 Do not automatically open the browser for web command
+  --orca                    Open standalone page directly inside Orca's embedded browser tab
+  --target <orca|external>  Open target for web command (default: external, or orca with --orca)
+  --host <addr>             Host for web command (only 127.0.0.1 / localhost permitted)
   --force                   Bypass caches and re-read
 `
 
@@ -83,7 +93,7 @@ interface ParsedArgs {
 function parseArgs(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = []
   const flags = new Map<string, string | boolean>()
-  const boolFlags = new Set(['json', 'disk', 'full', 'force', 'help', 'h', 'agent-prompt'])
+  const boolFlags = new Set(['json', 'disk', 'full', 'force', 'help', 'h', 'agent-prompt', 'no-open', 'orca'])
 
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]
@@ -160,9 +170,41 @@ function fmtDur(ms: number): string {
   return `${hr}h${min % 60 ? `${min % 60}m` : ''}`
 }
 
+function openUrlInDefaultBrowser(url: string): void {
+  try {
+    let cmd: string
+    let args: string[]
+    if (process.platform === 'darwin') {
+      cmd = 'open'
+      args = [url]
+    } else if (process.platform === 'win32') {
+      cmd = 'cmd'
+      args = ['/c', 'start', '', url]
+    } else {
+      cmd = 'xdg-open'
+      args = [url]
+    }
+    const child = spawn(cmd, args, { detached: true, stdio: 'ignore' })
+    child.on('error', () => {
+      // Non-fatal: URL is already printed to stdout
+    })
+    child.unref()
+  } catch {
+    // Non-fatal
+  }
+}
+
 export async function runCli(
   argv: readonly string[],
-  opts?: { service?: InsighterService; cwd?: string }
+  opts?: {
+    service?: InsighterService
+    cwd?: string
+    signal?: AbortSignal
+    stdoutWrite?: (chunk: string) => void
+    openBrowser?: (url: string) => void
+    openOrcaTab?: (url: string, originPrefix: string) => Promise<OpenBrowserTabResult>
+    webPollIntervalMs?: number
+  }
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const parsed = parseArgs(argv)
   const cmd = parsed.positionals[0] || 'help'
@@ -208,13 +250,17 @@ export async function runCli(
   const days = getInt(parsed.flags, 'days')
   const globalDirRaw = getStr(parsed.flags, 'global-dir')
 
-  const service =
-    opts?.service ??
-    new InsighterService({
-      defaultWorkspacePath: opts?.cwd ?? process.cwd(),
-      refreshTtlMs: 0,
-      ...(globalDirRaw ? { globalDataDir: globalDirRaw === 'none' ? null : globalDirRaw } : {}),
-    })
+  let cachedService: InsighterService | null = opts?.service ?? null
+  const getService = (): InsighterService => {
+    if (!cachedService) {
+      cachedService = new InsighterService({
+        defaultWorkspacePath: opts?.cwd ?? process.cwd(),
+        refreshTtlMs: 0,
+        ...(globalDirRaw ? { globalDataDir: globalDirRaw === 'none' ? null : globalDirRaw } : {}),
+      })
+    }
+    return cachedService
+  }
 
   const emit = (data: unknown, textFn: () => string) => ({
     exitCode: 0,
@@ -223,6 +269,152 @@ export async function runCli(
   })
 
   try {
+    if (cmd === 'web') {
+      const hostRaw = getStr(parsed.flags, 'host')
+      if (hostRaw) {
+        const normHost = hostRaw.toLowerCase()
+        if (normHost !== '127.0.0.1' && normHost !== 'localhost') {
+          return {
+            exitCode: 1,
+            stdout: '',
+            stderr: `Invalid --host "${hostRaw}". For security, the standalone web server only binds to 127.0.0.1.\n`,
+          }
+        }
+      }
+      const portRaw = getStr(parsed.flags, 'port')
+      let port = 0
+      if (portRaw !== undefined) {
+        const parsedPort = Number(portRaw)
+        if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+          return {
+            exitCode: 1,
+            stdout: '',
+            stderr: `Invalid --port "${portRaw}". Expected an integer between 0 and 65535.\n`,
+          }
+        }
+        port = parsedPort
+      }
+
+      const targetRaw = getStr(parsed.flags, 'target')
+      if (targetRaw && targetRaw !== 'orca' && targetRaw !== 'external') {
+        return {
+          exitCode: 1,
+          stdout: '',
+          stderr: `Invalid --target "${targetRaw}". Expected one of: orca, external\n`,
+        }
+      }
+      const openTarget: 'orca' | 'external' = targetRaw
+        ? (targetRaw as 'orca' | 'external')
+        : parsed.flags.get('orca') === true
+          ? 'orca'
+          : 'external'
+
+      const webService =
+        opts?.service ??
+        new InsighterService({
+          defaultWorkspacePath: workspacePath ?? opts?.cwd ?? process.cwd(),
+          defaultHistoryDays: days,
+          refreshTtlMs: 5_000,
+          ...(globalDirRaw ? { globalDataDir: globalDirRaw === 'none' ? null : globalDirRaw } : {}),
+        })
+
+      let webServer: InsighterWebServer | null = null
+      const getWebStatus = (): WebServerInfoResponse =>
+        webServer
+          ? webServer.getStatus()
+          : { running: false, url: null, port: null, startedAt: null, mode: 'cli' }
+
+      const dispatcher = webService.createRpcDispatcher({ getWebStatus })
+      webServer = new InsighterWebServer({
+        dispatcher,
+        mode: 'cli',
+        port,
+      })
+
+      const info = await webServer.start()
+      let pollTimer: ReturnType<typeof setInterval> | null = null
+      try {
+        const writeOut = opts?.stdoutWrite ?? ((chunk: string) => process.stdout.write(chunk))
+        if (asJson) {
+          writeOut(JSON.stringify(info, null, 2) + '\n')
+        } else {
+          writeOut(
+            `Orca Insighter standalone page running (127.0.0.1 only)\n` +
+              `URL: ${info.url}\n` +
+              `Press Ctrl+C to stop.\n`
+          )
+        }
+
+        const noOpen = parsed.flags.get('no-open') === true
+        if (!noOpen && info.url) {
+          if (openTarget === 'orca') {
+            const originPrefix = info.port ? `http://127.0.0.1:${info.port}/` : info.url
+            const openOrca =
+              opts?.openOrcaTab ??
+              ((url: string, prefix: string) =>
+                new OrcaCliCollector().openBrowserTab(url, {
+                  worktree: workspacePath ?? null,
+                  originPrefix: prefix,
+                }))
+            const tabRes = await openOrca(info.url, originPrefix)
+            if (!tabRes.ok) {
+              const opener = opts?.openBrowser ?? openUrlInDefaultBrowser
+              opener(info.url)
+            }
+          } else {
+            const opener = opts?.openBrowser ?? openUrlInDefaultBrowser
+            opener(info.url)
+          }
+        }
+
+        const pollMs = opts?.webPollIntervalMs ?? 15_000
+        let pollInFlight = false
+        pollTimer =
+          pollMs > 0
+            ? setInterval(() => {
+                if (pollInFlight) return
+                pollInFlight = true
+                void webService
+                  .pollForUpdates()
+                  .catch(() => {})
+                  .finally(() => {
+                    pollInFlight = false
+                  })
+              }, pollMs)
+            : null
+        if (pollTimer && typeof pollTimer.unref === 'function') {
+          pollTimer.unref()
+        }
+
+        await new Promise<void>((resolve) => {
+          let settled = false
+          const finish = () => {
+            if (settled) return
+            settled = true
+            process.removeListener('SIGINT', onSignal)
+            process.removeListener('SIGTERM', onSignal)
+            opts?.signal?.removeEventListener('abort', onSignal)
+            resolve()
+          }
+          const onSignal = () => finish()
+          if (opts?.signal?.aborted) {
+            finish()
+            return
+          }
+          process.once('SIGINT', onSignal)
+          process.once('SIGTERM', onSignal)
+          opts?.signal?.addEventListener('abort', onSignal, { once: true })
+        })
+      } finally {
+        if (pollTimer) {
+          clearInterval(pollTimer)
+        }
+        await webServer.stop()
+      }
+      return { exitCode: 0, stdout: '', stderr: '' }
+    }
+
+    const service = getService()
     switch (cmd) {
       case 'status': {
         const res = await service.getStatus(days)
@@ -508,10 +700,11 @@ export async function runCli(
           `  tokens=${formatTokensCompact(f.totalTokens)} cost=${f.estimatedCostUsd !== null ? formatUsdCompact(f.estimatedCostUsd) : '—'} cache=${f.cacheHitRate !== null ? `${(f.cacheHitRate * 100).toFixed(1)}%` : '—'} wall=${fmtDur(f.wallMs)} wait=${f.waitRatioPct !== null ? `${f.waitRatioPct.toFixed(1)}%` : '—'}`,
           `  links: exact=${report.subject.linkCounts.exact} inferred=${report.subject.linkCounts.inferred} unlinked=${report.subject.linkCounts.unlinked} | rework=${f.reworkTotal} toolErr=${f.toolErrorCount} compact=${f.compactionCount}`,
           `  code: files=${c.filesChanged} (+${c.insertions}/-${c.deletions}) commits=${c.commitsCount} [${c.attribution}]`,
-          `  findings (${report.findings.length}):`,
+          `  ${locale === 'en' ? 'notices' : '提醒'} (${report.findings.length}):`,
         ]
+        const noticeTag = locale === 'en' ? 'Notice' : '提醒'
         for (const item of report.findings.slice(0, 8)) {
-          lines.push(`    - [${item.severity.toUpperCase()}] ${item.title} (${item.impactText})`)
+          lines.push(`    - [${noticeTag}] ${item.title} (${item.impactText})`)
         }
         return { exitCode: 0, stdout: lines.join('\n') + '\n', stderr: '' }
       }

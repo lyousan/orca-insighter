@@ -52,6 +52,7 @@ function makeSessionFile(overrides: Partial<ParsedSessionFile> & { sessionId: st
       endedAt: baseTs + 300_000,
       ...overrides.session,
     },
+    ...(overrides.turns ? { turns: overrides.turns } : {}),
     requests: overrides.requests ?? [
       {
         requestId: `${overrides.provider}:${overrides.sessionId}:1`,
@@ -644,4 +645,350 @@ test('buildSessionSubagentGraph propagates parent subagentRoles onto child nodes
   const subLane = graph!.timeline.lanes.find((l) => l.nodeId === 'sub:agy:agy_c_role')
   assert.equal(subLane?.meta?.role, 'Flow UI Auditor')
   assertNoUndefinedValues(graph)
+})
+
+test('Flow excludes completely idle inter-turn gaps, preserves genuine in-turn wait, and counts overlapping subagent work', () => {
+  const baseMs = Date.parse('2026-12-25T04:00:00.000Z')
+  const MIN = 60_000
+  const HOUR = 3_600_000
+
+  // Scenario 1: Two turns separated by a 60-minute completely idle human break,
+  // with genuine 30s in-turn wait inside Turn 1 (LLM 30s + Tool 30s + in-turn wait 30s = 90s turn)
+  // and pure active work inside Turn 2 (LLM 40s + Tool 20s = 60s turn).
+  const rootBreak = makeSessionFile({
+    provider: 'codex',
+    sessionId: 'root_idle_break',
+    session: {
+      title: 'Two-turn session with 60m owner break',
+      startedAt: baseMs,
+      endedAt: baseMs + 90_000 + HOUR + 60_000,
+      cwd: '/workspace/demo-repo',
+    } as ParsedSessionFile['session'],
+    requests: [
+      {
+        requestId: 'r1',
+        provider: 'codex',
+        sessionId: 'root_idle_break',
+        timestamp: baseMs + 15_000,
+        model: 'gpt-5',
+        inputTokens: 1000,
+        outputTokens: 200,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        durationMs: 15_000,
+        durationKind: 'reported',
+        contextUsed: 5000,
+        summary: 't1-req1',
+      },
+      {
+        requestId: 'r2',
+        provider: 'codex',
+        sessionId: 'root_idle_break',
+        timestamp: baseMs + 90_000,
+        model: 'gpt-5',
+        inputTokens: 1000,
+        outputTokens: 200,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        durationMs: 15_000,
+        durationKind: 'reported',
+        contextUsed: 6000,
+        summary: 't1-req2',
+      },
+      {
+        requestId: 'r3',
+        provider: 'codex',
+        sessionId: 'root_idle_break',
+        timestamp: baseMs + 90_000 + HOUR + 40_000,
+        model: 'gpt-5',
+        inputTokens: 1000,
+        outputTokens: 200,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        durationMs: 40_000,
+        durationKind: 'reported',
+        contextUsed: 7000,
+        summary: 't2-req1',
+      },
+    ],
+    turns: [
+      {
+        startedAt: baseMs,
+        endedAt: baseMs + 90_000,
+        llmMs: 30_000,
+        toolMs: 30_000,
+        inTurnWaitMs: 30_000,
+        models: ['gpt-5'],
+      },
+      {
+        startedAt: baseMs + 90_000 + HOUR,
+        endedAt: baseMs + 90_000 + HOUR + 60_000,
+        llmMs: 40_000,
+        toolMs: 20_000,
+        inTurnWaitMs: 0,
+        models: ['gpt-5'],
+      },
+    ],
+  })
+
+  // Subagent runs ONLY during Turn 1 (completely idle during the 60m owner break)
+  const subDuringT1 = makeSessionFile({
+    provider: 'codex',
+    sessionId: 'sub_t1_only',
+    session: {
+      parentSessionId: 'root_idle_break',
+      startedAt: baseMs + 20_000,
+      endedAt: baseMs + 50_000,
+      cwd: '/workspace/demo-repo',
+    } as ParsedSessionFile['session'],
+    requests: [
+      {
+        requestId: 'sr1',
+        provider: 'codex',
+        sessionId: 'sub_t1_only',
+        timestamp: baseMs + 50_000,
+        model: 'gpt-5',
+        inputTokens: 500,
+        outputTokens: 100,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        durationMs: 30_000,
+        durationKind: 'reported',
+        contextUsed: 2000,
+        summary: 'sub-work',
+      },
+    ],
+    turns: [
+      {
+        startedAt: baseMs + 20_000,
+        endedAt: baseMs + 50_000,
+        llmMs: 30_000,
+        toolMs: 0,
+        inTurnWaitMs: 0,
+        models: ['gpt-5'],
+      },
+    ],
+  })
+
+  const g1 = buildSessionSubagentGraph('root_idle_break', [rootBreak, subDuringT1], new RuntimeTracker().snapshot(), 'all', baseMs + 2 * HOUR)
+  assert.ok(g1)
+  assert.equal(g1!.summary.idleMs, HOUR, '60-minute completely idle break must be excluded as idleMs')
+  assert.equal(g1!.summary.wallMs, 150_000, 'effective wallMs = 90s (Turn 1) + 60s (Turn 2) = 150s')
+  // Root active is [0..45s]+[75..90s] (60s) + Turn 2 (60s), and subagent [20..50s] adds 5s active over [45..50s]
+  assert.equal(g1!.summary.activeMs, 125_000, 'run activeMs = 65s (Turn 1 union with subagent) + 60s (Turn 2) = 125s')
+  assert.equal(g1!.summary.waitMs, 25_000, 'only genuine 25s non-overlapping in-turn wait counts as run waitMs')
+  assert.equal(g1!.summary.rawSpanMs, 150_000 + HOUR)
+
+  // Verify NO segment spans the 60m completely idle gap, and root own lane keeps its exact 60s+60s active / 30s wait
+  const rootLane = g1!.timeline.lanes.find((l) => l.nodeId === 'run:session:root_idle_break')!
+  assert.equal(rootLane.idleMs, HOUR)
+  assert.equal(rootLane.activeMs, 120_000)
+  assert.equal(rootLane.waitMs, 30_000)
+  const gapStart = baseMs + 90_000
+  const gapEnd = baseMs + 90_000 + HOUR
+  assert.ok(
+    !rootLane.segments.some((s) => s.startMs < gapEnd && s.endMs > gapStart),
+    'no segment should span the completely idle inter-turn gap'
+  )
+  assert.ok(
+    rootLane.segments.some((s) => s.kind === 'wait' && s.startMs >= baseMs && s.endMs <= gapStart),
+    'genuine in-turn wait inside Turn 1 must still emit a wait segment'
+  )
+  assertNoUndefinedValues(g1)
+
+  // Scenario 2: Overlapping subagent running while root is between turns MUST NOT be treated as idle
+  const rootWithOverlap = makeSessionFile({
+    provider: 'codex',
+    sessionId: 'root_overlap',
+    session: {
+      startedAt: baseMs,
+      endedAt: baseMs + 10 * MIN,
+      cwd: '/workspace/demo-repo',
+    } as ParsedSessionFile['session'],
+    requests: [
+      {
+        requestId: 'ro1',
+        provider: 'codex',
+        sessionId: 'root_overlap',
+        timestamp: baseMs + 2 * MIN,
+        model: 'gpt-5',
+        inputTokens: 1000,
+        outputTokens: 200,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        durationMs: 2 * MIN,
+        durationKind: 'reported',
+        contextUsed: 4000,
+        summary: 'turn1',
+      },
+      {
+        requestId: 'ro2',
+        provider: 'codex',
+        sessionId: 'root_overlap',
+        timestamp: baseMs + 10 * MIN,
+        model: 'gpt-5',
+        inputTokens: 1000,
+        outputTokens: 200,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        durationMs: 2 * MIN,
+        durationKind: 'reported',
+        contextUsed: 5000,
+        summary: 'turn2',
+      },
+    ],
+    turns: [
+      { startedAt: baseMs, endedAt: baseMs + 2 * MIN, llmMs: 2 * MIN, toolMs: 0, inTurnWaitMs: 0, models: ['gpt-5'] },
+      { startedAt: baseMs + 8 * MIN, endedAt: baseMs + 10 * MIN, llmMs: 2 * MIN, toolMs: 0, inTurnWaitMs: 0, models: ['gpt-5'] },
+    ],
+  })
+  // Subagent actively works from 2m..7m (5m) while root is between turns; only 7m..8m (1m) is truly idle!
+  const subOverlap = makeSessionFile({
+    provider: 'codex',
+    sessionId: 'sub_overlap',
+    session: {
+      parentSessionId: 'root_overlap',
+      startedAt: baseMs + 2 * MIN,
+      endedAt: baseMs + 7 * MIN,
+      cwd: '/workspace/demo-repo',
+    } as ParsedSessionFile['session'],
+    requests: [
+      {
+        requestId: 'so1',
+        provider: 'codex',
+        sessionId: 'sub_overlap',
+        timestamp: baseMs + 7 * MIN,
+        model: 'gpt-5',
+        inputTokens: 1000,
+        outputTokens: 200,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        durationMs: 5 * MIN,
+        durationKind: 'reported',
+        contextUsed: 3000,
+        summary: 'sub-run',
+      },
+    ],
+    turns: [
+      { startedAt: baseMs + 2 * MIN, endedAt: baseMs + 7 * MIN, llmMs: 2 * MIN, toolMs: 3 * MIN, inTurnWaitMs: 0, models: ['gpt-5'] },
+    ],
+  })
+
+  const g2 = buildSessionSubagentGraph('root_overlap', [rootWithOverlap, subOverlap], new RuntimeTracker().snapshot(), 'all', baseMs + 20 * MIN)
+  assert.ok(g2)
+  assert.equal(g2!.summary.activeMs, 9 * MIN, '2m root T1 + 5m overlapping subagent + 2m root T2 = 9m active')
+  assert.equal(g2!.summary.waitMs, 0)
+  assert.equal(g2!.summary.wallMs, 9 * MIN)
+  assert.equal(g2!.summary.idleMs, 1 * MIN, 'only the 7m..8m truly empty gap is idleMs')
+  assertNoUndefinedValues(g2)
+
+  // Scenario 3 (Fix #2): Pure-LLM thinking turn whose request has durationMs: null (e.g. Codex first turn)
+  // must allocate full reported llmMs as active, NOT miscount it as wait.
+  const pureLlmNullDur = makeSessionFile({
+    provider: 'codex',
+    sessionId: 'codex_pure_llm_null_dur',
+    session: {
+      startedAt: baseMs,
+      endedAt: baseMs + 25_000,
+      cwd: '/workspace/demo-repo',
+    } as ParsedSessionFile['session'],
+    requests: [
+      {
+        requestId: 'pl1',
+        provider: 'codex',
+        sessionId: 'codex_pure_llm_null_dur',
+        timestamp: baseMs + 25_000,
+        model: 'gpt-5',
+        inputTokens: 1000,
+        outputTokens: 300,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        durationMs: null,
+        durationKind: 'wall_clock',
+        contextUsed: 4000,
+        summary: 'first-turn-thinking',
+      },
+    ],
+    turns: [
+      { startedAt: baseMs, endedAt: baseMs + 25_000, llmMs: 25_000, toolMs: 0, inTurnWaitMs: 0, models: ['gpt-5'] },
+    ],
+  })
+  const g3 = buildSessionSubagentGraph('codex_pure_llm_null_dur', [pureLlmNullDur], new RuntimeTracker().snapshot(), 'all', baseMs + 60_000)
+  assert.ok(g3)
+  assert.equal(g3!.summary.activeMs, 25_000, 'pure-LLM turn with durationMs: null must be 100% active')
+  assert.equal(g3!.summary.waitMs, 0, 'pure-LLM turn with inTurnWaitMs: 0 must have 0 waitMs')
+  assert.equal(g3!.summary.wallMs, 25_000)
+  assertNoUndefinedValues(g3)
+
+  // Scenario 4 (Fix #3): Shared follow-up dispatch must NOT double-count RuntimeTracker intervals
+  const trackerShared = new RuntimeTracker()
+  trackerShared.recordPrompt({ agent: 'codex', terminalId: 't_shared', inputKind: 'orchestration', prompt: 'ctx_fu_1' })
+  trackerShared.recordStatusChanged({ terminalId: 't_shared', paneKey: 'p_s', state: 'working', receivedAt: baseMs, sessionId: 'sess_shared_rt' })
+  trackerShared.recordStatusChanged({ terminalId: 't_shared', paneKey: 'p_s', state: 'waiting', receivedAt: baseMs + 20_000, sessionId: 'sess_shared_rt' })
+  trackerShared.recordStatusChanged({ terminalId: 't_shared', paneKey: 'p_s', state: 'done', receivedAt: baseMs + 80_000, sessionId: 'sess_shared_rt' })
+
+  const sharedFile = makeSessionFile({
+    provider: 'codex',
+    sessionId: 'sess_shared_rt',
+    session: { startedAt: baseMs, endedAt: baseMs + 20_000, cwd: '/workspace/demo-repo' } as ParsedSessionFile['session'],
+    requests: [
+      {
+        requestId: 'sh1',
+        provider: 'codex',
+        sessionId: 'sess_shared_rt',
+        timestamp: baseMs + 20_000,
+        model: 'gpt-5',
+        inputTokens: 1000,
+        outputTokens: 200,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        durationMs: 20_000,
+        durationKind: 'reported',
+        contextUsed: 4000,
+        summary: 'step',
+      },
+    ],
+    turns: [{ startedAt: baseMs, endedAt: baseMs + 20_000, llmMs: 20_000, toolMs: 0, inTurnWaitMs: 0, models: ['gpt-5'] }],
+  })
+  const isoBase = new Date(baseMs).toISOString()
+  const isoEnd = new Date(baseMs + 80_000).toISOString()
+  const g4 = buildRunGraph(
+    {
+      run: { id: 'run_shared_rt', objective: 'Shared follow-up RT test', created_at: isoBase, updated_at: isoEnd },
+      tasks: [
+        { id: 't1', run_id: 'run_shared_rt', parent_id: null, deps: '[]', task_title: 'T1', status: 'completed', created_at: isoBase, completed_at: isoEnd },
+        { id: 't2', run_id: 'run_shared_rt', parent_id: null, deps: '[]', task_title: 'T2 Follow-up', status: 'completed', created_at: isoBase, completed_at: isoEnd },
+      ],
+      workers: [
+        { dispatchId: 'ctx_fu_1', taskId: 't1', runId: 'run_shared_rt', agentTerminalHandle: 't_shared', workerState: 'settled', projection: { workspace: { id: 'p::/workspace/demo-repo' }, provider: { id: 'codex' } } },
+        { dispatchId: 'ctx_fu_2', taskId: 't2', runId: 'run_shared_rt', agentTerminalHandle: 't_shared', workerState: 'settled', projection: { workspace: { id: 'p::/workspace/demo-repo' }, provider: { id: 'codex' } } },
+      ],
+      dispatchesByTask: new Map([
+        ['t1', { id: 'ctx_fu_1', task_id: 't1', run_id: 'run_shared_rt', dispatched_at: isoBase, completed_at: isoEnd }],
+        ['t2', { id: 'ctx_fu_2', task_id: 't2', run_id: 'run_shared_rt', follow_up_of_dispatch_id: 'ctx_fu_1', dispatched_at: isoBase, completed_at: isoEnd }],
+      ]),
+      workerDetailsByDispatch: new Map(),
+      gates: [],
+      warnings: [],
+    },
+    [sharedFile],
+    trackerShared.snapshot(),
+    'all',
+    baseMs + 100_000
+  )
+  const fuLane = g4.timeline.lanes.find((l) => l.nodeId === 'disp:ctx_fu_2')
+  assert.ok(fuLane, 'expected shared follow-up lane')
+  assert.equal(fuLane!.segments.length, 0, 'shared follow-up dispatch must not copy RuntimeTracker segments')
+  assert.equal(fuLane!.waitMs, 0, 'shared follow-up dispatch must not pollute waitMs from RuntimeTracker')
+  assert.equal(g4.summary.waitMs, 0, 'run waitMs must not be polluted by shared follow-up RuntimeTracker waiting interval')
+  assertNoUndefinedValues(g4)
 })

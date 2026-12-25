@@ -199,6 +199,7 @@ export interface AgyOpenTurnCarry {
   lastStepTs: number;
   phaseStartTs: number;
   pendingPhase: 'llm' | 'tool' | 'wait' | null;
+  parkAfterToolResult?: boolean;
   llmMs: number;
   toolMs: number;
   inTurnWaitMs: number;

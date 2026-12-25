@@ -21,7 +21,7 @@ import type {
 } from '../../../domain/model'
 import { STEP_DELTA_CAP_MS } from '../../../domain/metrics'
 import { deriveCompactionCountFromRequests } from '../../../domain/retro-signals'
-import { LLM_STEP_CAP_MS, TOOL_STEP_CAP_MS, TURN_MAX_OPEN_GAP_MS } from '../../../domain/time-utils'
+import { LLM_STEP_CAP_MS, TOOL_STEP_CAP_MS, TURN_IDLE_SPLIT_MS, TURN_MAX_OPEN_GAP_MS } from '../../../domain/time-utils'
 import { parseTimestampMs, streamCompleteJsonlLines } from './jsonl-stream'
 import {
   getSqliteMode as getAgySqliteMode,
@@ -273,6 +273,35 @@ function hasAskQuestionCall(toolCalls: unknown): boolean {
   return false
 }
 
+const AGY_PARK_ONLY_TOOLS = new Set(['swarm_wait', 'schedule', 'notify_user'])
+
+/**
+ * Detects tool call batches that park the agent completely asleep until externally woken
+ * (consuming zero compute while parked):
+ * - `swarm_wait`: always ends the turn immediately (even when batched with `post_message`).
+ * - `schedule` / `notify_user`: parks the turn when all calls in the batch are park/notify tools.
+ */
+function hasIdleParkToolCall(toolCalls: unknown): boolean {
+  if (!Array.isArray(toolCalls) || toolCalls.length === 0) return false
+  let sawAny = false
+  let allParkOnly = true
+  for (const tc of toolCalls) {
+    if (!tc || typeof tc !== 'object') continue
+    const name = typeof (tc as Record<string, unknown>).name === 'string' ? ((tc as Record<string, unknown>).name as string) : ''
+    if (!name) continue
+    sawAny = true
+    if (name === 'swarm_wait') return true
+    if (!AGY_PARK_ONLY_TOOLS.has(name)) {
+      allParkOnly = false
+    }
+  }
+  return sawAny && allParkOnly
+}
+
+function isSwarmWaitGenericResult(content: unknown): boolean {
+  return typeof content === 'string' && content.includes('Waiting for a message')
+}
+
 function cloneAgyOpenTurn(ot: AgyOpenTurnCarry | null | undefined): AgyOpenTurnCarry | null {
   if (!ot) return null
   return { ...ot, models: [...ot.models] }
@@ -461,7 +490,10 @@ export async function parseAgyFile(
           }
         }
         if (ts !== null) {
-          if (carry.openTurn && ts - carry.openTurn.lastStepTs > TURN_MAX_OPEN_GAP_MS) {
+          if (
+            carry.openTurn &&
+            (carry.openTurn.parkAfterToolResult || ts - carry.openTurn.lastStepTs > TURN_MAX_OPEN_GAP_MS)
+          ) {
             const fin = finalizeAgyOpenTurn(carry.openTurn)
             if (fin) completedTurns.push(fin)
             carry.openTurn = null
@@ -501,6 +533,11 @@ export async function parseAgyFile(
             carry.openTurn.phaseStartTs = ts
           }
           if (ts > carry.openTurn.lastStepTs) carry.openTurn.lastStepTs = ts
+          if (carry.openTurn.parkAfterToolResult || isSwarmWaitGenericResult(o.content)) {
+            const fin = finalizeAgyOpenTurn(carry.openTurn)
+            if (fin) completedTurns.push(fin)
+            carry.openTurn = null
+          }
         }
       }
       if (ts !== null) carry.lastTimestampMs = ts
@@ -535,11 +572,15 @@ export async function parseAgyFile(
     const reqTs = ts ?? carry.lastTimestampMs ?? stat.mtimeMs
     const outTok = num(o.output_tokens)
 
-    if (carry.openTurn && reqTs - carry.openTurn.lastStepTs > TURN_MAX_OPEN_GAP_MS) {
+    if (
+      carry.openTurn &&
+      (carry.openTurn.parkAfterToolResult || reqTs - carry.openTurn.lastStepTs > TURN_MAX_OPEN_GAP_MS)
+    ) {
       const fin = finalizeAgyOpenTurn(carry.openTurn)
       if (fin) completedTurns.push(fin)
       carry.openTurn = null
     }
+    const wasFreshTurn = !carry.openTurn
     if (!carry.openTurn) {
       carry.openTurn = {
         startedAt: reqTs,
@@ -557,9 +598,11 @@ export async function parseAgyFile(
     if (model && !carry.openTurn.models.includes(model)) carry.openTurn.models.push(model)
     if (reqTs > carry.openTurn.lastStepTs) carry.openTurn.lastStepTs = reqTs
 
+    const parksOnToolResult = hasTools && hasIdleParkToolCall(o.tool_calls)
     if (hasTools) {
       carry.openTurn.pendingPhase = hasAskQuestionCall(o.tool_calls) ? 'wait' : 'llm'
       carry.openTurn.phaseStartTs = reqTs
+      carry.openTurn.parkAfterToolResult = parksOnToolResult
     } else {
       if (carry.openTurn.lastStepTs === carry.openTurn.startedAt && carry.openTurn.llmMs === 0 && carry.openTurn.toolMs === 0) {
         const est = Math.min(30_000, Math.max(1000, Math.round((outTok / 60) * 1000)))
@@ -580,8 +623,12 @@ export async function parseAgyFile(
       return
     }
 
-    const rawDelta = carry.lastTimestampMs !== null && reqTs >= carry.lastTimestampMs ? reqTs - carry.lastTimestampMs : null
-    const durationMs = rawDelta !== null && rawDelta > 0 ? Math.min(rawDelta, STEP_DELTA_CAP_MS) : null
+    const rawDelta =
+      carry.lastTimestampMs !== null && reqTs >= carry.lastTimestampMs ? reqTs - carry.lastTimestampMs : null
+    const durationMs =
+      rawDelta !== null && rawDelta > 0 && !(wasFreshTurn && rawDelta > TURN_IDLE_SPLIT_MS)
+        ? Math.min(rawDelta, STEP_DELTA_CAP_MS)
+        : null
     carry.lastTimestampMs = reqTs
 
     const contextUsed = inputTokens + cacheReadTokens

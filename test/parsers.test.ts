@@ -713,3 +713,102 @@ test('agy parser extracts swarm worker role/clean title and parent invoke_subage
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('agy parser finalizes turns on swarm_wait and lone schedule park so asleep idle gaps never inflate toolMs', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-agy-park-'))
+  try {
+    const convId = '77777777-7777-4777-8777-777777777777'
+    const trPath = path.join(tmp, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl')
+    fs.mkdirSync(path.dirname(trPath), { recursive: true })
+    fs.writeFileSync(
+      trPath,
+      [
+        // Turn 1: starts at 08:00:00, posts result + parks with swarm_wait at 08:00:10 -> GENERIC at 08:00:15
+        {
+          step_index: 0,
+          type: 'SYSTEM_MESSAGE',
+          created_at: '2026-12-25T08:00:00Z',
+          content: '<SYSTEM_MESSAGE>\nInitial task\n</SYSTEM_MESSAGE>',
+        },
+        {
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-25T08:00:10Z',
+          model: 'claude-sonnet-4-5',
+          input_tokens: 1000,
+          output_tokens: 200,
+          tool_calls: [
+            { name: 'post_message', args: { text: '@verifier [done]' } },
+            { name: 'swarm_wait', args: { since: 1 } },
+          ],
+        },
+        {
+          step_index: 2,
+          type: 'GENERIC',
+          created_at: '2026-12-25T08:00:15Z',
+          content: 'Waiting for a message that calls on you by name, or on @all posted after #1.',
+        },
+        // --- 25 MINUTES COMPLETELY ASLEEP (08:00:15 -> 08:25:15) ---
+        // Turn 2: woken at 08:25:15, runs a lone schedule park at 08:25:25 -> GENERIC at 08:25:30
+        {
+          step_index: 3,
+          type: 'SYSTEM_MESSAGE',
+          created_at: '2026-12-25T08:25:15Z',
+          content: '<SYSTEM_MESSAGE>\n[swarm] new board message #2\n</SYSTEM_MESSAGE>',
+        },
+        {
+          step_index: 4,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-25T08:25:25Z',
+          model: 'claude-sonnet-4-5',
+          input_tokens: 1200,
+          output_tokens: 100,
+          tool_calls: [{ name: 'schedule', args: { DurationSeconds: 900, Prompt: 'check' } }],
+        },
+        {
+          step_index: 5,
+          type: 'GENERIC',
+          created_at: '2026-12-25T08:25:30Z',
+          content: 'Tool is running as a background task',
+        },
+        // --- 15 MINUTES COMPLETELY ASLEEP (08:25:30 -> 08:40:30) ---
+        // Turn 3: woken at 08:40:30, replies and finishes at 08:40:40
+        {
+          step_index: 6,
+          type: 'SYSTEM_MESSAGE',
+          created_at: '2026-12-25T08:40:30Z',
+          content: '<SYSTEM_MESSAGE>\n[timer] check\n</SYSTEM_MESSAGE>',
+        },
+        {
+          step_index: 7,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-25T08:40:40Z',
+          model: 'claude-sonnet-4-5',
+          input_tokens: 1300,
+          output_tokens: 150,
+          tool_calls: [],
+        },
+      ]
+        .map((o) => JSON.stringify(o))
+        .join('\n') + '\n'
+    )
+
+    const parsed = await parseAgyFile(trPath, statOf(trPath))
+    assert.equal(parsed.turns?.length, 3, 'Expected 3 distinct turns separated by idle sleeps')
+
+    const [t1, t2, t3] = parsed.turns!
+    assert.equal(t1.endedAt - t1.startedAt, 15_000, 'Turn 1 ends cleanly at swarm_wait GENERIC (15s)')
+    assert.equal(t1.toolMs, 0, 'swarm_wait sleep must NOT be counted as toolMs')
+    assert.equal(t1.inTurnWaitMs, 0)
+
+    assert.equal(t2.startedAt - t1.endedAt, 25 * 60_000, '25m sleep stays strictly outside turns')
+    assert.equal(t2.endedAt - t2.startedAt, 15_000, 'Turn 2 ends cleanly at lone schedule GENERIC (15s)')
+    assert.equal(t2.toolMs, 0, 'lone schedule sleep must NOT be counted as toolMs')
+
+    assert.equal(t3.startedAt - t2.endedAt, 15 * 60_000, '15m timer sleep stays strictly outside turns')
+    assert.equal(t3.endedAt - t3.startedAt, 10_000)
+    assert.equal(t3.toolMs, 0)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})

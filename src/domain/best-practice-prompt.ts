@@ -26,4 +26,14 @@ export const BEST_PRACTICE_PROMPT = `## Orca Insighter Usage & Orchestration Rul
 - Record human/decision blockers with \`orca orchestration gate-create\` so Timeline attributes Wait accurately.
 - Optional title format: \`[<group>][#<id>][<Role>(-R<round>)?] <short title>\` (e.g. Coordinator | Implementer | Reviewer | Fixer); standalone role words, Agy \`/swarm\` \`@roster\`, and \`invoke_subagent\` \`Role\` are also auto-detected.
 - First line of \`--spec\`: \`<!-- meta: {"role":"implementer","stage":"verify","workItem":"#123","group":"sprint-4","round":1,"tags":["backend"]} -->\`.
+
+### 3. Continuing an Interrupted Orchestration Run (Opt-In Only)
+- **Default: DO NOT auto-continue.** Only resume an earlier Run when the owner explicitly asks to continue it (e.g. "continue the previous run in this workspace" or supplies a \`run_id\`). If an interrupted Run exists and the owner did not specify, briefly mention it and ask before binding.
+- **Inspect first (read-only, without changing ownership):**
+  - Find candidate Runs: \`insight_runs\` (MCP) / \`orca orchestration run-list --json\`.
+  - Read progress, open tasks, dispatches, gates & context state: \`insight_retro\` on \`<run_id>\` (plus \`insight_session_context\` for high-context sessions), and \`orca orchestration run-show --id <run_id> --json\`, \`task-list --run <run_id> --full --json\`, \`worker-list --run <run_id> --full --json\`, \`gate-list --run <run_id> --json\`.
+- **Resume the same Run (only after owner confirms):**
+  - Rebind coordinator: \`orca orchestration run-use --id <run_id>\` (add \`--takeover-legacy\` when taking over a Run whose prior coordinator session disconnected, preserving existing worker assignments).
+  - Keep all follow-on work inside the same \`--run <run_id>\`: resume/retry unfinished tasks via \`worker-start --task <task_id> --retry-of <dispatch_id>\`, follow up live workers via \`orca orchestration send --to dispatch:<id>\`, or append tasks via \`task-create --run <run_id>\`.
+- **Standalone session runs (\`source: 'session'\`, e.g. \`/swarm\`):** A new chat cannot rebind to a closed session ID; carry context forward via \`insight_retro(target: "session:<old_id>")\`, or use \`orca orchestration\` (\`run-create\` / \`run-use\`) for cross-session resumable runs.
 `

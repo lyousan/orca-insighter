@@ -77,7 +77,7 @@ test('SpaceSniffer treemap observes resizes without hard-clamping narrow sidebar
   assert.ok(!body.includes('Math.max(220'), 'Expected renderSpaceSnifferTreemap not to hard-clamp width to 220px')
 })
 
-test('all plugin version declarations match 0.5.0', () => {
+test('all plugin version declarations match 0.6.0', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'orca-plugin.json'), 'utf8'))
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
   const worker = fs.readFileSync(path.join(ROOT, 'src/worker/index.ts'), 'utf8')
@@ -88,11 +88,11 @@ test('all plugin version declarations match 0.5.0', () => {
   const cliMatch = cli.match(/const VERSION = '([^']+)'/)
   const mcpMatch = mcp.match(/serverInfo:\s*\{\s*name:\s*'orca-insighter',\s*version:\s*'([^']+)'\s*\}/)
 
-  assert.equal(manifest.version, '0.5.0')
-  assert.equal(pkg.version, '0.5.0')
-  assert.equal(workerMatch?.[1], '0.5.0')
-  assert.equal(cliMatch?.[1], '0.5.0')
-  assert.equal(mcpMatch?.[1], '0.5.0')
+  assert.equal(manifest.version, '0.6.0')
+  assert.equal(pkg.version, '0.6.0')
+  assert.equal(workerMatch?.[1], '0.6.0')
+  assert.equal(cliMatch?.[1], '0.6.0')
+  assert.equal(mcpMatch?.[1], '0.6.0')
 })
 
 function readPngMeta(filePath: string): { width: number; height: number; bytes: number } {
@@ -459,6 +459,8 @@ test('BEST_PRACTICE_PROMPT and Settings guide stay in sync with MCP_TOOLS and pa
   assert.ok(m, 'Expected const BEST_PRACTICE_PROMPT = [...].join("\\n") in src/panel/index.html')
   const panelPrompt = Function(`return ${m![1]}`)() as string
   assert.equal(panelPrompt.trim(), BEST_PRACTICE_PROMPT.trim(), 'Expected panel prompt to match canonical BEST_PRACTICE_PROMPT')
+  assert.ok(panelPrompt.includes('orca orchestration run-use --id <run_id>'), 'Expected run-use guidance in BEST_PRACTICE_PROMPT')
+  assert.ok(panelPrompt.includes('Default: DO NOT auto-continue.'), 'Expected opt-in default guidance in BEST_PRACTICE_PROMPT')
 
   assert.ok(zh.guideMcpHtml.includes(String(MCP_TOOLS.length)), `Expected zh.guideMcpHtml to include tool count ${MCP_TOOLS.length}`)
   assert.ok(en.guideMcpHtml.includes(String(MCP_TOOLS.length)), `Expected en.guideMcpHtml to include tool count ${MCP_TOOLS.length}`)
@@ -559,9 +561,12 @@ test('panel inline script parses cleanly, removes legacy preset/bodapi symbols, 
     assert.ok(html.includes(sym), `Expected ${sym} in src/panel/index.html`)
   }
 
+  const runStripStart = html.indexOf('id="orch-run-strip"')
   const retroCardStart = html.indexOf('id="flow-retro-card"')
   const retroCardEnd = html.indexOf('id="view-flow"', retroCardStart)
-  assert.ok(retroCardStart >= 0 && retroCardEnd > retroCardStart, 'Expected #flow-retro-card section')
+  assert.ok(runStripStart >= 0 && retroCardStart > runStripStart && retroCardEnd > retroCardStart, 'Expected #orch-run-strip and #flow-retro-card sections')
+  const runStripHtml = html.slice(runStripStart, retroCardStart)
+  assert.ok(runStripHtml.includes('id="tl-overview"'), 'Expected #tl-overview merged inside topmost #orch-run-strip card')
   const retroCardHtml = html.slice(retroCardStart, retroCardEnd)
   assert.ok(retroCardHtml.includes('id="flow-retro-findings"'), 'Expected findings inside #flow-retro-card')
   assert.ok(!retroCardHtml.includes('id="flow-retro-dim-tabs"'), 'Expected #flow-retro-card to be pure diagnostics')
@@ -570,14 +575,64 @@ test('panel inline script parses cleanly, removes legacy preset/bodapi symbols, 
   const flowEnd = html.indexOf('id="view-requests"', flowStart)
   assert.ok(flowStart >= 0 && flowEnd > flowStart, 'Expected #view-flow section')
   const flowHtml = html.slice(flowStart, flowEnd)
-  const ovIdx = flowHtml.indexOf('id="tl-overview"')
+  const gridIdx = flowHtml.indexOf('id="flow-main-grid"')
   const bdIdx = flowHtml.indexOf('id="flow-breakdown-card"')
   const treeCardIdx = flowHtml.indexOf('class="card tree-card"')
-  assert.ok(ovIdx >= 0 && bdIdx > ovIdx && treeCardIdx > bdIdx, 'Expected #flow-breakdown-card between #tl-overview and .tree-card')
+  assert.ok(gridIdx >= 0 && bdIdx > gridIdx && treeCardIdx > bdIdx, 'Expected #flow-breakdown-card and .tree-card inside #flow-main-grid')
   const bdSlice = flowHtml.slice(bdIdx, treeCardIdx)
   assert.ok(bdSlice.includes('id="flow-retro-dim-tabs"') && bdSlice.includes('id="flow-retro-dim-list"'), 'Expected breakdown tabs and list inside #flow-breakdown-card')
 
   assert.ok(html.includes('.drawer.open') && html.includes('translate3d(0, 100%, 0)') && html.includes('.drawer-backdrop.open'), 'Expected drawer slide/fade animation CSS')
   assert.ok(html.includes('function roleTagClass('), 'Expected roleTagClass helper')
   assert.ok(!html.includes('!isSub && lane.meta && lane.meta.role'), 'Expected Feed and Gantt to render role tags on subagents too')
+})
+
+test('diagnostics unify severity labels into calm 提醒/Notice and standalone button avoids silent external fallback', () => {
+  const html = fs.readFileSync(PANEL_PATH, 'utf8')
+  const { zh, en } = loadPanelDicts(html)
+
+  for (const [k, v] of Object.entries(zh)) {
+    assert.ok(!/严重|高危/.test(v), `Expected no 严重/高危 severity wording in zh.${k}, got: ${v}`)
+  }
+  assert.equal(zh.retroSevNotice, '提醒')
+  assert.equal(en.retroSevNotice, 'Notice')
+  assert.ok(zh.flowRetroNoticeBadge.includes('提醒'), `Expected zh.flowRetroNoticeBadge to use 提醒, got: ${zh.flowRetroNoticeBadge}`)
+  assert.ok(en.flowRetroNoticeBadge.includes('Notice'), `Expected en.flowRetroNoticeBadge to use Notice, got: ${en.flowRetroNoticeBadge}`)
+  assert.ok(!('retroSevCritical' in zh) && !('retroSevCritical' in en), 'Expected retroSevCritical removed')
+  assert.ok(!('flowRetroCritBadge' in zh) && !('flowRetroCritBadge' in en), 'Expected flowRetroCritBadge removed')
+
+  // Normal click should show inline banner with explicit Open External button instead of silently popping open system browser
+  assert.ok(html.includes('btn-standalone-open-external'), 'Expected explicit Open External button in fallback banner')
+  assert.ok(html.includes("target: wantExternal ? 'external' : 'orca'"), 'Expected target selection on #btn-open-standalone')
+
+  // Branch graph uses crisp vector zoom (no CSS scale() bitmap upscaling)
+  const applyBranchMatch = html.match(/function applyBranchTransform\(\)\s*\{[\s\S]*?\n      \}/)
+  assert.ok(applyBranchMatch, 'Expected applyBranchTransform function')
+  assert.ok(applyBranchMatch![0].includes("svg.setAttribute('width'"), 'Expected applyBranchTransform to scale native SVG dimensions')
+  assert.ok(!/stage\.style\.transform\s*=[^\n]*scale\(/.test(applyBranchMatch![0]), 'Expected applyBranchTransform not to use CSS scale() bitmap upscaling')
+
+  // Work time / execution duration / active ratio helpers never assume red error ('err')
+  for (const fnName of ['requestDurationLevel', 'sessionDurationLevel', 'orchDurationLevel', 'waitRatioLevel', 'activeRatioLevel']) {
+    const fnMatch = html.match(new RegExp(`function ${fnName}\\([^)]*\\)\\s*\\{[\\s\\S]*?\\n      \\}`))
+    assert.ok(fnMatch, `Expected ${fnName}`)
+    assert.ok(!fnMatch![0].includes("'err'"), `Expected ${fnName} to use calm warn instead of red err`)
+  }
+
+  // Idle-excluded Flow timing labels & responsive standalone tab docking
+  for (const key of ['orchIdleExcluded', 'tlOvWait', 'tlOvIdle', 'drawerIdleExcluded']) {
+    assert.ok(key in zh && key in en, `Expected idle-excluded i18n key ${key} in zh and en`)
+  }
+  const standaloneJs = fs.readFileSync(path.join(ROOT, 'src/web/standalone.js'), 'utf8')
+  assert.ok(standaloneJs.includes('function syncTabsPlacement('), 'Expected responsive syncTabsPlacement in standalone.js')
+  assert.ok(standaloneJs.includes('headerRight.insertBefore(tabsNav, utilsEl)'), 'Expected narrow-width docking before top-right utils')
+
+  // Fix #5 & #7 regressions: clean up Branch Graph context on tab switch, guard 0-size viewport, notify hooks on filter/warning pill toggles
+  const switchTabMatch = html.match(/function switchTab\(nextTab\)\s*\{[\s\S]*?\n      \}/)
+  assert.ok(switchTabMatch && switchTabMatch[0].includes('destroyBranchCtx()'), 'Expected switchTab to call destroyBranchCtx() when leaving Flow')
+  const fitMatch = html.match(/function fitAndCenterBranch\(\)\s*\{[\s\S]*?\n      \}/)
+  assert.ok(fitMatch && fitMatch[0].includes('!vp.clientWidth || !vp.clientHeight'), 'Expected fitAndCenterBranch to guard zero-size hidden viewport')
+  const clearBtnMatch = html.match(/function updateClearFiltersBtn\(\)\s*\{[\s\S]*?\n      \}/)
+  assert.ok(clearBtnMatch && clearBtnMatch[0].includes('notifyStandaloneHooks()'), 'Expected updateClearFiltersBtn to notify standalone hooks')
+  const renderWarnMatch = html.match(/function renderWarnings\(\)\s*\{[\s\S]*?\n      \}/)
+  assert.ok(renderWarnMatch && renderWarnMatch[0].includes('notifyStandaloneHooks()'), 'Expected renderWarnings to notify standalone hooks')
 })
