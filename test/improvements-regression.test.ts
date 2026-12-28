@@ -7,7 +7,7 @@ import path from 'node:path'
 import { allocateRequestsAcrossRuns } from '../src/domain/allocation'
 import { BEST_PRACTICE_PROMPT } from '../src/domain/best-practice-prompt'
 import { buildRunGraph } from '../src/domain/join'
-import type { AgentProvider, ParsedSessionFile, RequestRecord } from '../src/domain/model'
+import type { AgentProvider, ParsedSessionFile, RequestRecord, TurnTimingRecord } from '../src/domain/model'
 import { querySessions } from '../src/domain/requests'
 import { buildRetroReport } from '../src/domain/retro'
 import { analyzeSessionContext } from '../src/domain/session-context'
@@ -67,6 +67,7 @@ function makeSessionFile(opts: {
   startMs: number
   endMs: number
   requests?: RequestRecord[]
+  turns?: TurnTimingRecord[]
   model?: string | null
   agentRole?: string | null
 }): ParsedSessionFile {
@@ -106,6 +107,7 @@ function makeSessionFile(opts: {
       agentRole: opts.agentRole ?? null,
     },
     requests: reqs,
+    ...(opts.turns ? { turns: opts.turns } : {}),
     parseErrors: 0,
   }
 }
@@ -1725,4 +1727,118 @@ test('multi-relay coordinators: attributes all exact coordinatedRunIds sessions 
   assert.equal(gHeur.run.coordinatorLinks, undefined)
   const heurLane = gHeur.timeline.lanes.find((l) => l.nodeId === `run:${heurRunId}`)
   assert.equal(heurLane?.tokens, 4_000) // Only single best heuristic candidate; rival heurB (10k) NOT merged!
+})
+
+test('R2 cross-path dedup preserves primary turns and timing identically under both [shortCopy, fullCopy] and [fullCopy, shortCopy]', async () => {
+  const t0 = 1_700_600_000_000
+  const runId = 'run_r2_turns_order_parity'
+  const sid = 'sess_codex_r2_turns_order'
+  const ws = '/workspace/turns-order'
+
+  const makeTurnReqs = (count: 2 | 3): RequestRecord[] => {
+    const all: RequestRecord[] = [
+      makeReq({ id: 'rt_1', provider: 'codex', sessionId: sid, ts: t0 + 12_000, model: 'gpt-5', inputTokens: 1_000, outputTokens: 200, durationMs: 2_000 }),
+      makeReq({ id: 'rt_2', provider: 'codex', sessionId: sid, ts: t0 + 22_000, model: 'gpt-5', inputTokens: 1_000, outputTokens: 200, durationMs: 2_000 }),
+      makeReq({ id: 'rt_3', provider: 'codex', sessionId: sid, ts: t0 + 32_000, model: 'gpt-5', inputTokens: 2_800, outputTokens: 400, durationMs: 2_000 }),
+    ]
+    return all.slice(0, count)
+  }
+  const makeTurns = (count: 2 | 3): TurnTimingRecord[] => {
+    const all: TurnTimingRecord[] = [
+      { startedAt: t0 + 10_000, endedAt: t0 + 20_000, llmMs: 2_000, toolMs: 8_000, inTurnWaitMs: 0, models: ['gpt-5'] },
+      { startedAt: t0 + 20_000, endedAt: t0 + 30_000, llmMs: 2_000, toolMs: 8_000, inTurnWaitMs: 0, models: ['gpt-5'] },
+      { startedAt: t0 + 30_000, endedAt: t0 + 40_000, llmMs: 2_000, toolMs: 8_000, inTurnWaitMs: 0, models: ['gpt-5'] },
+    ]
+    return all.slice(0, count)
+  }
+
+  // Independently parsed objects (distinct RequestRecord references, not shared)
+  const shortCopy = makeSessionFile({
+    sessionId: sid,
+    provider: 'codex',
+    filePath: '/tmp/fixtures/codex/turns-short.jsonl',
+    orcaSessionId: 'orca_turns_short_only',
+    cwd: ws,
+    startMs: t0 + 10_000,
+    endMs: t0 + 30_000,
+    requests: makeTurnReqs(2),
+    turns: makeTurns(2),
+  })
+  const fullCopy = makeSessionFile({
+    sessionId: sid,
+    provider: 'codex',
+    filePath: '/tmp/fixtures/codex/turns-full.jsonl',
+    orcaSessionId: null,
+    cwd: ws,
+    startMs: t0 + 10_000,
+    endMs: t0 + 40_000,
+    requests: makeTurnReqs(3),
+    turns: makeTurns(3),
+  })
+  assert.notEqual(shortCopy.requests[0], fullCopy.requests[0])
+  assert.notEqual(shortCopy.requests[1], fullCopy.requests[1])
+
+  const snap: RunSnapshot = {
+    run: { id: runId, objective: 'Cross-path turns order parity', created_at: t0, updated_at: t0 + 60_000 },
+    tasks: [{ id: 't_to', run_id: runId, task_title: 'Worker', status: 'completed', created_at: t0 + 5_000, completed_at: t0 + 50_000 }],
+    workers: [{ dispatchId: 'ctx_to', taskId: 't_to', runId }],
+    dispatchesByTask: new Map([
+      ['t_to', { id: 'ctx_to', task_id: 't_to', run_id: runId, assignee_orca_session_id: 'orca_turns_short_only', dispatched_at: t0 + 5_000, completed_at: t0 + 50_000 }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+
+  const trackerSnap = new RuntimeTracker().snapshot()
+  const results = []
+  for (const orderedPair of [[shortCopy, fullCopy], [fullCopy, shortCopy]]) {
+    const graph = buildRunGraph(snap, orderedPair, trackerSnap, 'all', t0 + 120_000)
+    const dispNode = graph.tree.children.flatMap((t) => t.children).find((d) => d.id === 'disp:ctx_to')
+    assert.ok(dispNode)
+    assert.equal(graph.summary.tokens, 5_600)
+    assert.equal(dispNode!.tokens, 5_600)
+    assert.equal(dispNode!.requestCount, 3)
+    assert.equal(graph.summary.activeMs, 30_000)
+    assert.equal(graph.summary.wallMs, 30_000)
+
+    const retro = await executeRetroQuery(
+      { subjectType: 'run', runId, locale: 'en' },
+      {
+        allFiles: orderedPair,
+        pricing: {},
+        sessionLinks: new Map(),
+        siblingRunGraphs: new Map([[runId, graph]]),
+        trackerSnapshot: trackerSnap,
+        worktreeSpace: new WorktreeSpaceCollector(async () => ({ ok: false, stdout: '', stderr: '' })),
+        defaultWorkspacePath: ws,
+        defaultHistoryDays: 14,
+        indexedDays: 14,
+        defaultLocale: 'en',
+        getRunGraph: async () => graph,
+        resolveScopeMeta: () => ({ scope: 'all', selectedProjectId: null, selectedWorkspacePath: null, childWorktrees: [], projectRootPaths: [], excludeRootPaths: [] }),
+        sampleContexts: async () => [],
+        shortWorkspaceLabel: (p: string) => p,
+      }
+    )
+    assert.equal(retro.facts.totalTokens, 5_600)
+    assert.equal(retro.facts.requestCount, 3)
+    assert.equal(retro.facts.sessionCount, 1)
+    assert.equal(retro.facts.activeMs, 30_000)
+    assert.equal(retro.facts.wallMs, 30_000)
+    assert.equal(retro.facts.turnCount, 3)
+    assert.equal(retro.facts.toolMs, 24_000)
+    results.push({
+      summary: { tokens: graph.summary.tokens, activeMs: graph.summary.activeMs, wallMs: graph.summary.wallMs },
+      retro: {
+        totalTokens: retro.facts.totalTokens,
+        requestCount: retro.facts.requestCount,
+        activeMs: retro.facts.activeMs,
+        wallMs: retro.facts.wallMs,
+        turnCount: retro.facts.turnCount,
+        toolMs: retro.facts.toolMs,
+      },
+    })
+  }
+  assert.deepEqual(results[0], results[1])
 })

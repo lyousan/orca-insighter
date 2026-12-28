@@ -746,11 +746,13 @@ export function dedupeSessionFilesBySession(files: readonly ParsedSessionFile[])
       out.push(group[0])
       continue
     }
-    const primary = [...group].sort(
+    const orderedGroup = [...group].sort(
       (a, b) => b.requests.length - a.requests.length || b.mtimeMs - a.mtimeMs || a.filePath.localeCompare(b.filePath)
-    )[0]
+    )
+    const primary = orderedGroup[0]
     const reqMap = new Map<string, ParsedSessionFile['requests'][number]>()
-    for (const f of group) {
+    // Visit primary first so equal-value requests keep primary's references and preserve primary.turns.
+    for (const f of orderedGroup) {
       for (const r of f.requests) {
         const key = `${r.provider}::${r.sessionId}::${r.requestId}`
         const prev = reqMap.get(key)
@@ -776,7 +778,7 @@ export function dedupeSessionFilesBySession(files: readonly ParsedSessionFile[])
     let startedAt = primary.session.startedAt
     let endedAt = primary.session.endedAt
     let peakContextUsed = primary.session.peakContextUsed
-    for (const f of group) {
+    for (const f of orderedGroup) {
       if (!orcaSessionId && f.session.orcaSessionId) orcaSessionId = f.session.orcaSessionId
       if (!parentSessionId && f.session.parentSessionId) parentSessionId = f.session.parentSessionId
       if (!cwd && f.session.cwd) cwd = f.session.cwd
@@ -815,8 +817,9 @@ export function dedupeSessionFilesBySession(files: readonly ParsedSessionFile[])
       ...(agentRole ? { agentRole } : {}),
       ...(coordRunIds.size > 0 ? { coordinatedRunIds: [...coordRunIds] } : {}),
     }
+    const primaryReqs = new Set(primary.requests)
     const sameReqs =
-      mergedReqs.length === primary.requests.length && primary.requests.every((r, i) => r === mergedReqs[i])
+      mergedReqs.length === primary.requests.length && mergedReqs.every((r) => primaryReqs.has(r))
     if (sameReqs) {
       out.push({ ...primary, session: mergedSession })
     } else {
