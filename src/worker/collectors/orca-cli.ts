@@ -69,6 +69,11 @@ export interface RawWorker {
   agentTerminalHandle?: string | null
   terminalState?: string | null
   coordinatedFrom?: string | null
+  resource?: {
+    endpointIncarnation?: string | null
+    worktreeId?: string | null
+    terminalHandle?: string | null
+  } | null
   projection?: {
     role?: string | null
     parent?: string | null
@@ -77,6 +82,7 @@ export interface RawWorker {
     stage?: { worker?: string | null; dispatch?: string | null; detail?: string | null; activity?: string | null } | null
     outcome?: string | null
     liveness?: { verdict?: string | null; observedAt?: number | null } | null
+    evidence?: { durable?: boolean; liveStatus?: string | null; lastObservedAt?: number | null } | null
   } | null
 }
 
@@ -86,6 +92,8 @@ export interface RawDispatchDetail {
   run_id: string
   assignee_orca_session_id?: string | null
   creator_orca_session_id?: string | null
+  creator_pane_key?: string | null
+  creator_handle?: string | null
   assignee_pane_key?: string | null
   follow_up_of_dispatch_id?: string | null
   retry_of_dispatch_id?: string | null
@@ -119,6 +127,16 @@ export interface RawGate {
   resolved_at?: string | number | null
 }
 
+export interface RawCreatorAgentInfo {
+  orcaSessionId: string
+  agent?: string | null
+  worktreeId?: string | null
+  paneKey?: string | null
+  title?: string | null
+  updatedAt?: number | null
+  state?: string | null
+}
+
 export interface RunSnapshot {
   run: RawRun
   tasks: RawTask[]
@@ -127,6 +145,7 @@ export interface RunSnapshot {
   workerDetailsByDispatch: Map<string, RawWorkerDetail>
   gates: RawGate[]
   warnings: string[]
+  creatorsByOrcaSessionId?: ReadonlyMap<string, RawCreatorAgentInfo>
 }
 
 export interface OpenBrowserTabResult {
@@ -258,6 +277,8 @@ export class OrcaCliCollector {
   private inFlightWorkers: Promise<{ workers: RawWorker[]; warnings: string[] }> | null = null
   private readonly snapshotCache = new Map<string, { at: number; ttlMs: number; data: RunSnapshot }>()
   private readonly inFlightSnapshots = new Map<string, Promise<RunSnapshot>>()
+  private readonly agentInfoCache = new Map<string, { at: number; data: RawCreatorAgentInfo | null }>()
+  private readonly inFlightAgentInfo = new Map<string, Promise<RawCreatorAgentInfo | null>>()
 
   constructor(runner: OrcaCliRunner = defaultOrcaCliRunner()) {
     this.runner = runner
@@ -359,6 +380,49 @@ export class OrcaCliCollector {
       return await promise
     } finally {
       if (this.inFlightWorkers === promise) this.inFlightWorkers = null
+    }
+  }
+
+  async getAgentInfo(orcaSessionId: string, force = false): Promise<RawCreatorAgentInfo | null> {
+    if (!orcaSessionId) return null
+    const now = Date.now()
+    if (!force) {
+      const cached = this.agentInfoCache.get(orcaSessionId)
+      if (cached && now - cached.at < WORKTREE_CACHE_TTL_MS) return cached.data
+      const pending = this.inFlightAgentInfo.get(orcaSessionId)
+      if (pending) return pending
+    }
+    const promise = (async (): Promise<RawCreatorAgentInfo | null> => {
+      const res = await this.runner(['agent', 'show', orcaSessionId])
+      if (!res.ok || !res.result || typeof res.result !== 'object') {
+        this.agentInfoCache.set(orcaSessionId, { at: Date.now(), data: null })
+        return null
+      }
+      const places = (res.result as { places?: unknown[] }).places
+      if (!Array.isArray(places) || places.length === 0 || !places[0] || typeof places[0] !== 'object') {
+        this.agentInfoCache.set(orcaSessionId, { at: Date.now(), data: null })
+        return null
+      }
+      const p = places[0] as Record<string, unknown>
+      const info: RawCreatorAgentInfo = {
+        orcaSessionId,
+        agent: typeof p.agent === 'string' ? p.agent : null,
+        worktreeId: typeof p.worktreeId === 'string' ? p.worktreeId : null,
+        paneKey: typeof p.paneKey === 'string' ? p.paneKey : null,
+        title: typeof p.title === 'string' ? p.title : null,
+        updatedAt: typeof p.updatedAt === 'number' && Number.isFinite(p.updatedAt) ? p.updatedAt : null,
+        state: typeof p.state === 'string' ? p.state : null,
+      }
+      this.agentInfoCache.set(orcaSessionId, { at: Date.now(), data: info })
+      return info
+    })()
+    this.inFlightAgentInfo.set(orcaSessionId, promise)
+    try {
+      return await promise
+    } finally {
+      if (this.inFlightAgentInfo.get(orcaSessionId) === promise) {
+        this.inFlightAgentInfo.delete(orcaSessionId)
+      }
     }
   }
 
@@ -467,6 +531,28 @@ export class OrcaCliCollector {
       if (wd) workerDetailsByDispatch.set(wd.dispatchId, wd)
     }
 
+    const assigneeIds = new Set<string>()
+    for (const d of dispatchesByTask.values()) {
+      if (d.assignee_orca_session_id) assigneeIds.add(d.assignee_orca_session_id)
+    }
+    const creatorIds: string[] = []
+    for (const d of dispatchesByTask.values()) {
+      const cid = d.creator_orca_session_id
+      if (cid && !assigneeIds.has(cid) && !creatorIds.includes(cid)) {
+        creatorIds.push(cid)
+        if (creatorIds.length >= 4) break
+      }
+    }
+    const creatorsByOrcaSessionId = new Map<string, RawCreatorAgentInfo>()
+    if (creatorIds.length > 0) {
+      const creatorResults = await mapWithConcurrency(creatorIds, MAX_CONCURRENCY, (cid) =>
+        this.getAgentInfo(cid, force)
+      )
+      for (const info of creatorResults) {
+        if (info) creatorsByOrcaSessionId.set(info.orcaSessionId, info)
+      }
+    }
+
     return {
       run,
       tasks,
@@ -475,6 +561,7 @@ export class OrcaCliCollector {
       workerDetailsByDispatch,
       gates,
       warnings,
+      ...(creatorsByOrcaSessionId.size > 0 ? { creatorsByOrcaSessionId } : {}),
     }
   }
 

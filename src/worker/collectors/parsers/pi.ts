@@ -76,6 +76,70 @@ const PI_IS_ERROR_SP_TAG = Buffer.from('"isError": true')
 const PI_ISO_TS_RE = /"timestamp":"([^"]+)"/
 const PI_NUM_TS_RE = /"timestamp":(\d{10,14})/
 const PI_DUR_RE = /"durationMs":(\d+(?:\.\d+)?)/
+const PI_RUN_PREFIX_HINT = Buffer.from('run_')
+const PI_ORCH_COORD_CMD_GLOBAL_RE = /\borchestration\s+(?:run-create|run-use|task-create|worker-start|dispatch)\b/g
+const PI_ORCH_RUN_FLAG_RE = /--(?:run|id)(?:\s+|=)['"]?(run_[a-z0-9]{6,})\b/gi
+const PI_ORCH_RUN_JSON_RE = /\\?"(?:runId|run_id|id)\\?"\s*:\s*\\?"(run_[a-z0-9]{6,})\\?"/gi
+const PI_ORCH_VALID_RUN_ID_RE = /^run_[a-z0-9]{6,}$/i
+const MAX_PI_COORDINATED_RUNS = 32
+const MAX_PI_PENDING_COORD_CALLS = 32
+
+function addPiCoordinatedRunId(carry: PiCarryState, rawId: string): void {
+  if (!rawId || rawId === 'run_unbound' || !PI_ORCH_VALID_RUN_ID_RE.test(rawId)) return
+  if (!carry.coordinatedRunIds) carry.coordinatedRunIds = []
+  if (carry.coordinatedRunIds.includes(rawId)) return
+  if (carry.coordinatedRunIds.length >= MAX_PI_COORDINATED_RUNS) return
+  carry.coordinatedRunIds.push(rawId)
+}
+
+function hasValidPiCoordCmd(text: string): boolean {
+  if (!text || !text.includes('orchestration ')) return false
+  PI_ORCH_COORD_CMD_GLOBAL_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = PI_ORCH_COORD_CMD_GLOBAL_RE.exec(text)) !== null) {
+    const start = m.index
+    const prefix = text.slice(Math.max(0, start - 20), start)
+    if (/\bskills\s+get\s+$/.test(prefix)) continue
+    const endIdx = text.slice(start).search(/[\n;|&]/)
+    const seg = endIdx >= 0 ? text.slice(start, start + endIdx) : text.slice(start)
+    if (/(?:^|\s)--help\b/.test(seg)) continue
+    return true
+  }
+  return false
+}
+
+function extractPiCoordCall(cmdText: string, callId: string, carry: PiCarryState): void {
+  if (!hasValidPiCoordCmd(cmdText)) return
+  PI_ORCH_RUN_FLAG_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = PI_ORCH_RUN_FLAG_RE.exec(cmdText)) !== null) {
+    addPiCoordinatedRunId(carry, m[1])
+  }
+  if (callId) {
+    if (!carry.pendingCoordCallIds) carry.pendingCoordCallIds = []
+    if (!carry.pendingCoordCallIds.includes(callId)) {
+      if (carry.pendingCoordCallIds.length >= MAX_PI_PENDING_COORD_CALLS) {
+        carry.pendingCoordCallIds.shift()
+      }
+      carry.pendingCoordCallIds.push(callId)
+    }
+  }
+}
+
+function inspectPiCoordToolResult(lineBuf: Buffer, callId: string | null, carry: PiCarryState): void {
+  const pending = carry.pendingCoordCallIds
+  if (!pending || pending.length === 0 || !callId) return
+  const idx = pending.indexOf(callId)
+  if (idx < 0) return
+  pending.splice(idx, 1)
+  if (!lineBuf.includes(PI_RUN_PREFIX_HINT)) return
+  const text = lineBuf.toString('utf8')
+  PI_ORCH_RUN_JSON_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = PI_ORCH_RUN_JSON_RE.exec(text)) !== null) {
+    addPiCoordinatedRunId(carry, m[1])
+  }
+}
 
 function clonePiOpenTurn(ot: PiOpenTurnCarry | null | undefined): PiOpenTurnCarry | null {
   if (!ot) return null
@@ -161,6 +225,7 @@ function shouldSkipPiLine(
     const head = lineBuf.subarray(0, Math.min(lineBuf.length, 640)).toString('utf8')
     const tail = lineBuf.length > 640 ? lineBuf.subarray(Math.max(0, lineBuf.length - 640)).toString('utf8') : ''
     const idMatch = PI_TOOL_CALL_ID_RE.exec(head) ?? (tail ? PI_TOOL_CALL_ID_RE.exec(tail) : null)
+    inspectPiCoordToolResult(lineBuf, idMatch?.[1] ?? null, carry)
     if (idMatch && carry.pendingMcpByCallId?.[idMatch[1]]) {
       const pending = carry.pendingMcpByCallId[idMatch[1]]
       delete carry.pendingMcpByCallId[idMatch[1]]
@@ -228,6 +293,12 @@ export async function parsePiFile(
         openTurn: clonePiOpenTurn(prev!.piCarry!.openTurn),
         ...(prev!.piCarry!.pendingMcpByCallId
           ? { pendingMcpByCallId: { ...prev!.piCarry!.pendingMcpByCallId } }
+          : {}),
+        ...(prev!.piCarry!.coordinatedRunIds
+          ? { coordinatedRunIds: [...prev!.piCarry!.coordinatedRunIds] }
+          : {}),
+        ...(prev!.piCarry!.pendingCoordCallIds
+          ? { pendingCoordCallIds: [...prev!.piCarry!.pendingCoordCallIds] }
           : {}),
       }
     : { seq: 0, lastStopReason: null, openTurn: null, lastAssistantTs: null }
@@ -311,6 +382,18 @@ export async function parsePiFile(
               if (keys.length >= 200) delete carry.pendingMcpByCallId[keys[0]]
               carry.pendingMcpByCallId[tcId] = mcp
             }
+          }
+          const rawArgsText =
+            typeof b.arguments === 'string'
+              ? b.arguments
+              : typeof b.input === 'string'
+                ? b.input
+                : tcArgs
+                  ? JSON.stringify(tcArgs)
+                  : ''
+          const tcId = typeof b.id === 'string' ? b.id : ''
+          if (rawArgsText) {
+            extractPiCoordCall(rawArgsText, tcId, carry)
           }
           for (const sk of extractSkillFromToolCall(
             tcName,
@@ -432,6 +515,9 @@ export async function parsePiFile(
   session.lastToolName = carry.lastToolName ?? null
   session.isParked = false
   session.hasOpenTurn = Boolean(carry.openTurn)
+  if (carry.coordinatedRunIds && carry.coordinatedRunIds.length > 0) {
+    session.coordinatedRunIds = [...carry.coordinatedRunIds]
+  }
 
   const outputTurns = [...completedTurns]
   if (carry.openTurn) {

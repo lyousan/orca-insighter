@@ -10,6 +10,8 @@ import {
   parseDepsField,
   parseSpecMeta,
 } from '../src/domain/join'
+import { querySessions } from '../src/domain/requests'
+import { resolveSessionLinks } from '../src/domain/session-links'
 import type { ParsedSessionFile } from '../src/domain/model'
 import { OrcaCliCollector } from '../src/worker/collectors/orca-cli'
 import { RuntimeTracker } from '../src/worker/store/runtime-tracker'
@@ -1154,4 +1156,373 @@ test('Branch Graph computes liveState, currentAction, liveSummary, directed hand
   }
   assert.equal(graph!.flowEvents![graph!.flowEvents!.length - 1].isDone, true)
   assertNoUndefinedValues(graph)
+})
+
+test('cross-provider Codex coordinator + 3 Agy implementers preserves coordinator, implementer roles, summaries, and excludes bound sessions', () => {
+  const baseMs = Date.parse('2026-12-28T06:09:47.000Z')
+  const baseIso = '2026-12-28T06:09:47Z'
+  const coordOrcaId = 'a0017e2f-1d6b-4b6b-8515-43c662b0590a'
+  const agy1OrcaId = 'ccc382ff-f767-4114-8b75-e0dda96000ee'
+  const agy2OrcaId = 'f64fb331-586f-46bd-b47e-19d61b3482a1'
+  const agy3OrcaId = '28362ced-efa5-459d-97b1-b2144ec64e46'
+  const h1 = crypto.createHash('sha256').update(agy1OrcaId).digest('hex').slice(0, 32)
+  const h2 = crypto.createHash('sha256').update(agy2OrcaId).digest('hex').slice(0, 32)
+  const h3 = crypto.createHash('sha256').update(agy3OrcaId).digest('hex').slice(0, 32)
+
+  const coordFile = makeSessionFile({
+    provider: 'codex',
+    sessionId: '01a2bacb-b6c0-7ae1-9de9-d65fa5faa40c',
+    session: {
+      title: '$jsk-spec 按照jsk的方式调整issue#1238',
+      cwd: '/workspace/bodapi/test-production-seo',
+      startedAt: baseMs - 60_000,
+      endedAt: baseMs + 1_200_000,
+      coordinatedRunIds: ['run_27e86c4ba492'],
+    } as ParsedSessionFile['session'],
+  })
+  const agy1File = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'd9bda00b-965d-4420-8de9-8ab659a7fb7e',
+    session: {
+      title: 'Initialize Orca worker task_c3a63e4f630c',
+      orcaSessionId: `sha256_32:${h1}`,
+      cwd: '/workspace/bodapi/w1-1239-echo',
+      agentRole: 'coordinator', // stamped by agy parser when invoking internal subagents
+      startedAt: baseMs + 190_000,
+      endedAt: baseMs + 1_100_000,
+    } as ParsedSessionFile['session'],
+    flowEvents: [
+      { ts: baseMs + 500_000, targetSessionId: 'sub_aud_1', kind: 'spawn', summary: 'Audit public surface' },
+    ],
+  })
+  const subAud1 = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'sub_aud_1',
+    session: {
+      parentSessionId: 'd9bda00b-965d-4420-8de9-8ab659a7fb7e',
+      title: 'Audit public surface',
+      agentRole: 'Public Surface Auditor',
+      cwd: '/workspace/bodapi/w1-1239-echo',
+      startedAt: baseMs + 300_000,
+      endedAt: baseMs + 600_000,
+    } as ParsedSessionFile['session'],
+    flowEvents: [
+      { ts: baseMs + 580_000, targetSessionId: 'd9bda00b-965d-4420-8de9-8ab659a7fb7e', kind: 'message', summary: 'Audit done' },
+    ],
+  })
+  const subAud2 = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'sub_aud_2',
+    session: {
+      parentSessionId: 'd9bda00b-965d-4420-8de9-8ab659a7fb7e',
+      title: 'Audit admin surface',
+      agentRole: 'Admin Surface Auditor',
+      cwd: '/workspace/bodapi/w1-1239-echo',
+      startedAt: baseMs + 310_000,
+      endedAt: baseMs + 620_000,
+    } as ParsedSessionFile['session'],
+  })
+  const agy2File = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'da7a4cdb-e438-45ee-b1bb-469a01a3a5cf',
+    session: {
+      title: 'Initialize Orca dispatched worker session',
+      orcaSessionId: `sha256_32:${h2}`,
+      cwd: '/workspace/bodapi/w1-1240-entitlements',
+      startedAt: baseMs + 210_000,
+      endedAt: baseMs + 1_150_000,
+    } as ParsedSessionFile['session'],
+  })
+  const agy3File = makeSessionFile({
+    provider: 'agy',
+    sessionId: '6e512c69-3f91-4e6f-9f4b-80e863c7fa04',
+    session: {
+      title: 'Initialize Orca dispatched worker session',
+      orcaSessionId: `sha256_32:${h3}`,
+      cwd: '/workspace/bodapi/w1-1241-site-url',
+      startedAt: baseMs + 300_000,
+      endedAt: baseMs + 1_000_000,
+    } as ParsedSessionFile['session'],
+  })
+
+  const allFiles = [coordFile, agy1File, subAud1, subAud2, agy2File, agy3File]
+  const rawWorkers = [
+    {
+      dispatchId: 'ctx_8994f0be049f',
+      taskId: 'task_c3a63e4f630c',
+      runId: 'run_27e86c4ba492',
+      workerState: 'ready',
+      dispatchStatus: 'dispatched',
+      resource: { endpointIncarnation: `structured:${agy1OrcaId}` },
+      projection: {
+        provider: { id: 'antigravity', model: 'gemini-4-neon' },
+        workspace: { id: 'repo::/workspace/bodapi/w1-1239-echo' },
+        liveness: { verdict: 'live', observedAt: baseMs + 1_120_000 },
+        evidence: { durable: true, liveStatus: 'fresh', lastObservedAt: baseMs + 1_180_000 },
+      },
+    },
+    {
+      dispatchId: 'ctx_4f9fe8d30bc9',
+      taskId: 'task_4d453b676bf6',
+      runId: 'run_27e86c4ba492',
+      workerState: 'ready',
+      dispatchStatus: 'dispatched',
+      resource: { endpointIncarnation: `structured:${agy2OrcaId}` },
+      projection: {
+        provider: { id: 'antigravity', model: 'gemini-4-neon' },
+        workspace: { id: 'repo::/workspace/bodapi/w1-1240-entitlements' },
+      },
+    },
+    {
+      dispatchId: 'ctx_537549050913',
+      taskId: 'task_89705d448038',
+      runId: 'run_27e86c4ba492',
+      workerState: 'succeeded',
+      dispatchStatus: 'dispatched',
+      resource: { endpointIncarnation: `structured:${agy3OrcaId}` },
+      projection: {
+        provider: { id: 'antigravity', model: 'gemini-4-neon' },
+        workspace: { id: 'repo::/workspace/bodapi/w1-1241-site-url' },
+      },
+    },
+  ]
+
+  const snap = {
+    run: {
+      id: 'run_27e86c4ba492',
+      objective: 'bodapi #1238 Wave 1',
+      coordinator_handle: null,
+      created_at: baseIso,
+      updated_at: baseIso, // frozen at creation time just like Orca does
+    },
+    tasks: [
+      { id: 'task_c3a63e4f630c', run_id: 'run_27e86c4ba492', task_title: 'jsk t01 · Implementer · #1239', status: 'dispatched', created_at: baseIso },
+      { id: 'task_4d453b676bf6', run_id: 'run_27e86c4ba492', task_title: 'jsk t02 · Implementer · #1240', status: 'dispatched', created_at: baseIso },
+      { id: 'task_89705d448038', run_id: 'run_27e86c4ba492', task_title: 'jsk t03 · Implementer · #1241', status: 'completed', created_at: baseIso },
+    ],
+    workers: rawWorkers,
+    dispatchesByTask: new Map([
+      ['task_c3a63e4f630c', { id: 'ctx_8994f0be049f', task_id: 'task_c3a63e4f630c', run_id: 'run_27e86c4ba492', creator_orca_session_id: coordOrcaId, assignee_orca_session_id: agy1OrcaId, dispatched_at: baseIso }],
+      ['task_4d453b676bf6', { id: 'ctx_4f9fe8d30bc9', task_id: 'task_4d453b676bf6', run_id: 'run_27e86c4ba492', creator_orca_session_id: coordOrcaId, assignee_orca_session_id: agy2OrcaId, dispatched_at: baseIso }],
+      ['task_89705d448038', { id: 'ctx_537549050913', task_id: 'task_89705d448038', run_id: 'run_27e86c4ba492', creator_orca_session_id: coordOrcaId, assignee_orca_session_id: agy3OrcaId, dispatched_at: baseIso }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+    creatorsByOrcaSessionId: new Map([
+      [
+        coordOrcaId,
+        {
+          orcaSessionId: coordOrcaId,
+          agent: 'codex',
+          worktreeId: 'repo::/workspace/bodapi/test-production-seo',
+          paneKey: `structured-agent-session-${coordOrcaId}:pane-1`,
+          title: '$jsk-spec 按照jsk的方式调整issue#1238',
+          updatedAt: baseMs + 1_200_000,
+          state: 'done',
+        },
+      ],
+    ]),
+  }
+
+  const emptyBindings = new RuntimeTracker().snapshot()
+
+  // 1. Cold-start exclusion: neither dispatched Agy worker nor coordinated Codex session may leak as standalone session run
+  const bound = collectOrcaBoundSessionIds(rawWorkers, emptyBindings, undefined, {
+    files: allFiles,
+    runIds: new Set(['run_27e86c4ba492']),
+  })
+  assert.equal(bound.has('d9bda00b-965d-4420-8de9-8ab659a7fb7e'), true)
+  assert.equal(bound.has('da7a4cdb-e438-45ee-b1bb-469a01a3a5cf'), true)
+  assert.equal(bound.has('6e512c69-3f91-4e6f-9f4b-80e863c7fa04'), true)
+  assert.equal(bound.has('01a2bacb-b6c0-7ae1-9de9-d65fa5faa40c'), true)
+  const leakedSessionRuns = buildSessionRunSummaries(allFiles, { excludeSessionIds: bound })
+  assert.equal(leakedSessionRuns.length, 0)
+
+  // 2. buildRunSummaries resolves exactCount=3, coordinator workspace, provider=codex, and active endedAt
+  const summaries = buildRunSummaries([snap.run], rawWorkers, allFiles, emptyBindings)
+  assert.equal(summaries.length, 1)
+  assert.equal(summaries[0].exactCount, 3)
+  assert.equal(summaries[0].provider, 'codex')
+  assert.ok((summaries[0].endedAt ?? 0) > (summaries[0].startedAt ?? 0))
+  assert.ok(summaries[0].workspacePaths.includes('/workspace/bodapi/test-production-seo'))
+
+  // 3. buildRunGraph binds Codex coordinator exact via coordinatedRunIds and keeps Agy dispatch role='implementer'
+  const graph = buildRunGraph(snap, allFiles, emptyBindings, 'all', baseMs + 1_300_000)
+  assert.equal(graph.run.provider, 'codex')
+  assert.equal(graph.run.coordinatorLink?.status, 'bound_exact')
+  assert.equal(graph.run.coordinatorLink?.sessionId, '01a2bacb-b6c0-7ae1-9de9-d65fa5faa40c')
+  assert.equal(graph.tree.sessionId, '01a2bacb-b6c0-7ae1-9de9-d65fa5faa40c')
+  assert.equal(graph.tree.provider, 'codex')
+  assert.equal(graph.tree.workspacePath, '/workspace/bodapi/test-production-seo')
+  assert.equal(graph.tree.meta?.role, 'coordinator')
+
+  const dispNodes = graph.tree.children.flatMap((t) => (t.kind === 'task' ? t.children : []))
+  assert.equal(dispNodes.length, 3)
+  for (const d of dispNodes) {
+    assert.equal(d.meta?.role, 'implementer', `Expected dispatch ${d.id} to retain role=implementer`)
+  }
+  const audFlow = graph.flowEvents?.find((e) => e.fromNodeId === 'sub:agy:sub_aud_1')
+  assert.ok(audFlow)
+  assert.equal(audFlow!.toLabel, 'implementer')
+  assertNoUndefinedValues(graph)
+
+  // 4. resolveSessionLinks + querySessions propagate resolved roles
+  const resolved = resolveSessionLinks({
+    snapshots: [snap],
+    files: allFiles,
+    bindings: emptyBindings,
+    orcaSourceStatus: 'available',
+    checkedScope: 'all_runs',
+    nowMs: baseMs + 1_300_000,
+  })
+  const sessions = querySessions(
+    allFiles,
+    { scope: 'all', limit: 20 },
+    {
+      historyDays: 14,
+      activeWorkspacePath: null,
+      selectedWorkspacePath: null,
+      projectRootPaths: [],
+      childWorktreePaths: [],
+      sessionLinks: resolved.links,
+      nowMs: baseMs + 1_300_000,
+    }
+  )
+  const roleBySid = new Map(sessions.items.map((s) => [s.sessionId, s.agentRole]))
+  assert.equal(roleBySid.get('01a2bacb-b6c0-7ae1-9de9-d65fa5faa40c'), 'coordinator')
+  assert.equal(roleBySid.get('d9bda00b-965d-4420-8de9-8ab659a7fb7e'), 'implementer')
+  assert.equal(roleBySid.get('da7a4cdb-e438-45ee-b1bb-469a01a3a5cf'), 'implementer')
+  assert.equal(roleBySid.get('6e512c69-3f91-4e6f-9f4b-80e863c7fa04'), 'implementer')
+})
+
+test('buildRunGraph resolves creator coordinator via pane hook, metadata fallback, and keeps codex provider when file missing', () => {
+  const baseMs = Date.parse('2026-12-28T06:09:47.000Z')
+  const baseIso = '2026-12-28T06:09:47Z'
+  const coordOrcaId = 'orca_coord_meta_1'
+  const paneKey = `structured-agent-session-${coordOrcaId}:pane-meta`
+  const coordNoCmdFile = makeSessionFile({
+    provider: 'codex',
+    sessionId: 'codex_meta_match_1',
+    session: {
+      title: '$jsk-spec 调整issue#1238 的完整标题很长很长',
+      cwd: '/workspace/bodapi/coord-ws',
+      startedAt: baseMs - 30_000,
+      endedAt: baseMs + 90_000,
+    } as ParsedSessionFile['session'],
+  })
+  const agyWorker = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'agy_w_only',
+    session: { cwd: '/workspace/bodapi/worker-ws', startedAt: baseMs, endedAt: baseMs + 60_000 } as ParsedSessionFile['session'],
+  })
+  const creatorInfo = {
+    orcaSessionId: coordOrcaId,
+    agent: 'codex',
+    worktreeId: 'repo::/workspace/bodapi/coord-ws',
+    paneKey,
+    title: '$jsk-spec 调整issue#1238…',
+    updatedAt: baseMs + 95_000,
+    state: 'done',
+  }
+  const baseSnap = {
+    run: { id: 'run_meta', objective: 'Meta Coord', created_at: baseIso, updated_at: baseIso },
+    tasks: [{ id: 't1', run_id: 'run_meta', task_title: '[Implementer] W1', status: 'completed', created_at: baseIso }],
+    workers: [{ dispatchId: 'ctx_1', taskId: 't1', runId: 'run_meta', projection: { provider: { id: 'antigravity' }, workspace: { id: 'repo::/workspace/bodapi/worker-ws' } } }],
+    dispatchesByTask: new Map([
+      ['t1', { id: 'ctx_1', task_id: 't1', run_id: 'run_meta', creator_orca_session_id: coordOrcaId, dispatched_at: baseIso }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+    creatorsByOrcaSessionId: new Map([[coordOrcaId, creatorInfo]]),
+  }
+
+  // Case A: paneKey hook binding resolves exact
+  const tracker = new RuntimeTracker()
+  tracker.recordStatusChanged({ paneKey, state: 'working', receivedAt: baseMs, sessionId: 'codex_meta_match_1' })
+  const gPane = buildRunGraph(baseSnap, [coordNoCmdFile, agyWorker], tracker.snapshot(), 'all', baseMs + 120_000)
+  assert.equal(gPane.run.coordinatorLink?.status, 'bound_exact')
+  assert.equal(gPane.run.coordinatorLink?.sessionId, 'codex_meta_match_1')
+  assert.equal(gPane.run.provider, 'codex')
+
+  // Case B: No hook and no coordinatedRunIds -> metadata fallback resolves inferred
+  const gMeta = buildRunGraph(baseSnap, [coordNoCmdFile, agyWorker], new RuntimeTracker().snapshot(), 'all', baseMs + 120_000)
+  assert.equal(gMeta.run.coordinatorLink?.confidence, 'inferred')
+  assert.equal(gMeta.run.coordinatorLink?.sessionId, 'codex_meta_match_1')
+  assert.equal(gMeta.run.provider, 'codex')
+
+  // Case C: Coordinator transcript missing -> still reports provider=codex from creatorAgent.agent (not agy)
+  const gMissing = buildRunGraph(baseSnap, [agyWorker], new RuntimeTracker().snapshot(), 'all', baseMs + 120_000)
+  assert.equal(gMissing.run.coordinatorLink?.status, 'missing')
+  assert.equal(gMissing.run.coordinatorLink?.sessionId, null)
+  assert.equal(gMissing.run.provider, 'codex')
+  assert.equal(gMissing.tree.workspacePath, '/workspace/bodapi/coord-ws')
+})
+
+test('OrcaCliCollector.getRunSnapshot enriches creatorsByOrcaSessionId via cached agent show and ignores failures silently', async () => {
+  const calls: string[][] = []
+  const collector = new OrcaCliCollector(async (args) => {
+    calls.push(args)
+    if (args[0] === 'orchestration' && args[1] === 'run-show') {
+      return { ok: true, result: { run: { id: 'run_c1', objective: 'Obj' } } }
+    }
+    if (args[0] === 'orchestration' && args[1] === 'task-list') {
+      return { ok: true, result: { tasks: [{ id: 't1', run_id: 'run_c1' }, { id: 't2', run_id: 'run_c1' }] } }
+    }
+    if (args[0] === 'orchestration' && args[1] === 'gate-list') {
+      return { ok: true, result: { gates: [] } }
+    }
+    if (args[0] === 'orchestration' && args[1] === 'worker-list') {
+      return { ok: true, result: { workers: [], page: { hasMore: false } } }
+    }
+    if (args[0] === 'orchestration' && args[1] === 'dispatch-show') {
+      const taskId = args[3]
+      return {
+        ok: true,
+        result: {
+          dispatch: {
+            id: taskId === 't1' ? 'ctx_1' : 'ctx_2',
+            task_id: taskId,
+            run_id: 'run_c1',
+            creator_orca_session_id: taskId === 't1' ? 'creator_ok' : 'creator_missing',
+            assignee_orca_session_id: taskId === 't1' ? 'assignee_1' : 'assignee_2',
+          },
+        },
+      }
+    }
+    if (args[0] === 'agent' && args[1] === 'show') {
+      if (args[2] === 'creator_ok') {
+        return {
+          ok: true,
+          result: {
+            orcaSessionId: 'creator_ok',
+            places: [
+              {
+                agent: 'codex',
+                worktreeId: 'repo::/workspace/coord',
+                paneKey: 'structured-agent-session-creator_ok:p1',
+                title: 'Coord Title',
+                updatedAt: 1798439975326,
+                state: 'done',
+              },
+            ],
+          },
+        }
+      }
+      return { ok: false, error: 'not found' }
+    }
+    return { ok: false, error: 'unexpected' }
+  })
+
+  const snap = await collector.getRunSnapshot('run_c1')
+  assert.deepEqual(snap.warnings, [])
+  assert.equal(snap.creatorsByOrcaSessionId?.get('creator_ok')?.agent, 'codex')
+  assert.equal(snap.creatorsByOrcaSessionId?.get('creator_ok')?.worktreeId, 'repo::/workspace/coord')
+  assert.equal(snap.creatorsByOrcaSessionId?.has('creator_missing'), false)
+
+  // Calling getAgentInfo again hits cache
+  const cached = await collector.getAgentInfo('creator_ok')
+  assert.equal(cached?.agent, 'codex')
+  assert.equal(calls.filter((c) => c[0] === 'agent' && c[2] === 'creator_ok').length, 1)
 })

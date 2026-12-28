@@ -9,6 +9,7 @@
 import { resolveDateRangeWindow } from '../domain/activity'
 import {
   buildRunSummaries,
+  buildSessionLookup,
   buildSessionRunSummaries,
   collectOrcaBoundSessionIds,
   mergeRunSummaries,
@@ -83,6 +84,7 @@ function fingerprintInputs(
     h = hashStrFnv1a(h, f.filePath)
     h = hashStrFnv1a(h, f.session.sessionId)
     h = hashStrFnv1a(h, f.session.orcaSessionId ?? '')
+    h = hashStrFnv1a(h, f.session.coordinatedRunIds?.join(',') ?? '')
     h = hashStrFnv1a(h, f.session.parentSessionId ?? '')
     h = hashStrFnv1a(h, f.session.cwd ?? '')
   }
@@ -170,6 +172,7 @@ export async function buildFilteredRunsList(opts: {
   bindings: RuntimeBindingsSnapshot
   sessionLinks: ReadonlyMap<string, SessionLinkMeta>
   lineageRunWorkspaces: ReadonlyMap<string, readonly string[]>
+  resolvedGraphs?: ReadonlyMap<string, RunGraphResponse>
   scope: OverviewScope
   selectedWorkspacePath: string | null
   childWorktreePaths: readonly string[]
@@ -190,14 +193,20 @@ export async function buildFilteredRunsList(opts: {
     opts.cli.listRuns(fetchLimit, force),
     opts.cli.listAllWorkers(force),
   ])
+  const sharedLookup = buildSessionLookup(opts.files)
   const orcaRuns = buildRunSummaries(
     runsRes.runs,
     workersRes.workers,
     opts.files,
     opts.bindings,
-    opts.lineageRunWorkspaces
+    opts.lineageRunWorkspaces,
+    opts.resolvedGraphs
   )
-  const orcaBound = collectOrcaBoundSessionIds(workersRes.workers, opts.bindings, opts.sessionLinks)
+  const runIds = new Set(runsRes.runs.filter((r) => r.id && r.id !== 'run_unbound').map((r) => r.id))
+  const orcaBound = collectOrcaBoundSessionIds(workersRes.workers, opts.bindings, opts.sessionLinks, {
+    lookup: sharedLookup,
+    runIds,
+  })
   const sessionRuns = buildSessionRunSummaries(opts.files, { excludeSessionIds: orcaBound })
   const allRuns = mergeRunSummaries(orcaRuns, sessionRuns)
   const scopeSel: ScopeSelection = {
@@ -257,6 +266,10 @@ export class RuntimeLinkResolver {
 
   getCachedLinks(): ReadonlyMap<string, SessionLinkMeta> {
     return this.cached?.result.links ?? EMPTY_LINKS
+  }
+
+  getCachedGraphs(): ReadonlyMap<string, RunGraphResponse> | undefined {
+    return this.cached?.result.graphsByRunId
   }
 
   async resolve(opts: {

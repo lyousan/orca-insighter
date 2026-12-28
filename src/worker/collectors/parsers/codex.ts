@@ -235,7 +235,160 @@ const CODEX_STATUS_ERR_TAG = Buffer.from('"status":"error"')
 const CODEX_STATUS_FAIL_TAG = Buffer.from('"status":"failed"')
 const CODEX_STATUS_ERR_ESC_TAG = Buffer.from('\\"status\\":\\"error\\"')
 const CODEX_STATUS_FAIL_ESC_TAG = Buffer.from('\\"status\\":\\"failed\\"')
+const CODEX_ORCH_HINT = Buffer.from('orchestration ')
+const CODEX_CMD_EXEC_TAG = Buffer.from('"CommandExecution"')
+const CODEX_RUN_PREFIX_HINT = Buffer.from('run_')
+const ORCH_COORD_CMD_GLOBAL_RE = /\borchestration\s+(?:run-create|run-use|task-create|worker-start|dispatch)\b/g
+const ORCH_RUN_FLAG_RE = /--(?:run|id)(?:\s+|=)['"]?(run_[a-z0-9]{6,})\b/gi
+const ORCH_RUN_JSON_RE = /\\?"(?:runId|run_id|id)\\?"\s*:\s*\\?"(run_[a-z0-9]{6,})\\?"/gi
+const ORCH_VALID_RUN_ID_RE = /^run_[a-z0-9]{6,}$/i
 const MAX_PENDING_CODEX_CALLS = 64
+const MAX_COORDINATED_RUNS = 32
+const MAX_PENDING_COORD_CALLS = 32
+
+function addCoordinatedRunId(carry: CodexCarryState, rawId: string): void {
+  if (!rawId || rawId === 'run_unbound' || !ORCH_VALID_RUN_ID_RE.test(rawId)) return
+  if (!carry.coordinatedRunIds) carry.coordinatedRunIds = []
+  if (carry.coordinatedRunIds.includes(rawId)) return
+  if (carry.coordinatedRunIds.length >= MAX_COORDINATED_RUNS) return
+  carry.coordinatedRunIds.push(rawId)
+}
+
+function hasValidCoordOrchestrationCmd(text: string): boolean {
+  if (!text) return false
+  ORCH_COORD_CMD_GLOBAL_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = ORCH_COORD_CMD_GLOBAL_RE.exec(text)) !== null) {
+    const start = m.index
+    const prefix = text.slice(Math.max(0, start - 20), start)
+    if (/\bskills\s+get\s+$/.test(prefix)) continue
+    const endIdx = text.slice(start).search(/[\n;|&]/)
+    const seg = endIdx >= 0 ? text.slice(start, start + endIdx) : text.slice(start)
+    if (/(?:^|\s)--help\b/.test(seg)) continue
+    return true
+  }
+  return false
+}
+
+function extractCoordCommandRunIds(text: string, carry: CodexCarryState): boolean {
+  if (!hasValidCoordOrchestrationCmd(text)) return false
+  ORCH_RUN_FLAG_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = ORCH_RUN_FLAG_RE.exec(text)) !== null) {
+    addCoordinatedRunId(carry, m[1])
+  }
+  return true
+}
+
+function extractCoordOutputRunIds(text: string, carry: CodexCarryState): void {
+  if (!text || !text.includes('run_')) return
+  ORCH_RUN_JSON_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = ORCH_RUN_JSON_RE.exec(text)) !== null) {
+    addCoordinatedRunId(carry, m[1])
+  }
+}
+
+function inspectCodexCoordCall(lineBuf: Buffer, carry: CodexCarryState): void {
+  if (!lineBuf.includes(CODEX_ORCH_HINT)) return
+  let callId: string | null = null
+  let cmdText = ''
+  try {
+    const parsed = JSON.parse(lineBuf.toString('utf8')) as { payload?: Record<string, unknown> }
+    const p = parsed?.payload
+    if (p && typeof p === 'object') {
+      callId = typeof p.call_id === 'string' && p.call_id ? p.call_id : null
+      if (typeof p.input === 'string') cmdText = p.input
+      else if (typeof p.arguments === 'string') cmdText = p.arguments
+    }
+  } catch {
+    const raw = lineBuf.toString('utf8')
+    const cm = CODEX_CALL_ID_RE.exec(raw)
+    callId = cm?.[1] ?? null
+    cmdText = raw
+  }
+  if (!extractCoordCommandRunIds(cmdText, carry)) return
+  if (callId) {
+    if (!carry.pendingCoordCallIds) carry.pendingCoordCallIds = []
+    if (!carry.pendingCoordCallIds.includes(callId)) {
+      if (carry.pendingCoordCallIds.length >= MAX_PENDING_COORD_CALLS) {
+        carry.pendingCoordCallIds.shift()
+      }
+      carry.pendingCoordCallIds.push(callId)
+    }
+  }
+}
+
+function inspectCodexCoordOutput(lineBuf: Buffer, carry: CodexCarryState): void {
+  const pending = carry.pendingCoordCallIds
+  if (!pending || pending.length === 0) return
+  if (!lineBuf.includes(CODEX_RUN_PREFIX_HINT)) {
+    // Still clear matched call_id so non-run outputs do not linger in pendingCoordCallIds
+    const head = lineBuf.subarray(0, Math.min(lineBuf.length, 640)).toString('utf8')
+    const tail = lineBuf.length > 640 ? lineBuf.subarray(Math.max(0, lineBuf.length - 640)).toString('utf8') : ''
+    const cm = CODEX_CALL_ID_RE.exec(head) ?? (tail ? CODEX_CALL_ID_RE.exec(tail) : null)
+    if (cm) {
+      const idx = pending.indexOf(cm[1])
+      if (idx >= 0) pending.splice(idx, 1)
+    }
+    return
+  }
+  const head = lineBuf.subarray(0, Math.min(lineBuf.length, 640)).toString('utf8')
+  const tail = lineBuf.length > 640 ? lineBuf.subarray(Math.max(0, lineBuf.length - 640)).toString('utf8') : ''
+  let callId = (CODEX_CALL_ID_RE.exec(head) ?? (tail ? CODEX_CALL_ID_RE.exec(tail) : null))?.[1] ?? null
+  let outText: string | null = null
+  if (!callId) {
+    try {
+      const parsed = JSON.parse(lineBuf.toString('utf8')) as { payload?: Record<string, unknown> }
+      const p = parsed?.payload
+      if (p && typeof p === 'object') {
+        callId = typeof p.call_id === 'string' && p.call_id ? p.call_id : null
+        if (typeof p.output === 'string') outText = p.output
+        else if (p.output !== undefined) outText = JSON.stringify(p.output)
+      }
+    } catch {
+      return
+    }
+  }
+  if (!callId) return
+  const idx = pending.indexOf(callId)
+  if (idx < 0) return
+  pending.splice(idx, 1)
+  if (outText === null) {
+    try {
+      const parsed = JSON.parse(lineBuf.toString('utf8')) as { payload?: Record<string, unknown> }
+      const o = parsed?.payload?.output
+      outText = typeof o === 'string' ? o : o !== undefined ? JSON.stringify(o) : ''
+    } catch {
+      outText = lineBuf.toString('utf8')
+    }
+  }
+  extractCoordOutputRunIds(outText, carry)
+}
+
+function inspectCodexCommandExecution(lineBuf: Buffer, carry: CodexCarryState): void {
+  if (!lineBuf.includes(CODEX_CMD_EXEC_TAG) || !lineBuf.includes(CODEX_ORCH_HINT)) return
+  try {
+    const parsed = JSON.parse(lineBuf.toString('utf8')) as { payload?: { item?: Record<string, unknown> } }
+    const item = parsed?.payload?.item
+    if (!item || item.type !== 'CommandExecution') return
+    const cmdText = Array.isArray(item.command)
+      ? item.command.filter((x): x is string => typeof x === 'string').join(' ')
+      : typeof item.command === 'string'
+        ? item.command
+        : ''
+    if (!extractCoordCommandRunIds(cmdText, carry)) return
+    const outText =
+      typeof item.aggregated_output === 'string'
+        ? item.aggregated_output
+        : item.aggregated_output !== undefined
+          ? JSON.stringify(item.aggregated_output)
+          : ''
+    extractCoordOutputRunIds(outText, carry)
+  } catch {
+    // ignore malformed CommandExecution line
+  }
+}
 
 function cloneCodexOpenTurn(ot: CodexOpenTurnCarry | null | undefined): CodexOpenTurnCarry | null {
   if (!ot) return null
@@ -452,10 +605,14 @@ function shouldSkipCodexLine(
     }
     if (isToolCall) {
       inspectCodexToolInvocation(lineBuf, carry, invocations, fallbackTs)
+      inspectCodexCoordCall(lineBuf, carry)
     }
     if (isToolOutput) {
       inspectCodexToolError(lineBuf, carry, invocations, fallbackTs)
+      inspectCodexCoordOutput(lineBuf, carry)
     }
+  } else if (lineBuf.includes(BULKY_ITEM_COMPLETED)) {
+    inspectCodexCommandExecution(lineBuf, carry)
   }
   if (needUserFallback && isResponseItem && lineBuf.includes(KEEP_ROLE_USER)) {
     return false
@@ -522,6 +679,12 @@ export async function parseCodexFile(
         openTurn: cloneCodexOpenTurn(prev!.codexCarry!.openTurn),
         ...(prev!.codexCarry!.pendingMcpByCallId
           ? { pendingMcpByCallId: { ...prev!.codexCarry!.pendingMcpByCallId } }
+          : {}),
+        ...(prev!.codexCarry!.coordinatedRunIds
+          ? { coordinatedRunIds: [...prev!.codexCarry!.coordinatedRunIds] }
+          : {}),
+        ...(prev!.codexCarry!.pendingCoordCallIds
+          ? { pendingCoordCallIds: [...prev!.codexCarry!.pendingCoordCallIds] }
           : {}),
       }
     : {
@@ -870,6 +1033,9 @@ export async function parseCodexFile(
   session.lastToolName = carry.lastToolName ?? null
   session.isParked = false
   session.hasOpenTurn = Boolean(carry.openTurn)
+  if (carry.coordinatedRunIds && carry.coordinatedRunIds.length > 0) {
+    session.coordinatedRunIds = [...carry.coordinatedRunIds]
+  }
 
   const outputTurns = [...completedTurns]
   if (carry.openTurn) {

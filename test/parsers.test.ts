@@ -888,7 +888,7 @@ test('parsers extract Skill & MCP invocations, error attribution, live hints, an
     )
 
     const agyParsed = await parseAgyFile(agyPath, statOf(agyPath))
-    assert.equal(agyParsed.schemaVersion, 3)
+    assert.equal(agyParsed.schemaVersion, 4)
     assert.equal(agyParsed.session.isParked, true)
     assert.equal(agyParsed.session.hasOpenTurn, false)
     assert.equal(agyParsed.session.lastToolName, 'post_message')
@@ -951,7 +951,7 @@ test('parsers extract Skill & MCP invocations, error attribution, live hints, an
         .join('\n') + '\n'
     )
     const codexParsed = await parseCodexFile(codexPath, statOf(codexPath))
-    assert.equal(codexParsed.schemaVersion, 3)
+    assert.equal(codexParsed.schemaVersion, 4)
     assert.equal(codexParsed.session.hasOpenTurn, true)
     assert.equal(codexParsed.session.lastToolName, 'mcp__github__list_prs')
     assert.equal(codexParsed.skillCalls?.[0]?.name, 'diagnosing-bugs')
@@ -991,7 +991,7 @@ test('parsers extract Skill & MCP invocations, error attribution, live hints, an
         .join('\n') + '\n'
     )
     const piParsed = await parsePiFile(piPath, statOf(piPath))
-    assert.equal(piParsed.schemaVersion, 3)
+    assert.equal(piParsed.schemaVersion, 4)
     assert.equal(piParsed.session.lastToolName, 'mcp__linear__get_issue')
     assert.equal(piParsed.skillCalls?.[0]?.name, 'pr')
     assert.equal(piParsed.mcpCalls?.[0]?.server, 'linear')
@@ -1299,6 +1299,260 @@ test('parsers align Agy pendingMcpQueue slots, parse stringified skill calls, an
     const piRes = await parsePiFile(piFp, statOf(piFp))
     assert.equal(piRes.skillCalls?.[0]?.name, 'tdd')
     assert.ok(Math.abs((piRes.skillCalls?.[0]?.lastUsedAt ?? 0) - oldMtime) < 2000)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('codex and pi parsers extract coordinatedRunIds only from coordinator orchestration commands', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-coord-runs-'))
+  try {
+    // 1. Codex coordinator via custom_tool_call + custom_tool_call_output, function_call + output, and CommandExecution
+    const codexCoordFp = path.join(tmp, 'codex-coord.jsonl')
+    fs.writeFileSync(
+      codexCoordFp,
+      [
+        { timestamp: '2026-12-28T06:00:00.000Z', type: 'session_meta', payload: { id: 'codex_coord_1', cwd: '/workspace/coord' } },
+        // custom_tool_call run-create paired with JSON runId output
+        {
+          timestamp: '2026-12-28T06:00:01.000Z',
+          type: 'response_item',
+          payload: {
+            type: 'custom_tool_call',
+            call_id: 'cc_rc',
+            name: 'exec',
+            input: "orca orchestration run-create --environment local --objective 'demo' --json",
+          },
+        },
+        {
+          timestamp: '2026-12-28T06:00:02.000Z',
+          type: 'response_item',
+          payload: {
+            type: 'custom_tool_call_output',
+            call_id: 'cc_rc',
+            output: [{ type: 'input_text', text: '{"runId":"run_alpha123456","objective":"demo"}' }],
+          },
+        },
+        // function_call run-use with explicit --id flag
+        {
+          timestamp: '2026-12-28T06:00:03.000Z',
+          type: 'response_item',
+          payload: {
+            type: 'function_call',
+            call_id: 'fc_ru',
+            name: 'shell',
+            arguments: JSON.stringify({ cmd: 'orca orchestration run-use --id run_beta123456 --json' }),
+          },
+        },
+        {
+          timestamp: '2026-12-28T06:00:04.000Z',
+          type: 'response_item',
+          payload: {
+            type: 'function_call_output',
+            call_id: 'fc_ru',
+            output: '{"ok":true}',
+          },
+        },
+        // event_msg item_completed CommandExecution with worker-start output
+        {
+          timestamp: '2026-12-28T06:00:05.000Z',
+          type: 'event_msg',
+          payload: {
+            type: 'item_completed',
+            thread_id: 'codex_coord_1',
+            item: {
+              type: 'CommandExecution',
+              id: 'exec-1',
+              command: ['/bin/zsh', '-lc', 'orca orchestration worker-start --run run_gamma123456 --json'],
+              aggregated_output: '{"ok":true,"result":{"runId":"run_delta123456"}}',
+            },
+          },
+        },
+        // False-positive traps: skills get, --help, worker-show, run_unbound must NOT be added
+        {
+          timestamp: '2026-12-28T06:00:06.000Z',
+          type: 'event_msg',
+          payload: {
+            type: 'item_completed',
+            thread_id: 'codex_coord_1',
+            item: {
+              type: 'CommandExecution',
+              id: 'exec-2',
+              command: ['/bin/zsh', '-lc', 'orca skills get orchestration --full'],
+              aggregated_output: '{"runId":"run_ignore_skill1"}',
+            },
+          },
+        },
+        {
+          timestamp: '2026-12-28T06:00:07.000Z',
+          type: 'response_item',
+          payload: {
+            type: 'custom_tool_call',
+            call_id: 'cc_help',
+            name: 'exec',
+            input: 'orca orchestration run-create --help',
+          },
+        },
+        {
+          timestamp: '2026-12-28T06:00:08.000Z',
+          type: 'response_item',
+          payload: {
+            type: 'custom_tool_call_output',
+            call_id: 'cc_help',
+            output: '{"runId":"run_ignore_help1"}',
+          },
+        },
+        {
+          timestamp: '2026-12-28T06:00:09.000Z',
+          type: 'response_item',
+          payload: {
+            type: 'function_call',
+            call_id: 'fc_unbound',
+            name: 'shell',
+            arguments: 'orca orchestration dispatch --run run_unbound',
+          },
+        },
+        {
+          timestamp: '2026-12-28T06:00:10.000Z',
+          type: 'response_item',
+          payload: {
+            type: 'function_call_output',
+            call_id: 'fc_unbound',
+            output: '{"runId":"run_unbound"}',
+          },
+        },
+      ]
+        .map((o) => JSON.stringify(o))
+        .join('\n') + '\n'
+    )
+    const coordParsed = await parseCodexFile(codexCoordFp, statOf(codexCoordFp))
+    assert.deepEqual(coordParsed.session.coordinatedRunIds, [
+      'run_alpha123456',
+      'run_beta123456',
+      'run_gamma123456',
+      'run_delta123456',
+    ])
+
+    // 2. Codex worker session mentioning run_... in prompt and worker-show/ask MUST have no coordinatedRunIds
+    const codexWorkerFp = path.join(tmp, 'codex-worker.jsonl')
+    fs.writeFileSync(
+      codexWorkerFp,
+      [
+        { timestamp: '2026-12-28T06:00:00.000Z', type: 'session_meta', payload: { id: 'codex_worker_1', cwd: '/workspace/w' } },
+        {
+          timestamp: '2026-12-28T06:00:01.000Z',
+          type: 'response_item',
+          payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Work on run_alpha123456' }] },
+        },
+        {
+          timestamp: '2026-12-28T06:00:02.000Z',
+          type: 'response_item',
+          payload: {
+            type: 'function_call',
+            call_id: 'fw_1',
+            name: 'shell',
+            arguments: 'orca orchestration worker-show --dispatch ctx_123 --json',
+          },
+        },
+        {
+          timestamp: '2026-12-28T06:00:03.000Z',
+          type: 'response_item',
+          payload: {
+            type: 'function_call_output',
+            call_id: 'fw_1',
+            output: '{"runId":"run_alpha123456"}',
+          },
+        },
+        {
+          timestamp: '2026-12-28T06:00:04.000Z',
+          type: 'event_msg',
+          payload: {
+            type: 'item_completed',
+            thread_id: 'codex_worker_1',
+            item: {
+              type: 'CommandExecution',
+              id: 'exec-w1',
+              command: ['/bin/zsh', '-lc', 'orca orchestration ask --question hi'],
+              aggregated_output: '{"runId":"run_alpha123456"}',
+            },
+          },
+        },
+      ]
+        .map((o) => JSON.stringify(o))
+        .join('\n') + '\n'
+    )
+    const workerParsed = await parseCodexFile(codexWorkerFp, statOf(codexWorkerFp))
+    assert.equal('coordinatedRunIds' in workerParsed.session, false)
+
+    // 3. Pi coordinator via toolCall + matching toolResult, plus worker negative case
+    const piCoordFp = path.join(tmp, 'pi-coord.jsonl')
+    fs.writeFileSync(
+      piCoordFp,
+      [
+        { type: 'session', id: 'pi_coord_1', cwd: '/workspace/coord', timestamp: '2026-12-28T06:00:00.000Z' },
+        {
+          type: 'message',
+          id: 'p_c1',
+          timestamp: '2026-12-28T06:00:01.000Z',
+          message: {
+            role: 'assistant',
+            model: 'claude-sonnet-4-5',
+            stopReason: 'toolUse',
+            content: [
+              { type: 'toolCall', id: 'ptc_rc', name: 'bash', arguments: { command: 'orca orchestration run-create --objective hi --json' } },
+              { type: 'toolCall', id: 'ptc_ws', name: 'bash', arguments: { command: 'orca orchestration worker-show --dispatch ctx_1 --json' } },
+              { type: 'toolCall', id: 'ptc_tc', name: 'bash', arguments: { command: 'orca orchestration task-create --run run_piflag123 --title t' } },
+            ],
+            usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0 },
+          },
+        },
+        {
+          type: 'message',
+          timestamp: '2026-12-28T06:00:02.000Z',
+          message: { role: 'toolResult', toolCallId: 'ptc_rc', content: '{"runId":"run_piout1234"}' },
+        },
+        {
+          type: 'message',
+          timestamp: '2026-12-28T06:00:03.000Z',
+          message: { role: 'toolResult', toolCallId: 'ptc_ws', content: '{"runId":"run_piignore1"}' },
+        },
+      ]
+        .map((o) => JSON.stringify(o))
+        .join('\n') + '\n'
+    )
+    const piCoordParsed = await parsePiFile(piCoordFp, statOf(piCoordFp))
+    assert.deepEqual(piCoordParsed.session.coordinatedRunIds, ['run_piflag123', 'run_piout1234'])
+
+    const piWorkerFp = path.join(tmp, 'pi-worker.jsonl')
+    fs.writeFileSync(
+      piWorkerFp,
+      [
+        { type: 'session', id: 'pi_worker_1', cwd: '/workspace/w', timestamp: '2026-12-28T06:00:00.000Z' },
+        {
+          type: 'message',
+          id: 'p_w1',
+          timestamp: '2026-12-28T06:00:01.000Z',
+          message: {
+            role: 'assistant',
+            model: 'claude-sonnet-4-5',
+            stopReason: 'toolUse',
+            content: [
+              { type: 'toolCall', id: 'ptc_w', name: 'bash', arguments: { command: 'orca orchestration request-show --request r1 --json' } },
+            ],
+            usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0 },
+          },
+        },
+        {
+          type: 'message',
+          timestamp: '2026-12-28T06:00:02.000Z',
+          message: { role: 'toolResult', toolCallId: 'ptc_w', content: '{"runId":"run_piworker99"}' },
+        },
+      ]
+        .map((o) => JSON.stringify(o))
+        .join('\n') + '\n'
+    )
+    const piWorkerParsed = await parsePiFile(piWorkerFp, statOf(piWorkerFp))
+    assert.equal('coordinatedRunIds' in piWorkerParsed.session, false)
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

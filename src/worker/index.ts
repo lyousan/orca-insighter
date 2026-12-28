@@ -1770,6 +1770,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         bindings: tracker.snapshot(),
         sessionLinks: linkResolver.getCachedLinks(),
         lineageRunWorkspaces,
+        resolvedGraphs: linkResolver.getCachedGraphs(),
         scope: scopeMeta.scope,
         selectedWorkspacePath: scopeMeta.selectedWorkspacePath,
         childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),

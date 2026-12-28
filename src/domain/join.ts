@@ -22,7 +22,7 @@ import type {
   SemanticMeta,
   TurnTimingRecord,
 } from './model'
-import { resolveSemanticMeta } from './semantic-meta'
+import { normalizeSemanticRole, resolveSemanticMeta } from './semantic-meta'
 import {
   LLM_STEP_CAP_MS,
   mergeIntervals,
@@ -682,6 +682,7 @@ interface SessionLookup {
   bySessionId: Map<string, ParsedSessionFile>
   byOrcaSessionId: Map<string, ParsedSessionFile>
   byAgyHash: Map<string, ParsedSessionFile[]>
+  byCoordinatedRunId: Map<string, ParsedSessionFile[]>
   childrenByParentId: Map<string, ParsedSessionFile[]>
   parentIdBySessionId: Map<string, string>
   allFiles: readonly ParsedSessionFile[]
@@ -720,6 +721,7 @@ export function buildSessionLookup(files: readonly ParsedSessionFile[]): Session
   const byOrcaSessionId = new Map<string, ParsedSessionFile>()
   const byFilePath = new Map<string, ParsedSessionFile>()
   const byAgyHash = new Map<string, ParsedSessionFile[]>()
+  const byCoordinatedRunId = new Map<string, ParsedSessionFile[]>()
   const childrenByParentId = new Map<string, ParsedSessionFile[]>()
   const parentIdBySessionId = new Map<string, string>()
 
@@ -744,6 +746,17 @@ export function buildSessionLookup(files: readonly ParsedSessionFile[]): Session
       }
       arr.push(f)
     }
+    if (Array.isArray(f.session.coordinatedRunIds) && f.session.coordinatedRunIds.length > 0) {
+      for (const rid of f.session.coordinatedRunIds) {
+        if (!rid || rid === 'run_unbound') continue
+        let arr = byCoordinatedRunId.get(rid)
+        if (!arr) {
+          arr = []
+          byCoordinatedRunId.set(rid, arr)
+        }
+        arr.push(f)
+      }
+    }
   }
 
   for (const f of files) {
@@ -757,7 +770,42 @@ export function buildSessionLookup(files: readonly ParsedSessionFile[]): Session
     }
     arr.push(f)
   }
-  return { bySessionId, byOrcaSessionId, byAgyHash, childrenByParentId, parentIdBySessionId, allFiles: files }
+  return { bySessionId, byOrcaSessionId, byAgyHash, byCoordinatedRunId, childrenByParentId, parentIdBySessionId, allFiles: files }
+}
+
+function extractOrcaSessionIdFromWorker(w: RawWorker): string | null {
+  const inc = w.resource?.endpointIncarnation
+  if (typeof inc !== 'string' || !inc.startsWith('structured:')) return null
+  const sid = inc.slice('structured:'.length).trim()
+  return sid ? sid : null
+}
+
+function findPaneSessionForOrcaId(
+  bindings: RuntimeBindingsSnapshot,
+  orcaSessionId: string,
+  explicitPaneKey?: string | null
+): string | null {
+  if (explicitPaneKey) {
+    const sid = bindings.paneToSession.get(explicitPaneKey)
+    if (sid) return sid
+  }
+  const prefix = `structured-agent-session-${orcaSessionId}:`
+  for (const [k, sid] of bindings.paneToSession.entries()) {
+    if (k.startsWith(prefix) && sid) return sid
+  }
+  return null
+}
+
+function matchesCreatorTitle(agentTitle: string | null | undefined, sessionTitle: string | null | undefined): boolean {
+  const norm = (s: string) => s.replace(/\s+/g, ' ').replace(/(?:…|\.\.\.)+$/g, '').trim().toLowerCase()
+  if (!agentTitle || !sessionTitle) return false
+  const a = norm(agentTitle)
+  const s = norm(sessionTitle)
+  if (!a || !s) return false
+  if (a === s) return true
+  const minLen = Math.min(a.length, s.length)
+  if (minLen < 6) return false
+  return s.startsWith(a) || a.startsWith(s)
 }
 
 function pickPrimaryAgyFile(
@@ -796,7 +844,8 @@ export function buildRunSummaries(
   workers: readonly RawWorker[],
   files: readonly ParsedSessionFile[],
   bindings: RuntimeBindingsSnapshot,
-  lineageRunWorkspaces?: ReadonlyMap<string, readonly string[]>
+  lineageRunWorkspaces?: ReadonlyMap<string, readonly string[]>,
+  resolvedGraphs?: ReadonlyMap<string, RunGraphResponse>
 ): RunSummary[] {
   const workersByRun = new Map<string, RawWorker[]>()
   for (const w of workers) {
@@ -817,6 +866,13 @@ export function buildRunSummaries(
       let exactCount = 0
       let inferredCount = 0
       let unlinkedCount = 0
+      const startedAt = parseTimestampMs(r.created_at)
+      let maxEndedAt = parseTimestampMs(r.updated_at)
+      const bumpEndedAt = (ts: number | null | undefined) => {
+        if (typeof ts === 'number' && Number.isFinite(ts) && (maxEndedAt === null || ts > maxEndedAt)) {
+          maxEndedAt = ts
+        }
+      }
       const wsSet = new Set<string>()
       const addWs = (raw: string | null | undefined) => {
         const norm = normalizeWorktreePath(raw)
@@ -826,15 +882,40 @@ export function buildRunSummaries(
       if (lineagePaths) {
         for (const lp of lineagePaths) addWs(lp)
       }
+      const workerFilePaths = new Set<string>()
       for (const w of rWorkers) {
+        bumpEndedAt(w.projection?.evidence?.lastObservedAt)
+        bumpEndedAt(w.projection?.liveness?.observedAt)
         const wsPath = workspacePathFromProjection(w.projection?.workspace?.id)
         addWs(wsPath)
         const hookExact = bindings.dispatchToSession.get(w.dispatchId)
         const termSid = w.agentTerminalHandle ? bindings.terminalToSession.get(w.agentTerminalHandle) : undefined
-        const matchedSid = hookExact?.sessionId ?? (termSid && lookup.bySessionId.has(termSid) ? termSid : undefined)
+        let matchedFile: ParsedSessionFile | null = null
+        let matchedSid = hookExact?.sessionId ?? (termSid && lookup.bySessionId.has(termSid) ? termSid : undefined)
         if (matchedSid) {
-          const matchedFile = lookup.bySessionId.get(matchedSid)
-          if (matchedFile?.session.cwd) addWs(matchedFile.session.cwd)
+          matchedFile = lookup.bySessionId.get(matchedSid) ?? null
+        } else {
+          const orcaSid = extractOrcaSessionIdFromWorker(w)
+          if (orcaSid) {
+            const agyCands = lookup.byAgyHash.get(sha256Prefix32(orcaSid))
+            if (agyCands && agyCands.length > 0) {
+              matchedFile = pickPrimaryAgyFile(agyCands, { startedAt, endedAt: maxEndedAt })
+              matchedSid = matchedFile.session.sessionId
+            } else {
+              const direct = lookup.bySessionId.get(orcaSid) ?? lookup.byOrcaSessionId.get(orcaSid) ?? null
+              if (direct) {
+                matchedFile = direct
+                matchedSid = direct.session.sessionId
+              }
+            }
+          }
+        }
+        if (matchedSid) {
+          if (matchedFile) {
+            workerFilePaths.add(matchedFile.filePath)
+            if (matchedFile.session.cwd) addWs(matchedFile.session.cwd)
+            bumpEndedAt(fileTimeBounds(matchedFile).end)
+          }
           exactCount++
           continue
         }
@@ -849,19 +930,51 @@ export function buildRunSummaries(
         if (hasCand) inferredCount++
         else unlinkedCount++
       }
-      const meta = parseRunObjectiveMeta(r.objective ?? null)
+
+      let coordProvider: AgentProvider | undefined
+      const coordCands = lookup.byCoordinatedRunId.get(r.id) ?? []
+      const coordFile =
+        coordCands.find((f) => !workerFilePaths.has(f.filePath) && !f.session.parentSessionId) ??
+        coordCands.find((f) => !workerFilePaths.has(f.filePath)) ??
+        null
+      if (coordFile) {
+        coordProvider = coordFile.provider
+        addWs(coordFile.session.cwd)
+        const coordEnd = fileTimeBounds(coordFile).end
+        if (coordEnd !== null && (startedAt === null || coordEnd >= startedAt)) {
+          bumpEndedAt(coordEnd)
+        }
+      }
+
+      let meta = parseRunObjectiveMeta(r.objective ?? null)
+      let subagentCount: number | undefined
+      const graph = resolvedGraphs?.get(r.id)
+      if (graph) {
+        exactCount = graph.summary.exactCount
+        inferredCount = graph.summary.inferredCount
+        unlinkedCount = graph.summary.unlinkedCount
+        if (graph.summary.subagentCount > 0) subagentCount = graph.summary.subagentCount
+        if (graph.run.provider) coordProvider = graph.run.provider
+        bumpEndedAt(graph.run.endedAt)
+        bumpEndedAt(graph.tree.endedAt)
+        addWs(graph.tree.workspacePath)
+        if (graph.run.meta) meta = graph.run.meta
+      }
+
       const summary: RunSummary = {
         runId: r.id,
         source: 'orca',
         objective: r.objective || r.id,
-        startedAt: parseTimestampMs(r.created_at),
-        endedAt: parseTimestampMs(r.updated_at),
+        startedAt,
+        endedAt: maxEndedAt,
         workerCount: rWorkers.length,
         exactCount,
         inferredCount,
         unlinkedCount,
         workspacePaths: [...wsSet],
       }
+      if (coordProvider) summary.provider = coordProvider
+      if (subagentCount !== undefined) summary.subagentCount = subagentCount
       if (meta) summary.meta = meta
       return summary
     })
@@ -870,7 +983,8 @@ export function buildRunSummaries(
 export function collectOrcaBoundSessionIds(
   workers: readonly RawWorker[],
   bindings: RuntimeBindingsSnapshot,
-  recordedLinks?: ReadonlyMap<string, { runId: string | null }>
+  recordedLinks?: ReadonlyMap<string, { runId: string | null }>,
+  options?: { files?: readonly ParsedSessionFile[]; lookup?: SessionLookup; runIds?: ReadonlySet<string> }
 ): Set<string> {
   const out = new Set<string>()
   for (const b of bindings.dispatchToSession.values()) {
@@ -884,6 +998,34 @@ export function collectOrcaBoundSessionIds(
   if (recordedLinks) {
     for (const [sid, link] of recordedLinks.entries()) {
       if (link.runId && !isSessionRunId(link.runId)) out.add(sid)
+    }
+  }
+  const lookup = options?.lookup ?? (options?.files ? buildSessionLookup(options.files) : null)
+  if (lookup) {
+    for (const w of workers) {
+      if (w.runId === 'run_unbound') continue
+      const orcaSid = extractOrcaSessionIdFromWorker(w)
+      if (!orcaSid) continue
+      const agyCands = lookup.byAgyHash.get(sha256Prefix32(orcaSid))
+      if (agyCands && agyCands.length > 0) {
+        const picked = pickPrimaryAgyFile(agyCands)
+        out.add(picked.session.sessionId)
+        for (const f of agyCands) {
+          if (!f.session.parentSessionId) out.add(f.session.sessionId)
+        }
+      }
+      const direct = lookup.bySessionId.get(orcaSid) ?? lookup.byOrcaSessionId.get(orcaSid) ?? null
+      if (direct) out.add(direct.session.sessionId)
+    }
+    if (options?.runIds) {
+      for (const rid of options.runIds) {
+        if (!rid || rid === 'run_unbound') continue
+        const coords = lookup.byCoordinatedRunId.get(rid)
+        if (!coords) continue
+        for (const f of coords) {
+          out.add(f.session.sessionId)
+        }
+      }
     }
   }
   return out
@@ -1635,10 +1777,15 @@ export function buildRunGraph(
         ? `${friendlyProviderLabel(resolvedProvider)}${resolvedModel ? ` · ${resolvedModel}` : ''}`
         : `执行 ${did.slice(4, 10)}`
 
+      const rawNativeRole = linked.file?.session.agentRole ?? w?.projection?.role ?? null
+      const effectiveNativeRole =
+        taskMeta?.role && normalizeSemanticRole(rawNativeRole) === 'coordinator'
+          ? null
+          : rawNativeRole
       const dispMeta = resolveSemanticMeta({
         spec: task.spec ?? null,
         title: task.task_title ?? task.display_name ?? null,
-        nativeRole: linked.file?.session.agentRole ?? w?.projection?.role ?? null,
+        nativeRole: effectiveNativeRole,
       })
 
       const linkEvidence: LinkEvidenceDto = {
@@ -1882,21 +2029,34 @@ export function buildRunGraph(
   }
 
   const coordHandle = snapshot.run.coordinator_handle ?? null
-  const hasAnyCoordSignal =
-    Boolean(coordHandle) ||
-    allDispatchSpecs.some((s) =>
-      Boolean(
-        (s.detail?.creator_orca_session_id && !dispatchByAssigneeOrca.has(s.detail.creator_orca_session_id)) ||
-          s.worker?.coordinatedFrom
-      )
-    )
+  const creatorCounts = new Map<string, number>()
+  let firstDispatchCreatorPaneKey: string | null = null
+  for (const d of snapshot.dispatchesByTask.values()) {
+    const cid = d.creator_orca_session_id
+    if (cid && !dispatchByAssigneeOrca.has(cid)) {
+      creatorCounts.set(cid, (creatorCounts.get(cid) ?? 0) + 1)
+    }
+    if (!firstDispatchCreatorPaneKey && d.creator_pane_key) {
+      firstDispatchCreatorPaneKey = d.creator_pane_key
+    }
+  }
+  const topCreator =
+    [...creatorCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null
+  const creatorAgent = topCreator ? (snapshot.creatorsByOrcaSessionId?.get(topCreator) ?? null) : null
+  const creatorProv = normalizeProvider(creatorAgent?.agent)
+  const creatorWs = workspacePathFromProjection(creatorAgent?.worktreeId)
 
-  // Primary coordinator resolution (explicit handle -> creator_orca_session_id -> coordinatedFrom handle)
+  // Primary coordinator resolution ladder:
+  // 1. explicit handle -> 2. creator pane hook -> 3. creator agy_sha256/direct ->
+  // 4. worker.coordinatedFrom handle -> 5. transcript coordinatedRunIds -> 6. creatorAgent metadata fallback
   let coordFile: ParsedSessionFile | null = null
+  let coordConfidence: LinkConfidence = 'unlinked'
+  let coordStatus: IdentityLinkStatus = 'missing'
   let coordLinkSource: DispatchNode['linkSource'] = 'none'
   let coordReason = 'coordinator_unresolved'
   let coordMissingReason: string | null = null
   let coordCandidateCount = 0
+  let coordConflictCandidates: string[] | undefined
 
   if (coordHandle) {
     const boundSid = bindings.terminalToSession.get(coordHandle)
@@ -1905,26 +2065,41 @@ export function buildRunGraph(
       coordLinkSource = 'hook_prompt'
       coordReason = 'coordinator_terminal_hook_binding'
       coordCandidateCount = 1
-      if (!coordFile) coordMissingReason = 'coordinator_bound_session_not_indexed'
+      if (coordFile) {
+        coordConfidence = 'exact'
+        coordStatus = 'bound_exact'
+      } else {
+        coordMissingReason = 'coordinator_bound_session_not_indexed'
+      }
     }
   }
-  if (!coordFile) {
-    const creatorCounts = new Map<string, number>()
-    for (const d of snapshot.dispatchesByTask.values()) {
-      const cid = d.creator_orca_session_id
-      if (cid && !dispatchByAssigneeOrca.has(cid)) {
-        creatorCounts.set(cid, (creatorCounts.get(cid) ?? 0) + 1)
+  if (!coordFile && topCreator) {
+    const paneSid = findPaneSessionForOrcaId(
+      bindings,
+      topCreator,
+      creatorAgent?.paneKey ?? firstDispatchCreatorPaneKey
+    )
+    if (paneSid) {
+      const f = lookup.bySessionId.get(paneSid) ?? null
+      if (f) {
+        coordFile = f
+        coordConfidence = 'exact'
+        coordStatus = 'bound_exact'
+        coordLinkSource = 'hook_prompt'
+        coordReason = 'coordinator_creator_pane_hook_binding'
+        coordCandidateCount = 1
       }
     }
-    const topCreator = [...creatorCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null
-    if (topCreator) {
-      const res = resolveCreatorSession(topCreator, runNode.startedAt, runNode.endedAt)
-      if (res.file) {
-        coordFile = res.file
-        coordLinkSource = res.linkSource
-        coordReason = res.reason
-        coordCandidateCount = res.candidateCount
-      }
+  }
+  if (!coordFile && topCreator) {
+    const res = resolveCreatorSession(topCreator, runNode.startedAt, runNode.endedAt)
+    if (res.file) {
+      coordFile = res.file
+      coordConfidence = 'exact'
+      coordStatus = 'bound_exact'
+      coordLinkSource = res.linkSource
+      coordReason = res.reason
+      coordCandidateCount = res.candidateCount
     }
   }
   if (!coordFile) {
@@ -1935,6 +2110,8 @@ export function buildRunGraph(
         const f = lookup.bySessionId.get(boundSid) ?? null
         if (f) {
           coordFile = f
+          coordConfidence = 'exact'
+          coordStatus = 'bound_exact'
           coordLinkSource = 'hook_prompt'
           coordReason = 'coordinator_from_terminal_hook_binding'
           coordCandidateCount = 1
@@ -1943,8 +2120,123 @@ export function buildRunGraph(
       }
     }
   }
+  if (!coordFile) {
+    const cmdCands = (lookup.byCoordinatedRunId.get(snapshot.run.id) ?? []).filter(
+      (f) => !claimedSessions.has(f.filePath)
+    )
+    if (cmdCands.length > 0) {
+      const scored = cmdCands
+        .map((f) => {
+          const isRoot = !f.session.parentSessionId ? 1 : 0
+          const provMatch = creatorProv ? (f.provider === creatorProv ? 1 : 0) : 0
+          const cwd = normalizeWorktreePath(f.session.cwd)
+          const wsMatch = creatorWs && cwd ? (cwd === creatorWs || cwd.startsWith(creatorWs + '/') ? 1 : 0) : 0
+          const bounds = fileTimeBounds(f)
+          const sStart = bounds.start ?? f.mtimeMs
+          const sEnd = bounds.end ?? f.mtimeMs
+          const overlaps =
+            runWindowStart !== null
+              ? sEnd >= runWindowStart - WINDOW_PAD_MS &&
+                sStart <= (runWindowEnd ?? runWindowStart + 3_600_000) + WINDOW_PAD_MS
+                ? 1
+                : 0
+              : 0
+          const dist = runWindowStart !== null ? Math.abs(sStart - runWindowStart) : 0
+          return { file: f, isRoot, provMatch, wsMatch, overlaps, dist }
+        })
+        .sort(
+          (a, b) =>
+            b.isRoot - a.isRoot ||
+            b.provMatch - a.provMatch ||
+            b.wsMatch - a.wsMatch ||
+            b.overlaps - a.overlaps ||
+            a.dist - b.dist ||
+            a.file.session.sessionId.localeCompare(b.file.session.sessionId)
+        )
+      coordFile = scored[0].file
+      coordConfidence = 'exact'
+      coordStatus = 'bound_exact'
+      coordLinkSource = 'env_or_meta'
+      coordReason = 'coordinator_transcript_orchestration_cmd'
+      coordCandidateCount = cmdCands.length
+    }
+  }
+  if (!coordFile && creatorAgent && creatorWs) {
+    const metaCands: Array<{ file: ParsedSessionFile; titleMatch: number; updatedDist: number; startDist: number }> = []
+    for (const f of lookup.allFiles) {
+      if (claimedSessions.has(f.filePath)) continue
+      if (f.session.parentSessionId) continue
+      if (creatorProv && f.provider !== creatorProv) continue
+      const cwd = normalizeWorktreePath(f.session.cwd)
+      if (!cwd || !(cwd === creatorWs || cwd.startsWith(creatorWs + '/'))) continue
+      const bounds = fileTimeBounds(f)
+      const fStart = bounds.start ?? f.mtimeMs
+      const fEnd = bounds.end ?? f.mtimeMs
+      const wStart = runWindowStart
+      const wEnd = runWindowEnd ?? (wStart !== null ? wStart + 3_600_000 : null)
+      const overlapsRun =
+        wStart !== null && wEnd !== null
+          ? fEnd >= wStart - WINDOW_PAD_MS && fStart <= wEnd + WINDOW_PAD_MS
+          : false
+      const nearUpdated =
+        creatorAgent.updatedAt !== null && creatorAgent.updatedAt !== undefined
+          ? Math.abs(fEnd - creatorAgent.updatedAt) <= 600_000
+          : false
+      if (wStart !== null && !overlapsRun && !nearUpdated) continue
+      const titleMatch = matchesCreatorTitle(creatorAgent.title, f.session.title) ? 1 : 0
+      const updatedDist =
+        creatorAgent.updatedAt !== null && creatorAgent.updatedAt !== undefined
+          ? Math.abs(fEnd - creatorAgent.updatedAt)
+          : 0
+      const startDist = wStart !== null ? Math.abs(fStart - wStart) : 0
+      metaCands.push({ file: f, titleMatch, updatedDist, startDist })
+    }
+    if (metaCands.length > 0) {
+      metaCands.sort(
+        (a, b) =>
+          b.titleMatch - a.titleMatch ||
+          a.updatedDist - b.updatedDist ||
+          a.startDist - b.startDist ||
+          a.file.session.sessionId.localeCompare(b.file.session.sessionId)
+      )
+      const best = metaCands[0]
+      const competing = metaCands.filter(
+        (c) =>
+          c.file.session.sessionId !== best.file.session.sessionId &&
+          c.titleMatch === best.titleMatch &&
+          Math.abs(c.updatedDist - best.updatedDist) <= HEURISTIC_CONFLICT_DELTA_MS
+      )
+      const isAmbiguous = competing.length > 0
+      coordFile = best.file
+      coordConfidence = 'inferred'
+      coordStatus = isAmbiguous ? 'ambiguous' : 'inferred'
+      coordLinkSource = 'heuristic'
+      coordReason = isAmbiguous
+        ? 'coordinator_orca_agent_metadata_ambiguous'
+        : 'coordinator_orca_agent_metadata'
+      coordCandidateCount = metaCands.length
+      if (isAmbiguous) {
+        coordConflictCandidates = [
+          best.file.session.sessionId,
+          ...competing.map((c) => c.file.session.sessionId),
+        ].slice(0, 6)
+      }
+    }
+  }
 
-  let resolvedRunProvider: AgentProvider | null = coordFile?.provider ?? inferProviderFromHandle(coordHandle)
+  const hasAnyCoordSignal =
+    Boolean(coordHandle) ||
+    Boolean(creatorAgent) ||
+    Boolean(coordFile) ||
+    allDispatchSpecs.some((s) =>
+      Boolean(
+        (s.detail?.creator_orca_session_id && !dispatchByAssigneeOrca.has(s.detail.creator_orca_session_id)) ||
+          s.worker?.coordinatedFrom
+      )
+    )
+
+  let resolvedRunProvider: AgentProvider | null =
+    coordFile?.provider ?? creatorProv ?? inferProviderFromHandle(coordHandle)
   if (!resolvedRunProvider) {
     for (const w of snapshot.workers) {
       const p = inferProviderFromHandle(w.coordinatedFrom ?? null)
@@ -1985,9 +2277,12 @@ export function buildRunGraph(
     }
   }
 
+  const coordWs = normalizeWorktreePath(coordFile?.session.cwd) ?? creatorWs
+  if (coordWs) runNode.workspacePath = coordWs
+
   const coordinatorLink: CoordinatorLinkDto = {
-    status: coordFile ? 'bound_exact' : 'missing',
-    confidence: coordFile ? 'exact' : 'unlinked',
+    status: coordFile ? coordStatus : 'missing',
+    confidence: coordFile ? coordConfidence : 'unlinked',
     linkSource: coordFile ? coordLinkSource : 'none',
     sessionId: coordFile?.session.sessionId ?? null,
     handle: coordHandle,
@@ -1995,6 +2290,7 @@ export function buildRunGraph(
     reason: coordFile ? coordReason : 'coordinator_unresolved',
     missingReason: coordFile ? null : coordMissingReason,
     candidateCount: coordCandidateCount,
+    ...(coordFile && coordConflictCandidates ? { conflictCandidates: coordConflictCandidates } : {}),
   }
 
   runNode.confidence = coordinatorLink.confidence
@@ -2007,6 +2303,7 @@ export function buildRunGraph(
       reason: coordinatorLink.reason,
       missingReason: coordinatorLink.missingReason,
       candidateCount: coordinatorLink.candidateCount,
+      ...(coordinatorLink.conflictCandidates ? { conflictCandidates: coordinatorLink.conflictCandidates } : {}),
     },
   }
 

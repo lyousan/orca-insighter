@@ -34,6 +34,7 @@ export interface SessionLinkHistoryEntry {
   chainDepth: number
   startedAt: number | null
   endedAt: number | null
+  agentRole: string | null
 }
 
 export interface ResolvedSessionLinksResult {
@@ -130,6 +131,7 @@ function collectNodesFromTree(
       chainDepth,
       startedAt: node.startedAt,
       endedAt: node.endedAt,
+      agentRole: node.meta?.role ?? null,
     })
   }
   for (const ch of node.children) {
@@ -228,6 +230,7 @@ export function resolveSessionLinks(input: ResolveSessionLinksInput): ResolvedSe
         chainDepth: 0,
         startedAt: binding.boundAt,
         endedAt: null,
+        agentRole: null,
       })
     }
   }
@@ -290,6 +293,7 @@ export function resolveSessionLinks(input: ResolveSessionLinksInput): ResolvedSe
       const followUpCount = followUpDispatches.size
       const retryCount = retryDispatches.size
       const runIds = [...runIdsSet].sort()
+      const resolvedRole = primary.agentRole ?? sortedEntries.find((e) => e.agentRole)?.agentRole ?? null
       const linkState: SessionLinkState =
         primary.confidence === 'exact'
           ? 'linked_exact'
@@ -316,6 +320,7 @@ export function resolveSessionLinks(input: ResolveSessionLinksInput): ResolvedSe
         linkState,
         linkReason: primary.reason,
         runIds,
+        ...(resolvedRole ? { agentRole: resolvedRole } : {}),
       })
       continue
     }

@@ -940,6 +940,7 @@ export class InsighterService {
       bindings: this.tracker.snapshot(),
       sessionLinks: this.linkResolver.getCachedLinks(),
       lineageRunWorkspaces: this.lineageRunWorkspaces,
+      resolvedGraphs: this.linkResolver.getCachedGraphs(),
       scope: scopeMeta.scope,
       selectedWorkspacePath: scopeMeta.selectedWorkspacePath,
       childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),

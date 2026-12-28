@@ -58,6 +58,7 @@ export interface SessionLinkMeta {
   maxChainDepth?: number
   linkState?: SessionLinkState
   linkReason?: string | null
+  agentRole?: string | null
   runIds?: string[]
 }
 
@@ -393,7 +394,7 @@ export function querySessions(
       dispatchId: link ? link.dispatchId : null,
       taskId: link ? link.taskId : null,
       runId: link ? link.runId : null,
-      agentRole: file.session.agentRole ?? null,
+      agentRole: link?.agentRole ?? file.session.agentRole ?? null,
       toolErrorCount: sig.toolErrorCount,
       consecutiveToolErrorMax: sig.consecutiveToolErrorMax,
       compactionCount: sig.compactionCount,

@@ -9,7 +9,7 @@ export type LinkConfidence = 'exact' | 'inferred' | 'unlinked';
 export type DurationKind = 'reported' | 'step_delta' | 'wall_clock';
 export type SessionStatus = 'active' | 'waiting' | 'completed' | 'error';
 
-export const PARSER_SCHEMA_VERSION = 3;
+export const PARSER_SCHEMA_VERSION = 4;
 
 export interface SessionSkillCallRecord {
   name: string;
@@ -97,6 +97,7 @@ export interface AgentSession {
   sessionId: string;
   parentSessionId: string | null;
   orcaSessionId?: string | null;
+  coordinatedRunIds?: string[];
   title?: string | null;
   cwd: string | null;
   branch: string | null;
@@ -208,6 +209,8 @@ export interface CodexCarryState {
   explicitCompactionCount?: number;
   lastToolName?: string | null;
   pendingMcpByCallId?: Record<string, { server: string; tool: string }>;
+  coordinatedRunIds?: string[];
+  pendingCoordCallIds?: string[];
 }
 
 export interface PiOpenTurnCarry {
@@ -232,6 +235,8 @@ export interface PiCarryState {
   explicitCompactionCount?: number;
   lastToolName?: string | null;
   pendingMcpByCallId?: Record<string, { server: string; tool: string }>;
+  coordinatedRunIds?: string[];
+  pendingCoordCallIds?: string[];
 }
 
 export interface AgyOpenTurnCarry {
