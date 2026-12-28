@@ -177,6 +177,48 @@ export interface SessionFilterOption {
   branch: string | null
 }
 
+export interface SkillInvocationStatDto {
+  name: string
+  calls: number
+  sessions: number
+  sharePct: number
+  lastUsedAt: number | null
+}
+
+export interface McpToolStatDto {
+  key: string
+  server: string
+  tool: string
+  calls: number
+  errors: number
+  sessions: number
+  sharePct: number
+  lastUsedAt: number | null
+}
+
+export interface McpServerStatDto {
+  server: string
+  calls: number
+  errors: number
+  sessions: number
+  toolCount: number
+  sharePct: number
+  lastUsedAt: number | null
+  tools: McpToolStatDto[]
+}
+
+export interface OverviewInvocationsDto {
+  totalSkillCalls: number
+  uniqueSkills: number
+  totalMcpCalls: number
+  totalMcpErrors: number
+  uniqueMcpServers: number
+  uniqueMcpTools: number
+  skills: SkillInvocationStatDto[]
+  mcpServers: McpServerStatDto[]
+  mcpTools: McpToolStatDto[]
+}
+
 export interface OverviewResponse {
   generatedAt: number
   scope: OverviewScope
@@ -215,6 +257,7 @@ export interface OverviewResponse {
     cacheHits: number
   }
   activity?: TokenActivityResponse
+  invocations?: OverviewInvocationsDto
 }
 
 export interface RefreshResult {
@@ -242,6 +285,7 @@ export interface StatusResponse {
   parseErrors: number
   inProgress: boolean
   rssMb: number
+  pluginDir?: string | null
 }
 
 export interface InsightUpdatedEvent {
@@ -256,6 +300,19 @@ export interface InsightUpdatedEvent {
 
 export type TreeNodeKind = 'run' | 'task' | 'dispatch' | 'subagent'
 export type RunSource = 'orca' | 'session'
+export type NodeLiveState = 'working' | 'waiting' | 'parked' | 'done' | 'error'
+
+export interface RunFlowEventDto {
+  id: string
+  ts: number
+  fromNodeId: string
+  toNodeId: string
+  fromLabel: string
+  toLabel: string
+  kind: 'handoff' | 'message' | 'spawn' | 'retry' | 'rework'
+  isDone?: boolean
+  summary: string
+}
 
 export interface RunSummary {
   runId: string
@@ -297,6 +354,119 @@ export interface SyncWorkspaceResponse {
   changed: boolean
 }
 
+export type SessionLinkState =
+  | 'linked_exact'
+  | 'linked_inferred'
+  | 'checked_unmatched'
+  | 'standalone_session'
+  | 'unresolved_source_unavailable'
+  | 'not_resolved'
+
+export interface LinkCoverageDto {
+  unit: 'session' | 'dispatch'
+  checkedScope: 'all_runs' | 'scoped_runs' | 'single_run' | 'session_only' | 'none'
+  orcaSourceStatus: 'available' | 'partial' | 'unavailable'
+  liveBindingsIncluded: boolean
+  liveOnlyCount: number
+  runsChecked: number
+  stateCounts: {
+    linkedExact: number
+    linkedInferred: number
+    checkedUnmatched: number
+    standaloneSession: number
+    unresolvedSourceUnavailable: number
+    notResolved: number
+  }
+  notes: string[]
+}
+
+export type IdentityLinkStatus = 'bound_exact' | 'inferred' | 'ambiguous' | 'unlinked' | 'missing'
+
+export interface LinkEvidenceDto {
+  identityEvidence: {
+    status: IdentityLinkStatus
+    confidence: LinkConfidence
+    linkSource: DispatchNode['linkSource'] | 'derived'
+    reason: string
+    missingReason: string | null
+    candidateCount: number
+    conflictCandidates?: string[]
+  }
+}
+
+export interface CoordinatorLinkDto {
+  status: IdentityLinkStatus
+  confidence: LinkConfidence
+  linkSource: DispatchNode['linkSource'] | 'derived'
+  sessionId: string | null
+  handle: string | null
+  provider: AgentProvider | null
+  reason: string
+  missingReason: string | null
+  candidateCount: number
+}
+
+export type UsageAttributionStatus =
+  | 'attributed'
+  | 'shared_session_rolled_up'
+  | 'zero_requests'
+  | 'unlinked_no_session'
+  | 'pricing_unavailable'
+
+export type PricingCoverageStatus = 'full' | 'partial' | 'unavailable' | 'not_applicable'
+
+export interface UsageAttributionDto {
+  status: UsageAttributionStatus
+  attributedToNodeId: string | null
+  scope: 'dispatch_slice' | 'whole_session' | 'none'
+  sessionTotalTokens: number | null
+  sessionRequestCount: number | null
+  pricingStatus: PricingCoverageStatus
+}
+
+export interface WaitBreakdownDto {
+  humanGateMs: number
+  workerWaitMs: number
+  unionWaitMs: number
+  overlappingWaitMs: number
+  openGateCount: number
+  criticalPathKnown: boolean
+}
+
+export type CostAllocationBasis =
+  | 'time_window_estimated'
+  | 'whole_session_fallback'
+  | 'none'
+
+export interface AllocationBucketDto {
+  requestCount: number
+  inputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  outputTokens: number
+  reasoningTokens: number
+  totalTokens: number
+  estimatedCostUsd: number | null
+  matchedCostRequests: number
+  costCoveragePct: number | null
+  exactRequests: number
+  windowEstimatedRequests: number
+}
+
+export interface RetroAllocationSummaryDto {
+  basis: CostAllocationBasis
+  subjectBucket: AllocationBucketDto
+  unallocatedTokens: number
+  unallocatedRequests: number
+  unallocatedCostUsd: number | null
+  otherActivityTokens: number
+  otherActivityRequests: number
+  otherActivityCostUsd: number | null
+  sharedSessionsCount: number
+  overlappingRunsCount: number
+  note: string | null
+}
+
 export interface TreeNodeDto {
   id: string
   parentId: string | null
@@ -309,6 +479,7 @@ export interface TreeNodeDto {
   confidence: LinkConfidence
   linkSource: DispatchNode['linkSource'] | 'derived'
   reworkCount: number
+  chainDepth?: number
   isFollowUp: boolean
   isRetry: boolean
   followUpOf: string | null
@@ -326,7 +497,12 @@ export interface TreeNodeDto {
   sessionId: string | null
   workspacePath: string | null
   waitingOnHuman: string | null
+  liveState?: NodeLiveState
+  currentAction?: string | null
+  lastActiveAt?: number | null
   meta?: SemanticMeta
+  linkEvidence?: LinkEvidenceDto
+  usageAttribution?: UsageAttributionDto
   children: TreeNodeDto[]
 }
 
@@ -348,6 +524,7 @@ export interface TimelineLane {
   status: string
   confidence: LinkConfidence
   reworkCount: number
+  chainDepth?: number
   isFollowUp: boolean
   isRetry: boolean
   startedAt: number | null
@@ -365,6 +542,7 @@ export interface TimelineLane {
   depth?: number
   parentLaneId?: string | null
   meta?: SemanticMeta
+  usageAttribution?: UsageAttributionDto
 }
 
 export interface GateDto {
@@ -374,6 +552,8 @@ export interface GateDto {
   title: string
   createdAt: number | null
   resolvedAt: number | null
+  openDurationMs?: number | null
+  isOpen?: boolean
 }
 
 export type RetroSubjectType = 'run' | 'session' | 'scope'
@@ -455,6 +635,20 @@ export interface RetroCodeOutputDto {
   costPer100LinesUsd: number | null
   tokensPer100Lines: number | null
   note: string | null
+  committed?: {
+    commitsCount: number
+    filesChanged: number
+    insertions: number
+    deletions: number
+  }
+  uncommitted?: {
+    filesChanged: number
+    insertions: number
+    deletions: number
+    untrackedFiles: number
+  }
+  diffMode?: 'cumulative_commits_plus_working_tree' | 'working_tree_only' | 'unavailable'
+  deduplicatedCommits?: number
 }
 
 export interface RetroContextSampleDto {
@@ -508,6 +702,10 @@ export interface RetroFactsDto {
   followUpCount: number
   retryCount: number
   reworkTotal: number
+  maxChainDepth?: number
+  pricingStatus?: PricingCoverageStatus
+  waitBreakdown?: WaitBreakdownDto
+  allocation?: RetroAllocationSummaryDto
   errorSessionCount: number
   abortedCount: number
   toolErrorCount: number
@@ -532,6 +730,10 @@ export interface RetroSubjectDto {
     inferred: number
     unlinked: number
   }
+  linkUnit?: 'session' | 'dispatch'
+  linkCoverage?: LinkCoverageDto
+  allocationBasis?: CostAllocationBasis
+  coordinatorLink?: CoordinatorLinkDto
   confidenceNote: string | null
 }
 
@@ -592,6 +794,7 @@ export interface RunGraphResponse {
     endedAt: number | null
     coordinatorHandle: string | null
     meta?: SemanticMeta
+    coordinatorLink?: CoordinatorLinkDto
   }
   summary: {
     taskCount: number
@@ -602,6 +805,7 @@ export interface RunGraphResponse {
     unlinkedCount: number
     followUpCount: number
     retryCount: number
+    maxChainDepth?: number
     gateCount: number
     tokens: number
     wallMs: number
@@ -609,6 +813,7 @@ export interface RunGraphResponse {
     waitMs: number
     idleMs?: number
     rawSpanMs?: number
+    waitBreakdown?: WaitBreakdownDto
   }
   tree: TreeNodeDto
   timeline: {
@@ -619,6 +824,61 @@ export interface RunGraphResponse {
   edges: RelationEdge[]
   gates: GateDto[]
   warnings: string[]
+  flowEvents?: RunFlowEventDto[]
+  liveSummary?: {
+    working: number
+    waiting: number
+    parked: number
+    done: number
+    error: number
+  }
+}
+
+export interface RunDetailCompactDispatchDto {
+  nodeId: string
+  dispatchId: string
+  taskId: string | null
+  taskTitle: string
+  provider: AgentProvider | null
+  model: string | null
+  status: string
+  liveState: NodeLiveState | null
+  sessionId: string | null
+  confidence: LinkConfidence
+  linkSource: DispatchNode['linkSource'] | 'derived'
+  isFollowUp: boolean
+  isRetry: boolean
+  followUpOf: string | null
+  retryOf: string | null
+  chainDepth: number
+  tokens: number
+  requestCount: number
+  wallMs: number
+  activeMs: number
+  waitMs: number
+  startedAt: number | null
+  endedAt: number | null
+  waitingOnHuman: string | null
+  meta?: SemanticMeta
+  linkEvidence?: LinkEvidenceDto
+  usageAttribution?: UsageAttributionDto
+}
+
+export interface RunDetailResponse {
+  generatedAt: number
+  sampledAt: number
+  detail: 'compact' | 'full'
+  run: RunGraphResponse['run']
+  summary: RunGraphResponse['summary']
+  coverage: LinkCoverageDto
+  dispatches?: RunDetailCompactDispatchDto[]
+  gates?: GateDto[]
+  liveSummary?: RunGraphResponse['liveSummary']
+  recentFlowEvents?: RunFlowEventDto[]
+  warnings: string[]
+  tree?: TreeNodeDto
+  timeline?: RunGraphResponse['timeline']
+  edges?: RelationEdge[]
 }
 
 // ---------- Phase 3: Per-Request Detail & On-Demand Worktree Space DTOs ----------
@@ -840,7 +1100,12 @@ export interface SessionSummaryDto {
   abortedCount: number
   errorCount: number
   reworkCount: number
+  followUpCount?: number
   retryCount: number
+  maxChainDepth?: number
+  linkState?: SessionLinkState
+  linkRunIds?: string[]
+  linkReason?: string | null
 }
 
 export interface SessionsListResponse {
@@ -850,6 +1115,7 @@ export interface SessionsListResponse {
   sort: SessionsSort
   statusCounts: Record<SessionStatus, number>
   confidenceCounts: Record<LinkConfidence, number>
+  linkCoverage?: LinkCoverageDto
 }
 
 export type ContextCategoryKey =
@@ -891,9 +1157,14 @@ export interface SessionContextBreakdownResponse {
   sessionId: string
   provider: AgentProvider
   generatedAt: number
+  sampledAt?: number
   referenceContextUsed: number | null
+  currentContextUsed?: number | null
   peakContextUsed: number | null
   firstContextUsed: number | null
+  cumulativeInputTokens?: number
+  preCompactionPeak?: number | null
+  postCompactionLatest?: number | null
   contextWindow: number | null
   usedPct: number | null
   totalEstimatedTokens: number
@@ -905,8 +1176,14 @@ export interface SessionContextBreakdownResponse {
   cacheHitRate: number | null
   categories: ContextCategoryDto[]
   topTools: ContextToolUsageDto[]
+  topToolsTruncated?: boolean
+  totalToolsObserved?: number
   loadedSkills: string[]
   toolDefCount: number | null
+  signalCoverage?: {
+    toolErrorsSupported: boolean
+    note: string | null
+  }
   note: string
 }
 

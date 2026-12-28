@@ -22,6 +22,11 @@ const MAX_LOADED_SKILLS = 20
 const MAX_PENDING_MAP = 500
 const COMPACTION_RATIO = 0.65
 const COMPACTION_MIN_DROP = 15_000
+const COMPACTION_MIN_PREV = 30_000
+
+function isCompactionDrop(prev: number, cur: number): boolean {
+  return prev >= COMPACTION_MIN_PREV && cur <= prev * COMPACTION_RATIO && prev - cur >= COMPACTION_MIN_DROP
+}
 
 const CATEGORY_ORDER: readonly ContextCategoryKey[] = [
   'system_prompt',
@@ -328,7 +333,7 @@ export async function analyzeSessionContext(
       seenFirstCtx = true
     }
     if (peakCtx === null || curCtx > peakCtx) peakCtx = curCtx
-    if (prevCtx !== null && curCtx < prevCtx * COMPACTION_RATIO && prevCtx - curCtx >= COMPACTION_MIN_DROP) {
+    if (prevCtx !== null && isCompactionDrop(prevCtx, curCtx)) {
       compactionCount++
       for (const k of CATEGORY_ORDER) {
         dynB[k] = 0
@@ -634,6 +639,20 @@ export async function analyzeSessionContext(
     // Return best-effort breakdown from already-indexed session request metrics
   }
 
+  if (lastCtx === null) {
+    let prevFromReq = 0
+    for (const r of file.requests) {
+      const c = r.contextUsed ?? 0
+      if (c <= 0) continue
+      if (firstCtx === null) firstCtx = c
+      if (peakCtx === null || c > peakCtx) peakCtx = c
+      if (isCompactionDrop(prevFromReq, c)) {
+        compactionCount++
+      }
+      lastCtx = c
+      prevFromReq = c
+    }
+  }
   if (lastCtx === null && file.session.peakContextUsed && file.session.peakContextUsed > 0) {
     lastCtx = file.session.peakContextUsed
     peakCtx = file.session.peakContextUsed
@@ -809,13 +828,51 @@ export async function analyzeSessionContext(
   let reqIn = 0
   let reqCacheRead = 0
   let reqCacheWrite = 0
+  let preCompactionPeak: number | null = null
+  let postCompactionLatest: number | null = null
+  let windowPeak = 0
+  let seenDrop = false
+  let prevReqCtx = 0
   for (const r of file.requests) {
     reqIn += r.inputTokens
     reqCacheRead += r.cacheReadTokens
     reqCacheWrite += r.cacheWriteTokens
+    const cur = r.contextUsed ?? 0
+    if (cur > 0) {
+      if (isCompactionDrop(prevReqCtx, cur)) {
+        preCompactionPeak = windowPeak > 0 ? windowPeak : prevReqCtx
+        windowPeak = cur
+        seenDrop = true
+        postCompactionLatest = cur
+      } else {
+        if (cur > windowPeak) windowPeak = cur
+        if (seenDrop) {
+          postCompactionLatest = cur
+        }
+      }
+      prevReqCtx = cur
+    }
   }
-  const cacheDenom = reqIn + reqCacheRead + reqCacheWrite
+  const cumulativeInputTokens = reqIn + reqCacheRead + reqCacheWrite
+  const cacheDenom = cumulativeInputTokens
   const cacheHitRate = cacheDenom > 0 ? Math.round((reqCacheRead / cacheDenom) * 1000) / 1000 : null
+  const totalToolsObserved = scaledTools.length
+  const topToolsTruncated = totalToolsObserved > MAX_TOP_TOOLS
+  const signalNotes: string[] = []
+  if (!file.session.signals) {
+    signalNotes.push(
+      'Archived or parser-v1 session lacks structured tool-error telemetry; zero tool errors does not guarantee none occurred.'
+    )
+  }
+  if (topToolsTruncated) {
+    signalNotes.push(
+      `Showing top ${MAX_TOP_TOOLS} of ${totalToolsObserved} observed tools; tools outside Top-${MAX_TOP_TOOLS} are not zero-call.`
+    )
+  }
+  const signalCoverage = {
+    toolErrorsSupported: Boolean(file.session.signals),
+    note: signalNotes.length > 0 ? signalNotes.join(' ') : null,
+  }
 
   const initialOverheadTokens = firstCtx ?? staticSum
   const initialOverheadPct =
@@ -844,14 +901,22 @@ export async function analyzeSessionContext(
   if (compactionCount > 0) {
     noteParts.push(`检测到 ${compactionCount} 次压缩，当前分布展示最新窗口`)
   }
+  if (topToolsTruncated) {
+    noteParts.push(`Top 工具仅展示前 ${MAX_TOP_TOOLS}/${totalToolsObserved} 项，未列出不代表未调用`)
+  }
 
   return {
     sessionId: file.session.sessionId,
     provider: file.provider,
     generatedAt: nowMs,
+    sampledAt: nowMs,
     referenceContextUsed: referenceCtx,
+    currentContextUsed: lastCtx,
     peakContextUsed: peakCtx,
     firstContextUsed: firstCtx,
+    cumulativeInputTokens,
+    preCompactionPeak: compactionCount > 0 ? preCompactionPeak : null,
+    postCompactionLatest: compactionCount > 0 ? postCompactionLatest : null,
     contextWindow,
     usedPct,
     totalEstimatedTokens,
@@ -863,8 +928,11 @@ export async function analyzeSessionContext(
     cacheHitRate,
     categories,
     topTools,
+    topToolsTruncated,
+    totalToolsObserved,
     loadedSkills: [...loadedSkills],
     toolDefCount,
+    signalCoverage,
     note: noteParts.join(' · '),
   }
 }

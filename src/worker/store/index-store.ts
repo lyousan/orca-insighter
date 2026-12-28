@@ -7,7 +7,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
-import type { AgentProvider, ParsedSessionFile } from '../../domain/model'
+import { PARSER_SCHEMA_VERSION, type AgentProvider, type ParsedSessionFile } from '../../domain/model'
 import type { RefreshResult } from '../../protocol'
 import { getAgyDbPathForTranscript, getAgyDbVersionKey, parseAgyFile } from '../collectors/parsers/agy'
 import { parseCodexFile } from '../collectors/parsers/codex'
@@ -409,7 +409,12 @@ export class IndexStore {
       seenPaths.add(file.filePath)
       const prev = this.entries.get(file.filePath)
       const dbVer = file.provider === 'agy' ? await resolveAgyDbVer(file.filePath) : null
-      const sameFile = Boolean(prev && prev.mtimeMs === file.mtimeMs && prev.size === file.size)
+      const sameFile = Boolean(
+        prev &&
+          prev.mtimeMs === file.mtimeMs &&
+          prev.size === file.size &&
+          (prev.schemaVersion ?? 1) === PARSER_SCHEMA_VERSION
+      )
       const sameAgyDb =
         file.provider !== 'agy' ||
         (this.agyDbVersionByFile.has(file.filePath) && this.agyDbVersionByFile.get(file.filePath) === dbVer)
@@ -419,6 +424,7 @@ export class IndexStore {
       }
       const isAppend = Boolean(
         prev &&
+          (prev.schemaVersion ?? 1) === PARSER_SCHEMA_VERSION &&
           ((file.size > prev.size && file.size >= prev.byteOffset) ||
             (file.provider === 'agy' && sameFile && !sameAgyDb && file.size >= prev.byteOffset))
       )

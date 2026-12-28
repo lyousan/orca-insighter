@@ -5,6 +5,12 @@
  */
 import { resolveDateRangeWindow } from '../domain/activity'
 import {
+  allocateRequestsAcrossRuns,
+  buildAllocatedFilesForRun,
+  buildRetroAllocationSummary,
+  type RunAllocationWindow,
+} from '../domain/allocation'
+import {
   buildSessionSubagentGraph,
   isSessionRunId,
 } from '../domain/join'
@@ -26,6 +32,7 @@ import {
 } from '../domain/retro'
 import type {
   DateRangePreset,
+  LinkCoverageDto,
   OverviewScope,
   RetroQuery,
   RetroReportDto,
@@ -33,6 +40,7 @@ import type {
   SessionContextBreakdownResponse,
   TreeNodeDto,
 } from '../protocol'
+import { buildSingleRunCoverage } from './link-resolver'
 import type { WorktreeSpaceCollector } from './collectors/worktree-space'
 import type { RuntimeBindingsSnapshot } from './store/runtime-tracker'
 
@@ -49,6 +57,8 @@ export interface RetroRunnerDeps {
   allFiles: readonly ParsedSessionFile[]
   pricing: PricingEvalContext
   sessionLinks: ReadonlyMap<string, SessionLinkMeta>
+  linkCoverage?: LinkCoverageDto
+  siblingRunGraphs?: ReadonlyMap<string, RunGraphResponse>
   trackerSnapshot: RuntimeBindingsSnapshot
   worktreeSpace: WorktreeSpaceCollector
   defaultWorkspacePath: string | null
@@ -93,7 +103,14 @@ export async function executeRetroQuery(
       throw makeError('runId is required for subjectType="run"', 'invalid_params')
     }
     const confFilter: LinkConfidence[] = validConfs.length > 0 ? validConfs : ['exact', 'inferred']
-    const graph = await deps.getRunGraph(runId, confFilter, Boolean(q.force))
+    const canReuseGraph =
+      !q.force &&
+      !isSessionRunId(runId) &&
+      validConfs.length === 0 &&
+      Boolean(deps.siblingRunGraphs?.get(runId))
+    const graph = canReuseGraph
+      ? deps.siblingRunGraphs!.get(runId)!
+      : await deps.getRunGraph(runId, confFilter, Boolean(q.force))
     const matchedSids = new Set<string>()
     const metaBySid = new Map<string, SemanticMeta>()
     const wsSet = new Set<string>()
@@ -114,6 +131,77 @@ export async function executeRetroQuery(
       const nw = normalizeWorktreePath(f.session.cwd)
       if (nw) wsSet.add(nw)
     }
+
+    // I-04: Request-level allocation across overlapping/sibling Runs sharing any session (e.g. Coordinator across waves)
+    let retroFiles = matchedFiles
+    let allocationSummary = undefined
+    if (!isSessionRunId(runId) && matchedFiles.length > 0) {
+      const collectGraphSessionIds = (tree: TreeNodeDto): Set<string> => {
+        const sids = new Set<string>()
+        const w = (n: TreeNodeDto) => {
+          if (n.sessionId) sids.add(n.sessionId)
+          for (const ch of n.children) w(ch)
+        }
+        w(tree)
+        return sids
+      }
+
+      const targetWindow: RunAllocationWindow = {
+        runId: graph.run.runId,
+        startedAt: graph.run.startedAt,
+        endedAt: graph.run.endedAt,
+        sessionIds: matchedSids,
+      }
+      const allocWindows: RunAllocationWindow[] = [targetWindow]
+      if (deps.siblingRunGraphs) {
+        for (const [otherId, otherGraph] of deps.siblingRunGraphs.entries()) {
+          if (otherId === graph.run.runId || isSessionRunId(otherId)) continue
+          const otherSids = collectGraphSessionIds(otherGraph.tree)
+          let overlapsSession = false
+          for (const sid of matchedSids) {
+            if (otherSids.has(sid)) {
+              overlapsSession = true
+              break
+            }
+          }
+          if (!overlapsSession) continue
+          allocWindows.push({
+            runId: otherId,
+            startedAt: otherGraph.run.startedAt,
+            endedAt: otherGraph.run.endedAt,
+            sessionIds: otherSids,
+          })
+        }
+      }
+
+      const hasMultiRunShare = allocWindows.length > 1
+      const hasOutOfWindowReqs =
+        graph.run.startedAt !== null &&
+        graph.run.endedAt !== null &&
+        matchedFiles.some((f) =>
+          f.requests.some(
+            (r) =>
+              r.timestamp < graph.run.startedAt! ||
+              (graph.run.endedAt !== null && r.timestamp > graph.run.endedAt!)
+          )
+        )
+
+      if (hasMultiRunShare || hasOutOfWindowReqs) {
+        const allocResult = allocateRequestsAcrossRuns({
+          files: matchedFiles,
+          runs: allocWindows,
+          pricing,
+        })
+        retroFiles = buildAllocatedFilesForRun(matchedFiles, allocResult, graph.run.runId)
+        allocationSummary = buildRetroAllocationSummary(
+          allocResult,
+          graph.run.runId,
+          Math.max(0, allocWindows.length - 1),
+          locale
+        )
+      }
+    }
+
     const wsPaths = [...wsSet]
     const endTs = graph.run.endedAt
     const codeOutput = await worktreeSpace.measureWindowChanges(wsPaths, {
@@ -123,7 +211,8 @@ export async function executeRetroQuery(
       attributionHint: wsPaths.length === 1 && !isSessionRunId(runId) ? 'exact_worktree' : 'worktree_window',
       force: Boolean(q.force),
     })
-    const contextAnalyses = await deps.sampleContexts(matchedFiles, maxCtxSamples)
+    const contextAnalyses = await deps.sampleContexts(retroFiles, maxCtxSamples)
+    const runCoverage = buildSingleRunCoverage(graph, { maxNotes: 4 })
     return buildRetroReport({
       subjectType: 'run',
       subjectId: graph.run.runId,
@@ -134,8 +223,12 @@ export async function executeRetroQuery(
       workspacePaths: wsPaths,
       startedAt: graph.run.startedAt,
       endedAt: graph.run.endedAt,
-      files: matchedFiles,
+      files: retroFiles,
       graph,
+      linkUnit: 'dispatch',
+      linkCoverage: runCoverage,
+      allocation: allocationSummary,
+      coordinatorLink: graph.run.coordinatorLink,
       sessionMetaById: metaBySid,
       sessionLiveStatuses,
       pricing,
@@ -284,6 +377,21 @@ export async function executeRetroQuery(
         ? (scopeMeta.selectedProjectId ?? (locale === 'zh' ? '当前项目' : 'Project'))
         : (locale === 'zh' ? '全部工作区' : 'All Workspaces')
 
+  const scopeWarnings: string[] = []
+  if (deps.linkCoverage?.orcaSourceStatus === 'unavailable') {
+    scopeWarnings.push(
+      locale === 'zh'
+        ? 'Orca 编排数据源暂不可用，会话-Run 关联覆盖不足（无法区分未关联与独立会话）。'
+        : 'Orca orchestration source was unavailable; session-to-run link coverage is incomplete.'
+    )
+  } else if (deps.linkCoverage?.orcaSourceStatus === 'partial') {
+    scopeWarnings.push(
+      locale === 'zh'
+        ? 'Orca 编排数据仅部分加载，部分会话关联状态可能不完整。'
+        : 'Orca orchestration source was partially available; some session links may be incomplete.'
+    )
+  }
+
   return buildRetroReport({
     subjectType: 'scope',
     subjectId: `${scopeMeta.scope}:${scopeMeta.selectedProjectId ?? scopeSel.workspacePath ?? 'all'}:${effectiveRange}`,
@@ -296,11 +404,13 @@ export async function executeRetroQuery(
     endedAt: winEnd,
     files: filteredFiles,
     linkCounts: { exact: exactCount, inferred: inferredCount, unlinked: unlinkedCount },
+    linkUnit: 'session',
+    linkCoverage: deps.linkCoverage,
     sessionLiveStatuses,
     pricing,
     codeOutput,
     contextAnalyses,
-    warnings: [],
+    warnings: scopeWarnings,
     locale,
     detail,
     includeMarkdown: q.includeMarkdown,

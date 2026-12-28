@@ -10,18 +10,28 @@
  */
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import type {
-  AgentSession,
-  AgyCarryState,
-  AgyOpenTurnCarry,
-  ParsedSessionFile,
-  RequestRecord,
-  SessionStatus,
-  TurnTimingRecord,
+import {
+  PARSER_SCHEMA_VERSION,
+  type AgentSession,
+  type AgyCarryState,
+  type AgyOpenTurnCarry,
+  type ParsedSessionFile,
+  type RequestRecord,
+  type SessionStatus,
+  type TurnTimingRecord,
 } from '../../../domain/model'
 import { STEP_DELTA_CAP_MS } from '../../../domain/metrics'
 import { deriveCompactionCountFromRequests } from '../../../domain/retro-signals'
 import { LLM_STEP_CAP_MS, TOOL_STEP_CAP_MS, TURN_IDLE_SPLIT_MS, TURN_MAX_OPEN_GAP_MS } from '../../../domain/time-utils'
+import {
+  cleanFlowSummary,
+  extractSkillFromToolCall,
+  extractSkillNamesFromText,
+  extractSkillTagsFromText,
+  extractSwarmPostEvents,
+  parseMcpInvocation,
+  SessionInvocationAccumulator,
+} from './invocations'
 import { parseTimestampMs, streamCompleteJsonlLines } from './jsonl-stream'
 import {
   getSqliteMode as getAgySqliteMode,
@@ -410,8 +420,12 @@ export async function parseAgyFile(
         ...(prev!.agyCarry!.pendingSubagentRoles
           ? { pendingSubagentRoles: [...prev!.agyCarry!.pendingSubagentRoles] }
           : {}),
+        ...(prev!.agyCarry!.pendingMcpQueue
+          ? { pendingMcpQueue: prev!.agyCarry!.pendingMcpQueue.map((m) => (m ? { ...m } : null)) }
+          : {}),
       }
     : { lastTimestampMs: null, seq: 0, lastStepStatus: null, openTurn: null }
+  const invocations = new SessionInvocationAccumulator(canAppend ? prev : undefined)
   const modelSet = new Set(session.models)
   let parseErrors = canAppend ? prev!.parseErrors : 0
 
@@ -451,11 +465,17 @@ export async function parseAgyFile(
     if (o.type !== 'PLANNER_RESPONSE') {
       if (o.type === 'USER_INPUT') {
         carry.hasUserInput = true
+        carry.isParked = false
+        const rawUserText =
+          typeof o.content === 'string' ? o.content : typeof o.user_input === 'string' ? o.user_input : ''
         if (!session.title) {
-          const fallback = sanitizeSessionTitle(
-            typeof o.content === 'string' ? o.content : typeof o.user_input === 'string' ? o.user_input : null
-          )
+          const fallback = sanitizeSessionTitle(rawUserText || null)
           if (fallback) session.title = fallback
+        }
+        if (rawUserText && (rawUserText.includes('<skill') || rawUserText.includes('<SKILL') || rawUserText.includes('SKILL.md'))) {
+          for (const sk of extractSkillNamesFromText(rawUserText)) {
+            invocations.recordSkill(sk, ts ?? carry.lastTimestampMs ?? stat.mtimeMs)
+          }
         }
         if (ts !== null) {
           if (carry.openTurn) {
@@ -474,6 +494,12 @@ export async function parseAgyFile(
           }
         }
       } else if (o.type === 'SYSTEM_MESSAGE') {
+        carry.isParked = false
+        if (typeof o.content === 'string' && (o.content.includes('<skill') || o.content.includes('<SKILL'))) {
+          for (const sk of extractSkillTagsFromText(o.content)) {
+            invocations.recordSkill(sk, ts ?? carry.lastTimestampMs ?? stat.mtimeMs)
+          }
+        }
         if (!carry.hasUserInput) {
           const assigned = extractAgySubagentSystemAssignment(o.content)
           if (assigned) {
@@ -526,6 +552,15 @@ export async function parseAgyFile(
             session.subagentRoles[cidM[1]] = nextRole
           }
         }
+        if (carry.pendingMcpQueue && carry.pendingMcpQueue.length > 0) {
+          const pendingMcp = carry.pendingMcpQueue.shift()
+          if (
+            pendingMcp &&
+            (stepIsErr || (typeof o.content === 'string' && /(?:^|\n)(?:Error|Encountered error|MCP error)/i.test(o.content)))
+          ) {
+            invocations.recordMcpError(pendingMcp.server, pendingMcp.tool, ts ?? carry.lastTimestampMs ?? stat.mtimeMs)
+          }
+        }
         if (ts !== null && carry.openTurn) {
           if (carry.openTurn.pendingPhase === 'llm') {
             attributeAgyPhaseDelta(carry.openTurn, ts)
@@ -537,6 +572,7 @@ export async function parseAgyFile(
             const fin = finalizeAgyOpenTurn(carry.openTurn)
             if (fin) completedTurns.push(fin)
             carry.openTurn = null
+            carry.isParked = true
           }
         }
       }
@@ -547,14 +583,56 @@ export async function parseAgyFile(
     const model = typeof o.model === 'string' && o.model ? o.model : null
     if (model) modelSet.add(model)
 
+    const reqTs = ts ?? carry.lastTimestampMs ?? stat.mtimeMs
     const hasTools = Array.isArray(o.tool_calls) && o.tool_calls.length > 0
     if (hasTools) {
       let sawInvokeSubagent = false
+      let lastNonParkTool: string | null = null
+      let lastAnyTool: string | null = null
       for (const tc of o.tool_calls as unknown[]) {
         if (!tc || typeof tc !== 'object') continue
         const rec = tc as Record<string, unknown>
+        const tcName = typeof rec.name === 'string' ? rec.name : ''
         const args = rec.args && typeof rec.args === 'object' ? (rec.args as Record<string, unknown>) : null
-        if (rec.name === 'invoke_subagent') {
+        if (tcName) {
+          lastAnyTool = tcName
+          if (tcName !== 'swarm_wait') lastNonParkTool = tcName
+        }
+
+        const mcp = parseMcpInvocation(tcName, args)
+        if (!carry.pendingMcpQueue) carry.pendingMcpQueue = []
+        if (mcp) {
+          invocations.recordMcp(mcp.server, mcp.tool, reqTs)
+          carry.pendingMcpQueue.push(mcp)
+        } else {
+          // Keep slot alignment with GENERIC tool-result steps when non-MCP & MCP calls share a turn.
+          carry.pendingMcpQueue.push(null)
+        }
+        if (carry.pendingMcpQueue.length > 32) carry.pendingMcpQueue.shift()
+
+        for (const sk of extractSkillFromToolCall(tcName, args)) {
+          invocations.recordSkill(sk, reqTs)
+        }
+
+        if (tcName === 'post_message') {
+          const textArg = args?.text
+          if (typeof textArg === 'string' && textArg) {
+            for (const ev of extractSwarmPostEvents(textArg, reqTs)) {
+              invocations.recordFlow(ev)
+            }
+          }
+        } else if (tcName === 'send_message') {
+          const recipient = unquoteAgyArg(args?.Recipient ?? args?.recipient)
+          const msg = unquoteAgyArg(args?.Message ?? args?.message)
+          if (recipient) {
+            invocations.recordFlow({
+              ts: reqTs,
+              targetSessionId: recipient,
+              kind: 'message',
+              summary: cleanFlowSummary(msg || 'Message', 80),
+            })
+          }
+        } else if (tcName === 'invoke_subagent') {
           if (!sawInvokeSubagent) {
             carry.pendingSubagentRoles = []
             sawInvokeSubagent = true
@@ -562,14 +640,27 @@ export async function parseAgyFile(
           const role = unquoteAgyArg(args?.Role) ?? unquoteAgyArg(args?.TypeName)
           carry.pendingSubagentRoles!.push(role ?? '')
           if (!session.agentRole) session.agentRole = 'coordinator'
-        } else if (rec.name === 'swarm') {
-          if (unquoteAgyArg(args?.action) === 'add' && !session.agentRole) {
-            session.agentRole = 'coordinator'
+        } else if (tcName === 'swarm') {
+          const action = unquoteAgyArg(args?.action)
+          if (action === 'add') {
+            if (!session.agentRole) session.agentRole = 'coordinator'
+            const wName = unquoteAgyArg(args?.name)
+            const brief = unquoteAgyArg(args?.brief)
+            if (wName) {
+              invocations.recordFlow({
+                ts: reqTs,
+                targetName: wName.toLowerCase(),
+                kind: 'spawn',
+                summary: cleanFlowSummary(brief || `Spawn @${wName}`, 80),
+              })
+            }
           }
         }
       }
+      if (lastNonParkTool || lastAnyTool) {
+        carry.lastToolName = lastNonParkTool ?? lastAnyTool
+      }
     }
-    const reqTs = ts ?? carry.lastTimestampMs ?? stat.mtimeMs
     const outTok = num(o.output_tokens)
 
     if (
@@ -599,6 +690,7 @@ export async function parseAgyFile(
     if (reqTs > carry.openTurn.lastStepTs) carry.openTurn.lastStepTs = reqTs
 
     const parksOnToolResult = hasTools && hasIdleParkToolCall(o.tool_calls)
+    carry.isParked = parksOnToolResult
     if (hasTools) {
       carry.openTurn.pendingPhase = hasAskQuestionCall(o.tool_calls) ? 'wait' : 'llm'
       carry.openTurn.phaseStartTs = reqTs
@@ -668,6 +760,9 @@ export async function parseAgyFile(
   }
   const derivedStatus = dbStatus ?? statusFromAgyStep(carry.lastStepStatus)
   if (derivedStatus) session.lastStatus = derivedStatus
+  session.lastToolName = carry.lastToolName ?? null
+  session.isParked = Boolean(carry.isParked)
+  session.hasOpenTurn = Boolean(carry.openTurn && !carry.openTurn.parkAfterToolResult)
 
   const outputTurns = [...completedTurns]
   if (carry.openTurn) {
@@ -676,6 +771,7 @@ export async function parseAgyFile(
   }
 
   return {
+    schemaVersion: PARSER_SCHEMA_VERSION,
     filePath,
     provider: 'agy',
     mtimeMs: stat.mtimeMs,
@@ -684,6 +780,7 @@ export async function parseAgyFile(
     session,
     requests,
     turns: outputTurns,
+    ...invocations.export(),
     parseErrors,
     agyCarry: carry,
   }

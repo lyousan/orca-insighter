@@ -13,12 +13,16 @@ import {
 } from './pricing'
 import { computeParallelism, LLM_STEP_CAP_MS, TURN_IDLE_SPLIT_MS, type TimeInterval } from './time-utils'
 import type {
+  McpServerStatDto,
+  McpToolStatDto,
+  OverviewInvocationsDto,
   OverviewQuery,
   OverviewResponse,
   OverviewScope,
   RankingDimension,
   RankingRow,
   SessionFilterOption,
+  SkillInvocationStatDto,
   WorkspaceFilterOption,
 } from '../protocol'
 import { computeTokenActivity, resolveDateRangeWindow } from './activity'
@@ -432,6 +436,33 @@ export function computeOverview(
     session: new Map(),
   }
 
+  const skillAccMap = new Map<
+    string,
+    { name: string; calls: number; sessions: Set<string>; lastUsedAt: number | null }
+  >()
+  const mcpToolAccMap = new Map<
+    string,
+    {
+      key: string
+      server: string
+      tool: string
+      calls: number
+      errors: number
+      sessions: Set<string>
+      lastUsedAt: number | null
+    }
+  >()
+  const mcpServerAccMap = new Map<
+    string,
+    {
+      server: string
+      calls: number
+      errors: number
+      sessions: Set<string>
+      lastUsedAt: number | null
+    }
+  >()
+
   for (const file of files) {
     parseErrors += file.parseErrors
     const sessionLastTs = file.session.endedAt ?? file.mtimeMs
@@ -625,6 +656,78 @@ export function computeOverview(
         sessFirstTs !== null && sessLastTs !== null ? Math.max(0, sessLastTs - sessFirstTs) : 0
       idleMs += Math.max(0, Math.max(rawSpan, sTurnTotal) - sTurnTotal)
     }
+
+    const includeInvocations =
+      sessionMatched ||
+      (!modelFilter &&
+        file.requests.length === 0 &&
+        sessionLastTs >= cutoffMs &&
+        (untilMs === null || (file.session.startedAt ?? sessionLastTs) < untilMs))
+    if (includeInvocations) {
+      const invSessionKey = `${file.provider}:${file.session.sessionId}`
+      if (file.skillCalls && file.skillCalls.length > 0) {
+        for (const sc of file.skillCalls) {
+          if (sc.calls <= 0) continue
+          if (sc.lastUsedAt > 0 && sc.lastUsedAt < cutoffMs) continue
+          if (untilMs !== null && sc.lastUsedAt >= untilMs) continue
+          let acc = skillAccMap.get(sc.name)
+          if (!acc) {
+            acc = { name: sc.name, calls: 0, sessions: new Set(), lastUsedAt: null }
+            skillAccMap.set(sc.name, acc)
+          }
+          acc.calls += sc.calls
+          acc.sessions.add(invSessionKey)
+          if (sc.lastUsedAt > 0 && (acc.lastUsedAt === null || sc.lastUsedAt > acc.lastUsedAt)) {
+            acc.lastUsedAt = sc.lastUsedAt
+          }
+        }
+      }
+      if (file.mcpCalls && file.mcpCalls.length > 0) {
+        for (const mc of file.mcpCalls) {
+          if (mc.calls <= 0) continue
+          if (mc.lastUsedAt > 0 && mc.lastUsedAt < cutoffMs) continue
+          if (untilMs !== null && mc.lastUsedAt >= untilMs) continue
+          const toolKey = `${mc.server}/${mc.tool}`
+          let tAcc = mcpToolAccMap.get(toolKey)
+          if (!tAcc) {
+            tAcc = {
+              key: toolKey,
+              server: mc.server,
+              tool: mc.tool,
+              calls: 0,
+              errors: 0,
+              sessions: new Set(),
+              lastUsedAt: null,
+            }
+            mcpToolAccMap.set(toolKey, tAcc)
+          }
+          tAcc.calls += mc.calls
+          tAcc.errors += mc.errors
+          tAcc.sessions.add(invSessionKey)
+          if (mc.lastUsedAt > 0 && (tAcc.lastUsedAt === null || mc.lastUsedAt > tAcc.lastUsedAt)) {
+            tAcc.lastUsedAt = mc.lastUsedAt
+          }
+
+          let sAcc = mcpServerAccMap.get(mc.server)
+          if (!sAcc) {
+            sAcc = {
+              server: mc.server,
+              calls: 0,
+              errors: 0,
+              sessions: new Set(),
+              lastUsedAt: null,
+            }
+            mcpServerAccMap.set(mc.server, sAcc)
+          }
+          sAcc.calls += mc.calls
+          sAcc.errors += mc.errors
+          sAcc.sessions.add(invSessionKey)
+          if (mc.lastUsedAt > 0 && (sAcc.lastUsedAt === null || mc.lastUsedAt > sAcc.lastUsedAt)) {
+            sAcc.lastUsedAt = mc.lastUsedAt
+          }
+        }
+      }
+    }
   }
 
   const totalTokens = inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens
@@ -705,6 +808,74 @@ export function computeOverview(
     nowMs
   )
 
+  let totalSkillCalls = 0
+  for (const s of skillAccMap.values()) totalSkillCalls += s.calls
+  const skills: SkillInvocationStatDto[] = [...skillAccMap.values()]
+    .sort((a, b) => b.calls - a.calls || (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0) || a.name.localeCompare(b.name))
+    .slice(0, MAX_RANKING_ROWS)
+    .map((s) => ({
+      name: s.name,
+      calls: s.calls,
+      sessions: s.sessions.size,
+      sharePct: totalSkillCalls > 0 ? Math.round((s.calls / totalSkillCalls) * 1000) / 10 : 0,
+      lastUsedAt: s.lastUsedAt,
+    }))
+
+  let totalMcpCalls = 0
+  let totalMcpErrors = 0
+  for (const t of mcpToolAccMap.values()) {
+    totalMcpCalls += t.calls
+    totalMcpErrors += t.errors
+  }
+  const allMcpToolDtos: McpToolStatDto[] = [...mcpToolAccMap.values()]
+    .sort((a, b) => b.calls - a.calls || (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0) || a.key.localeCompare(b.key))
+    .map((t) => ({
+      key: t.key,
+      server: t.server,
+      tool: t.tool,
+      calls: t.calls,
+      errors: t.errors,
+      sessions: t.sessions.size,
+      sharePct: totalMcpCalls > 0 ? Math.round((t.calls / totalMcpCalls) * 1000) / 10 : 0,
+      lastUsedAt: t.lastUsedAt,
+    }))
+  const toolsByServer = new Map<string, McpToolStatDto[]>()
+  for (const t of allMcpToolDtos) {
+    let arr = toolsByServer.get(t.server)
+    if (!arr) {
+      arr = []
+      toolsByServer.set(t.server, arr)
+    }
+    arr.push(t)
+  }
+  const mcpServers: McpServerStatDto[] = [...mcpServerAccMap.values()]
+    .sort((a, b) => b.calls - a.calls || (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0) || a.server.localeCompare(b.server))
+    .slice(0, 20)
+    .map((s) => {
+      const serverTools = toolsByServer.get(s.server) ?? []
+      return {
+        server: s.server,
+        calls: s.calls,
+        errors: s.errors,
+        sessions: s.sessions.size,
+        toolCount: serverTools.length,
+        sharePct: totalMcpCalls > 0 ? Math.round((s.calls / totalMcpCalls) * 1000) / 10 : 0,
+        lastUsedAt: s.lastUsedAt,
+        tools: serverTools.slice(0, 20),
+      }
+    })
+  const invocations: OverviewInvocationsDto = {
+    totalSkillCalls,
+    uniqueSkills: skillAccMap.size,
+    totalMcpCalls,
+    totalMcpErrors,
+    uniqueMcpServers: mcpServerAccMap.size,
+    uniqueMcpTools: mcpToolAccMap.size,
+    skills,
+    mcpServers,
+    mcpTools: allMcpToolDtos.slice(0, 40),
+  }
+
   const response: OverviewResponse = {
     generatedAt: nowMs,
     scope,
@@ -773,6 +944,7 @@ export function computeOverview(
     },
     indexing: meta.indexing,
     activity,
+    invocations,
   }
   if (window.range !== null) response.dateRange = window.range
   return response

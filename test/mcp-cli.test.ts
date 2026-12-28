@@ -139,7 +139,7 @@ function makeFixtureService(tmp: string): InsighterService {
   })
 }
 
-test('MCP dispatcher serves initialize, tools/list, all 10 read-only tools, and error envelopes cleanly', async () => {
+test('MCP dispatcher serves initialize, tools/list, all 11 read-only tools, and error envelopes cleanly', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-mcp-test-'))
   try {
     const svc = makeFixtureService(tmp)
@@ -157,7 +157,7 @@ test('MCP dispatcher serves initialize, tools/list, all 10 read-only tools, and 
 
     const list = await mcp.handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/list' })
     const tools = (list?.result as { tools: typeof MCP_TOOLS }).tools
-    assert.equal(tools.length, 10)
+    assert.equal(tools.length, 11)
     for (const t of tools) {
       assert.ok(t.name.startsWith('insight_'))
       assert.equal(t.inputSchema.type, 'object')
@@ -214,6 +214,22 @@ test('MCP dispatcher serves initialize, tools/list, all 10 read-only tools, and 
     const runsData = JSON.parse(runs.content[0].text)
     assert.equal(runsData.runs[0].runId, 'run_m1')
     assertNoUndefined(runsData)
+
+    const runCompact = await callTool('insight_run', { runId: 'run_m1', detail: 'compact' })
+    assert.equal(runCompact.isError, false)
+    const runCompactData = JSON.parse(runCompact.content[0].text)
+    assert.equal(runCompactData.run.runId, 'run_m1')
+    assert.equal(runCompactData.detail, 'compact')
+    assert.equal(runCompactData.tree, undefined)
+    assert.ok(Array.isArray(runCompactData.dispatches))
+    assert.ok(runCompactData.coverage && runCompactData.coverage.unit === 'dispatch')
+    assertNoUndefined(runCompactData)
+
+    const runFull = await callTool('insight_run', { runId: 'run_m1', detail: 'full' })
+    assert.equal(runFull.isError, false)
+    const runFullData = JSON.parse(runFull.content[0].text)
+    assert.ok(runFullData.tree && runFullData.timeline && Array.isArray(runFullData.edges))
+    assertNoUndefined(runFullData)
 
     const retroRun = await callTool('insight_retro', { subjectType: 'run', runId: 'run_m1', locale: 'en' })
     assert.equal(retroRun.isError, false)
@@ -373,11 +389,17 @@ test('runCli serves catalog, status, overview, activity, sessions, context, runs
 
     const runCompact = await runCli(['run', 'run_m1', '--json'], { service: svc })
     assert.equal(runCompact.exitCode, 0)
-    assert.equal('tree' in JSON.parse(runCompact.stdout), false)
+    const runCompactJson = JSON.parse(runCompact.stdout)
+    assert.equal(runCompactJson.detail, 'compact')
+    assert.equal('coverage' in runCompactJson, true)
+    assert.equal('dispatches' in runCompactJson, true)
+    assert.equal('tree' in runCompactJson, false)
 
     const runFull = await runCli(['run', 'run_m1', '--full', '--json'], { service: svc })
     assert.equal(runFull.exitCode, 0)
-    assert.equal('tree' in JSON.parse(runFull.stdout), true)
+    const runFullJson = JSON.parse(runFull.stdout)
+    assert.equal(runFullJson.detail, 'full')
+    assert.equal('tree' in runFullJson, true)
 
     const retroRunCli = await runCli(['retro', 'run_m1', '--json'], { service: svc })
     assert.equal(retroRunCli.exitCode, 0)
@@ -686,6 +708,107 @@ test('InsighterService, CLI, and MCP integrate GlobalArchiveStore, project scope
     assert.equal(cleaned.stats.archivedSessions, 0)
     assert.equal(cleaned.stats.missingWorkspaceCount, 0)
     assertNoUndefined(cleaned, 'storage_cleanup')
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('CLI overview prints Skills & MCP invocation lines and MCP insight_overview exposes invocations', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-inv-cli-'))
+  try {
+    const codexDir = path.join(tmp, 'codex', 'sessions', '2026', '12', '25')
+    fs.mkdirSync(codexDir, { recursive: true })
+    const nowIso = new Date().toISOString()
+    fs.writeFileSync(
+      path.join(codexDir, 'rollout-inv.jsonl'),
+      [
+        { timestamp: nowIso, type: 'session_meta', payload: { id: 'sess_inv_cli', cwd: '/repo/demo' } },
+        {
+          timestamp: nowIso,
+          type: 'response_item',
+          payload: {
+            type: 'function_call',
+            call_id: 'c1',
+            name: 'read_file',
+            arguments: JSON.stringify({ path: '/repo/.agents/skills/tdd/SKILL.md' }),
+          },
+        },
+        {
+          timestamp: nowIso,
+          type: 'response_item',
+          payload: {
+            type: 'function_call',
+            call_id: 'c2',
+            name: 'mcp__github__list_prs',
+            arguments: JSON.stringify({ repo: 'demo' }),
+          },
+        },
+        {
+          timestamp: nowIso,
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              total_token_usage: { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 100 },
+              last_token_usage: { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 100 },
+            },
+          },
+        },
+      ]
+        .map((o) => JSON.stringify(o))
+        .join('\n') + '\n'
+    )
+
+    const svc = new InsighterService({
+      defaultWorkspacePath: '/repo/demo',
+      roots: {
+        codexDir: path.join(tmp, 'codex'),
+        piDir: path.join(tmp, 'pi'),
+        agyOrcaDir: path.join(tmp, 'agy-orca'),
+        agyGeminiDir: path.join(tmp, 'agy-gemini'),
+      },
+      globalDataDir: null,
+      cli: {
+        listRuns: async () => ({ runs: [], warnings: [] }),
+        listWorkers: async () => ({ workers: [], warnings: [] }),
+        getRunSnapshot: async () => {
+          throw new Error('no run')
+        },
+      } as unknown as OrcaCliCollector,
+      worktreeSpace: {
+        measure: async () => ({
+          workspacePath: '/repo/demo',
+          diskBytes: 0,
+          diskBreakdown: [],
+          changeBreakdown: [],
+          changeTree: [],
+          gitChangedFiles: 0,
+          gitAdditions: 0,
+          gitDeletions: 0,
+          warnings: [],
+        }),
+      } as unknown as WorktreeSpaceCollector,
+    })
+
+    const textRes = await runCli(['overview', '--scope', 'all', '--range', 'all'], { service: svc })
+    assert.equal(textRes.exitCode, 0)
+    assert.ok(textRes.stdout.includes('Skills (1 calls, 1 unique): tdd(1)'), `unexpected stdout:\n${textRes.stdout}`)
+    assert.ok(textRes.stdout.includes('MCP (1 calls, 1 servers, 1 tools): github(1)'), `unexpected stdout:\n${textRes.stdout}`)
+
+    const mcp = createMcpDispatcher(svc)
+    const ovResp = await mcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'insight_overview', arguments: { scope: 'all', dateRange: 'all' } },
+    })
+    const resObj = ovResp?.result as { isError: boolean; content: Array<{ text: string }> }
+    assert.equal(resObj.isError, false)
+    const data = JSON.parse(resObj.content[0].text)
+    assert.equal(data.invocations.totalSkillCalls, 1)
+    assert.equal(data.invocations.totalMcpCalls, 1)
+    assert.equal(data.invocations.mcpServers[0].server, 'github')
+    assertNoUndefined(data, 'mcp_overview_invocations')
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

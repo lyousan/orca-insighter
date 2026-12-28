@@ -57,7 +57,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_overview',
-    description: 'Read normalized token/cache KPIs, estimated API cost, idle-excluded turn timing (llmMs/toolMs/inTurnWaitMs), multi-agent parallelism, dimension rankings (agent/model/worktree/session), filter options, and embedded activity series.',
+    description: 'Read normalized token/cache KPIs, estimated API cost, idle-excluded turn timing (llmMs/toolMs/inTurnWaitMs), multi-agent parallelism, dimension rankings (agent/model/worktree/session), Skill & MCP invocation statistics, filter options, and embedded activity series.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -146,6 +146,26 @@ export const MCP_TOOLS: McpToolDef[] = [
         tzOffsetMin: { type: 'integer', minimum: -840, maximum: 840 },
         days: { type: 'integer', minimum: 1, maximum: 365 },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
+        force: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'insight_run',
+    description: 'Inspect one Orca orchestration Run or standalone session run (read-only). Defaults to a compact summary with coordinator identity status, coverage, dispatches (including link evidence and shared-session usage attribution), gates (with open duration), liveSummary, and recent flowEvents; request detail="full" or includeTree/includeTimeline for full graph payloads.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['runId'],
+      properties: {
+        runId: { type: 'string' },
+        detail: { type: 'string', enum: ['compact', 'full'] },
+        includeDispatches: { type: 'boolean' },
+        includeGates: { type: 'boolean' },
+        includeTree: { type: 'boolean' },
+        includeTimeline: { type: 'boolean' },
+        confidences: { type: 'array', items: { type: 'string', enum: [...VALID_CONFS] } },
+        days: { type: 'integer', minimum: 1, maximum: 365 },
         force: { type: 'boolean' },
       },
     },
@@ -330,6 +350,23 @@ export function createMcpDispatcher(service: InsighterService) {
           limit: asNum(args.limit),
           force: asBool(args.force),
         })
+      case 'insight_run': {
+        const runId = asStr(args.runId)
+        if (!runId) throw new Error('runId is required')
+        const detRaw = asStr(args.detail)
+        const detail: 'compact' | 'full' = detRaw === 'full' ? 'full' : 'compact'
+        return service.getRunDetail({
+          runId,
+          detail,
+          includeDispatches: asBool(args.includeDispatches),
+          includeGates: asBool(args.includeGates),
+          includeTree: asBool(args.includeTree),
+          includeTimeline: asBool(args.includeTimeline),
+          confidences: asEnumArr<LinkConfidence>(args.confidences, VALID_CONFS),
+          days: asNum(args.days),
+          force: asBool(args.force),
+        })
+      }
       case 'insight_retro': {
         const stRaw = asStr(args.subjectType)
         const subjectType: RetroSubjectType | undefined =

@@ -283,7 +283,8 @@ export class GlobalArchiveStore {
         !prev ||
         prev.mtimeMs !== file.mtimeMs ||
         prev.size !== file.size ||
-        prev.requests.length !== file.requests.length
+        prev.requests.length !== file.requests.length ||
+        (prev.schemaVersion ?? 1) !== (file.schemaVersion ?? 1)
       ) {
         this.archivedByPath.set(file.filePath, stripCarry(file))
         changed = true

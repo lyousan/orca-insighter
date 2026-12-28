@@ -5,6 +5,7 @@
  */
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   computeTokenActivity,
   normalizeDateRangePreset,
@@ -13,13 +14,9 @@ import {
 } from '../domain/activity'
 import {
   buildRunGraph,
-  buildRunSummaries,
-  buildSessionRunSummaries,
   buildSessionSubagentGraph,
-  collectOrcaBoundSessionIds,
   extractSessionIdFromRunId,
   isSessionRunId,
-  mergeRunSummaries,
 } from '../domain/join'
 import {
   computeOverview,
@@ -31,8 +28,13 @@ import {
 import type { AgentProvider, LinkConfidence, ParsedSessionFile } from '../domain/model'
 import { buildPricingStatusResponse, parsePricingOverrides, type PricingOverrideRule } from '../domain/pricing'
 import { queryRequests, querySessions, type SessionLinkMeta } from '../domain/requests'
-import { selectTopContextCandidateFiles } from '../domain/retro'
 import { executeRetroQuery } from '../worker/retro-runner'
+import {
+  buildFilteredRunsList,
+  buildRunDetailResponse,
+  RuntimeLinkResolver,
+  sampleTopSessionContexts,
+} from '../worker/link-resolver'
 import { analyzeSessionContext } from '../domain/session-context'
 import type {
   CatalogResponse,
@@ -48,6 +50,7 @@ import type {
   RequestsQuery,
   RetroQuery,
   RetroReportDto,
+  RunDetailResponse,
   RunGraphResponse,
   RunsListResponse,
   SessionContextBreakdownResponse,
@@ -61,7 +64,6 @@ import type {
   SyncWorkspaceResponse,
   TokenActivityQuery,
   TokenActivityResponse,
-  TreeNodeDto,
   WebServerInfoResponse,
   WorkspaceCatalogItemDto,
   WorktreeSpaceResponse,
@@ -82,6 +84,7 @@ import { IndexStore, type IndexRoots } from '../worker/store/index-store'
 import { RuntimeTracker } from '../worker/store/runtime-tracker'
 
 const VERSION = '0.6.0'
+const PLUGIN_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const DEFAULT_HISTORY_DAYS = 14
 const DEFAULT_REFRESH_TTL_MS = 15_000
 const MAX_CTX_CACHE = 20
@@ -98,14 +101,6 @@ export interface InsighterServiceOptions {
   refreshTtlMs?: number
   globalDataDir?: string | null
   globalStorageEnabled?: boolean
-}
-
-export interface CompactRunGraphResponse {
-  generatedAt: number
-  run: RunGraphResponse['run']
-  summary: RunGraphResponse['summary']
-  gates: GateDto[]
-  warnings: string[]
 }
 
 function shortPathName(p: string): string {
@@ -159,6 +154,7 @@ function resolveInitialGlobalDataDir(options?: InsighterServiceOptions): string 
 export class InsighterService {
   private readonly store: IndexStore
   private readonly cli: OrcaCliCollector
+  private readonly linkResolver: RuntimeLinkResolver
   private readonly worktreeSpace: WorktreeSpaceCollector
   private readonly pricingCatalog: PricingCatalogManager
   private pricingOverrides: PricingOverrideRule[]
@@ -196,6 +192,7 @@ export class InsighterService {
   constructor(options?: InsighterServiceOptions) {
     this.store = new IndexStore(options?.roots)
     this.cli = options?.cli ?? new OrcaCliCollector()
+    this.linkResolver = new RuntimeLinkResolver(this.cli)
     this.worktreeSpace = options?.worktreeSpace ?? new WorktreeSpaceCollector()
     this.pricingCatalog =
       options?.pricingCatalog ?? new PricingCatalogManager({ diskCachePath: defaultPricingDiskCachePath() })
@@ -517,30 +514,18 @@ export class InsighterService {
     }
   }
 
-  private recordSessionLinksFromTree(runId: string, node: TreeNodeDto, parentTaskId: string | null): void {
-    const curTaskId = node.kind === 'task' ? node.id.replace(/^task:/, '') : parentTaskId
-    if ((node.kind === 'dispatch' || node.kind === 'subagent') && node.sessionId) {
-      const dispatchId = node.kind === 'dispatch' ? node.id.replace(/^disp:/, '') : null
-      const source = node.linkSource === 'derived' ? 'env_or_meta' : node.linkSource
-      const prev = this.sessionLinks.get(node.sessionId)
-      const nextRework = Math.max(prev?.reworkCount ?? 0, node.reworkCount + (node.isFollowUp ? 1 : 0))
-      const nextRetry = Math.max(prev?.retryCount ?? 0, node.isRetry ? 1 : 0)
-      this.sessionLinks.set(node.sessionId, {
-        dispatchId,
-        taskId: curTaskId,
-        runId,
-        confidence: node.confidence,
-        linkSource: source,
-        reworkCount: nextRework,
-        retryCount: nextRetry,
-      })
-      while (this.sessionLinks.size > 1000) {
-        const first = this.sessionLinks.keys().next().value
-        if (first === undefined) break
-        this.sessionLinks.delete(first)
-      }
+  private async resolveSessionLinksForQueries(force = false) {
+    const resolved = await this.linkResolver.resolve({
+      files: this.getEffectiveFiles(),
+      bindings: this.tracker.snapshot(),
+      pricing: { index: this.pricingCatalog.index, overrides: this.pricingOverrides },
+      force,
+    })
+    this.sessionLinks.clear()
+    for (const [sid, meta] of resolved.links.entries()) {
+      this.sessionLinks.set(sid, meta)
     }
-    for (const ch of node.children) this.recordSessionLinksFromTree(runId, ch, curTaskId)
+    return resolved
   }
 
   async ensureIndexed(
@@ -608,6 +593,7 @@ export class InsighterService {
       parseErrors: counts.parseErrors,
       inProgress: this.store.inProgress,
       rssMb: Math.round((process.memoryUsage().rss / 1_048_576) * 10) / 10,
+      pluginDir: PLUGIN_ROOT_DIR,
     }
   }
 
@@ -880,6 +866,7 @@ export class InsighterService {
     await this.ensureIndexed(query?.days, false, query?.dateRange, query?.tzOffsetMin)
     if (query?.scope !== 'all') await this.ensureWorktreeHierarchy(false)
     const scopeMeta = this.resolveScopeMeta(query)
+    const resolvedLinks = await this.resolveSessionLinksForQueries(false)
     return querySessions(
       this.getEffectiveFiles(),
       { ...query, scope: scopeMeta.scope },
@@ -890,7 +877,8 @@ export class InsighterService {
         projectRootPaths: scopeMeta.projectRootPaths,
         excludeRootPaths: scopeMeta.excludeRootPaths,
         childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
-        sessionLinks: this.sessionLinks,
+        sessionLinks: resolvedLinks.links,
+        linkCoverage: resolvedLinks.coverage,
         sessionLiveStatuses: this.tracker.snapshot().latestStatusBySession,
         pricing: { index: this.pricingCatalog.index, overrides: this.pricingOverrides },
       }
@@ -945,61 +933,26 @@ export class InsighterService {
     await this.ensureIndexed(input?.days, false, input?.dateRange, input?.tzOffsetMin)
     await this.ensureWorktreeHierarchy(Boolean(input?.force))
     const scopeMeta = this.resolveScopeMeta(input)
-    const scope = scopeMeta.scope
     const wsPath = scopeMeta.selectedWorkspacePath ?? this.defaultWorkspacePath
-    const rawLimit = Math.max(1, Math.min(50, Math.round(input?.limit ?? 30)))
-    const fetchLimit = scope !== 'all' ? Math.max(rawLimit, 50) : rawLimit
-    const force = Boolean(input?.force)
-    const [runsRes, workersRes] = await Promise.all([
-      this.cli.listRuns(fetchLimit, force),
-      this.cli.listAllWorkers(force),
-    ])
-    const files = this.getEffectiveFiles()
-    const bindings = this.tracker.snapshot()
-    const orcaRuns = buildRunSummaries(
-      runsRes.runs,
-      workersRes.workers,
-      files,
-      bindings,
-      this.lineageRunWorkspaces
-    )
-    const orcaBound = collectOrcaBoundSessionIds(workersRes.workers, bindings, this.sessionLinks)
-    const sessionRuns = buildSessionRunSummaries(files, { excludeSessionIds: orcaBound })
-    const allRuns = mergeRunSummaries(orcaRuns, sessionRuns)
-    const scopeSel: ScopeSelection = {
-      scope,
-      workspacePath: scopeMeta.selectedWorkspacePath,
+    return buildFilteredRunsList({
+      cli: this.cli,
+      files: this.getEffectiveFiles(),
+      bindings: this.tracker.snapshot(),
+      sessionLinks: this.linkResolver.getCachedLinks(),
+      lineageRunWorkspaces: this.lineageRunWorkspaces,
+      scope: scopeMeta.scope,
+      selectedWorkspacePath: scopeMeta.selectedWorkspacePath,
       childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
       projectRootPaths: scopeMeta.projectRootPaths,
       excludeRootPaths: scopeMeta.excludeRootPaths,
-      worktreeFilter: null,
-    }
-    const win = input?.dateRange
-      ? resolveDateRangeWindow({ dateRange: input.dateRange, historyDays: days, tzOffsetMin: input.tzOffsetMin })
-      : null
-    const filteredRuns = allRuns.filter((r) => {
-      if (scope !== 'all') {
-        const hitWs = r.workspacePaths.some((wp) => matchesScopeSelection(normalizeWorktreePath(wp), scopeSel))
-        if (!hitWs) return false
-      }
-      if (win && win.range !== 'all') {
-        const rStart = r.startedAt ?? r.endedAt
-        const rEnd = r.endedAt ?? r.startedAt
-        if (rEnd !== null && rEnd < win.sinceMs) return false
-        if (win.untilMs !== null && rStart !== null && rStart >= win.untilMs) return false
-      }
-      return true
-    })
-    return {
-      generatedAt: Date.now(),
-      scope,
       activeWorkspacePath: wsPath,
       activeWorkspaceName: wsPath ? (this.workspaceLabels.get(wsPath) ?? shortPathName(wsPath)) : null,
-      totalRunsCount: allRuns.length,
-      runs: filteredRuns.slice(0, rawLimit),
-      totalWorkers: workersRes.workers.length,
-      warnings: [...runsRes.warnings, ...workersRes.warnings],
-    }
+      dateRange: input?.dateRange,
+      historyDays: days,
+      tzOffsetMin: input?.tzOffsetMin,
+      limit: input?.limit,
+      force: input?.force,
+    })
   }
 
   async getRunGraph(input: {
@@ -1009,7 +962,7 @@ export class InsighterService {
     force?: boolean
     includeGraph?: boolean
     days?: number
-  }): Promise<RunGraphResponse | CompactRunGraphResponse> {
+  }): Promise<RunGraphResponse | { generatedAt: number; run: RunGraphResponse['run']; summary: RunGraphResponse['summary']; gates: GateDto[]; warnings: string[] }> {
     if (!input.runId || typeof input.runId !== 'string') {
       throw new Error('runId is required')
     }
@@ -1044,8 +997,9 @@ export class InsighterService {
       return sessionGraph
     }
     const snap = await this.cli.getRunSnapshot(input.runId, Boolean(input.force))
-    const graph = buildRunGraph(snap, files, this.tracker.snapshot(), conf)
-    this.recordSessionLinksFromTree(graph.run.runId, graph.tree, null)
+    const graph = buildRunGraph(snap, files, this.tracker.snapshot(), conf, Date.now(), {
+      pricing: { index: this.pricingCatalog.index, overrides: this.pricingOverrides },
+    })
     if (input.includeGraph === false) {
       return {
         generatedAt: graph.generatedAt,
@@ -1058,35 +1012,38 @@ export class InsighterService {
     return graph
   }
 
+  async getRunDetail(input: {
+    runId: string
+    detail?: 'compact' | 'full'
+    includeDispatches?: boolean
+    includeGates?: boolean
+    includeTree?: boolean
+    includeTimeline?: boolean
+    confidences?: LinkConfidence[]
+    force?: boolean
+    days?: number
+  }): Promise<RunDetailResponse> {
+    const graph = (await this.getRunGraph({
+      runId: input.runId,
+      confidences: input.confidences,
+      force: input.force,
+      includeGraph: true,
+      days: input.days,
+    })) as RunGraphResponse
+    return buildRunDetailResponse(graph, {
+      detail: input.detail,
+      includeDispatches: input.includeDispatches,
+      includeGates: input.includeGates,
+      includeTree: input.includeTree,
+      includeTimeline: input.includeTimeline,
+    })
+  }
+
   private async sampleContextsForRetro(
     files: readonly ParsedSessionFile[],
     maxCount: number
   ): Promise<SessionContextBreakdownResponse[]> {
-    const candidates = selectTopContextCandidateFiles(files, maxCount)
-    const out: SessionContextBreakdownResponse[] = []
-    for (const file of candidates) {
-      const cacheKey = `${file.filePath}|${file.mtimeMs}|${file.size}`
-      const cached = this.sessionCtxCache.get(cacheKey)
-      if (cached) {
-        this.sessionCtxCache.delete(cacheKey)
-        this.sessionCtxCache.set(cacheKey, cached)
-        out.push(cached)
-        continue
-      }
-      try {
-        const res = await analyzeSessionContext(file)
-        this.sessionCtxCache.set(cacheKey, res)
-        while (this.sessionCtxCache.size > MAX_CTX_CACHE) {
-          const oldest = this.sessionCtxCache.keys().next().value
-          if (oldest === undefined) break
-          this.sessionCtxCache.delete(oldest)
-        }
-        out.push(res)
-      } catch {
-        // Gracefully skip rotated/deleted archived files
-      }
-    }
-    return out
+    return sampleTopSessionContexts(files, maxCount, this.sessionCtxCache, MAX_CTX_CACHE)
   }
 
   async getRetro(query?: RetroQuery): Promise<RetroReportDto> {
@@ -1096,10 +1053,16 @@ export class InsighterService {
     if (subjectType === 'scope' && q.scope !== 'all') {
       await this.ensureWorktreeHierarchy(false)
     }
+    const resolvedLinks =
+      subjectType === 'scope' || (subjectType === 'run' && q.runId && !isSessionRunId(q.runId))
+        ? await this.resolveSessionLinksForQueries(subjectType === 'scope' ? Boolean(q.force) : false)
+        : null
     return executeRetroQuery(q, {
       allFiles: this.getEffectiveFiles(),
       pricing: { index: this.pricingCatalog.index, overrides: this.pricingOverrides },
-      sessionLinks: this.sessionLinks,
+      sessionLinks: resolvedLinks?.links ?? this.sessionLinks,
+      linkCoverage: resolvedLinks?.coverage,
+      siblingRunGraphs: resolvedLinks?.graphsByRunId,
       trackerSnapshot: this.tracker.snapshot(),
       worktreeSpace: this.worktreeSpace,
       defaultWorkspacePath: this.defaultWorkspacePath,
@@ -1131,6 +1094,10 @@ export class InsighterService {
       typeof query?.knownRevision === 'number' && Number.isFinite(query.knownRevision)
         ? this.store.getRequestsDeltaSince(query.knownRevision)
         : undefined
+    const linksForReq =
+      delta?.kind === 'unchanged' && !query?.cursor
+        ? this.linkResolver.getCachedLinks()
+        : (await this.resolveSessionLinksForQueries(false)).links
     return queryRequests(
       this.getEffectiveFiles(),
       { ...query, scope: scopeMeta.scope },
@@ -1141,7 +1108,7 @@ export class InsighterService {
         projectRootPaths: scopeMeta.projectRootPaths,
         excludeRootPaths: scopeMeta.excludeRootPaths,
         childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
-        sessionLinks: this.sessionLinks,
+        sessionLinks: linksForReq,
         pricing: { index: this.pricingCatalog.index, overrides: this.pricingOverrides },
         revision: this.store.requestsRevision,
         delta,
@@ -1199,6 +1166,7 @@ export class InsighterService {
       cacheBytes,
       liveWorkspacePaths,
     })
+    this.linkResolver.invalidate()
     this.store.markRequestsReset()
     this.emitInsightUpdated('settings', true)
     return {
@@ -1372,6 +1340,7 @@ export class InsighterService {
     const targetDays = Math.max(this.defaultHistoryDays, this.lastHistoryDays)
     const prevRev = this.store.revision
     const prevReqRev = this.store.requestsRevision
+    if (force) this.linkResolver.invalidate()
     const res = await this.store.refresh(targetDays, {
       force,
       maxFiles: targetDays >= 365 ? MAX_ALL_HISTORY_FILES : undefined,

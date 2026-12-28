@@ -22,11 +22,13 @@ import {
 import type { AgentProvider, DispatchNode, LinkConfidence, ParsedSessionFile, SessionStatus } from './model'
 import { resolveSessionSignals } from './retro-signals'
 import type {
+  LinkCoverageDto,
   RequestRowDto,
   RequestsPageResponse,
   RequestsQuery,
   RequestsSort,
   SessionContextPoint,
+  SessionLinkState,
   SessionsListResponse,
   SessionsQuery,
   SessionsSort,
@@ -51,7 +53,12 @@ export interface SessionLinkMeta {
   confidence: LinkConfidence
   linkSource: DispatchNode['linkSource'] | 'session_only'
   reworkCount?: number
+  followUpCount?: number
   retryCount?: number
+  maxChainDepth?: number
+  linkState?: SessionLinkState
+  linkReason?: string | null
+  runIds?: string[]
 }
 
 export interface RequestsQueryMeta {
@@ -62,6 +69,7 @@ export interface RequestsQueryMeta {
   excludeRootPaths?: readonly string[]
   childWorktreePaths?: readonly string[]
   sessionLinks?: ReadonlyMap<string, SessionLinkMeta>
+  linkCoverage?: LinkCoverageDto
   sessionLiveStatuses?: ReadonlyMap<string, { state: string; updatedAt: number }>
   pricing?: PricingEvalContext
   revision?: number
@@ -392,7 +400,12 @@ export function querySessions(
       abortedCount: sig.abortedCount,
       errorCount: sig.errorCount,
       reworkCount: link?.reworkCount ?? 0,
+      followUpCount: link?.followUpCount ?? link?.reworkCount ?? 0,
       retryCount: link?.retryCount ?? 0,
+      maxChainDepth: link?.maxChainDepth ?? 0,
+      ...(link?.linkState ? { linkState: link.linkState } : {}),
+      ...(link?.runIds ? { linkRunIds: link.runIds } : {}),
+      ...(link?.linkReason !== undefined ? { linkReason: link.linkReason } : {}),
     })
   }
 
@@ -411,6 +424,7 @@ export function querySessions(
     sort,
     statusCounts,
     confidenceCounts,
+    ...(meta.linkCoverage ? { linkCoverage: meta.linkCoverage } : {}),
   }
 }
 

@@ -371,3 +371,106 @@ test('overview filterOptions.sessions pins active then waiting then completed so
   assert.equal(ov.filterOptions.sessions[1].branch, 'feat/active')
   assert.equal(ov.filterOptions.sessions[0].lastActivityAt, now - 300_000)
 })
+
+test('overview aggregates Skill & MCP invocations with server nesting, sharePct, error counts, and scope/agent/session filtering', () => {
+  const now = Date.parse('2026-12-25T10:00:00Z')
+  const f1 = makeFile({ id: 's_agy_1', provider: 'agy', cwd: '/repo/main', model: 'claude-sonnet-4-5', ts: now - 30_000 })
+  f1.skillCalls = [
+    { name: 'tdd', calls: 3, lastUsedAt: now - 30_000 },
+    { name: 'code-review', calls: 1, lastUsedAt: now - 40_000 },
+  ]
+  f1.mcpCalls = [
+    { server: 'agy-fast', tool: 'fast_batch_search', calls: 6, errors: 0, lastUsedAt: now - 25_000 },
+    { server: 'agy-fast', tool: 'fast_apply_edits', calls: 4, errors: 1, lastUsedAt: now - 20_000 },
+  ]
+
+  const f2 = makeFile({ id: 's_codex_1', provider: 'codex', cwd: '/repo/main', model: 'gpt-5', ts: now - 10_000 })
+  f2.skillCalls = [{ name: 'tdd', calls: 2, lastUsedAt: now - 10_000 }]
+  f2.mcpCalls = [{ server: 'linear', tool: 'list_issues', calls: 2, errors: 1, lastUsedAt: now - 10_000 }]
+
+  const fOther = makeFile({ id: 's_other', provider: 'pi', cwd: '/repo/other', model: 'gpt-5', ts: now - 10_000 })
+  fOther.skillCalls = [{ name: 'ignored-skill', calls: 10, lastUsedAt: now - 10_000 }]
+  fOther.mcpCalls = [{ server: 'other-srv', tool: 'ping', calls: 10, errors: 0, lastUsedAt: now - 10_000 }]
+
+  const meta = {
+    historyDays: 14,
+    activeWorkspacePath: '/repo/main',
+    activeWorkspaceName: 'main',
+    indexing: { inProgress: false, lastScanAt: now, lastScanMs: 1, fileCount: 3, cacheHits: 0 },
+  }
+
+  const wsOv = computeOverview([f1, f2, fOther], { scope: 'workspace' }, meta, now)
+  const inv = wsOv.invocations
+  assert.ok(inv, 'expected overview.invocations')
+  assert.equal(inv!.totalSkillCalls, 6)
+  assert.equal(inv!.uniqueSkills, 2)
+  assert.equal(inv!.skills[0].name, 'tdd')
+  assert.equal(inv!.skills[0].calls, 5)
+  assert.equal(inv!.skills[0].sessions, 2)
+  assert.equal(inv!.skills[0].sharePct, 83.3)
+
+  assert.equal(inv!.totalMcpCalls, 12)
+  assert.equal(inv!.totalMcpErrors, 2)
+  assert.equal(inv!.uniqueMcpServers, 2)
+  assert.equal(inv!.uniqueMcpTools, 3)
+  assert.equal(inv!.mcpServers[0].server, 'agy-fast')
+  assert.equal(inv!.mcpServers[0].calls, 10)
+  assert.equal(inv!.mcpServers[0].errors, 1)
+  assert.equal(inv!.mcpServers[0].toolCount, 2)
+  assert.equal(inv!.mcpServers[0].tools[0].tool, 'fast_batch_search')
+  assert.equal(inv!.mcpTools[0].key, 'agy-fast/fast_batch_search')
+
+  // Agent filter isolates Codex only
+  const codexOv = computeOverview([f1, f2, fOther], { scope: 'workspace', agent: 'codex' }, meta, now)
+  assert.equal(codexOv.invocations?.totalSkillCalls, 2)
+  assert.equal(codexOv.invocations?.totalMcpCalls, 2)
+  assert.equal(codexOv.invocations?.mcpServers[0].server, 'linear')
+
+  // Zero undefined own keys anywhere in invocations
+  const checkNoUndefined = (obj: unknown, p = 'invocations'): void => {
+    if (obj === null || typeof obj !== 'object') return
+    if (Array.isArray(obj)) {
+      obj.forEach((v, i) => checkNoUndefined(v, `${p}[${i}]`))
+      return
+    }
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+      assert.notEqual(v, undefined, `undefined at ${p}.${k}`)
+      checkNoUndefined(v, `${p}.${k}`)
+    }
+  }
+  checkNoUndefined(inv)
+})
+
+test('overview yesterday window excludes skill/mcp invocations used today in a session started yesterday', () => {
+  const now = Date.parse('2026-12-28T10:00:00Z')
+  const yesterdayMid = Date.parse('2026-12-27T10:00:00Z')
+  const f = makeFile({ id: 'span', cwd: '/repo/main', model: 'gpt-5', inputTokens: 100, ts: yesterdayMid })
+  f.session.startedAt = yesterdayMid
+  f.session.endedAt = now
+  f.skillCalls = [
+    { name: 'old-skill', calls: 1, lastUsedAt: yesterdayMid },
+    { name: 'today-skill', calls: 1, lastUsedAt: now - 1000 },
+  ]
+  f.mcpCalls = [
+    { server: 'srv', tool: 'old_tool', calls: 1, errors: 0, lastUsedAt: yesterdayMid },
+    { server: 'srv', tool: 'today_tool', calls: 1, errors: 0, lastUsedAt: now - 1000 },
+  ]
+  const meta = {
+    historyDays: 14,
+    activeWorkspacePath: '/repo/main',
+    activeWorkspaceName: 'main',
+    activeWorkspaceBranch: 'main',
+    childWorktrees: [],
+    workspaceLabels: new Map([['/repo/main', 'Main']]),
+    indexing: { inProgress: false, lastScanAt: now, lastScanMs: 1, fileCount: 1, cacheHits: 1 },
+  }
+  const yOv = computeOverview([f], { scope: 'workspace', dateRange: 'yesterday', tzOffsetMin: 0 }, meta, now)
+  assert.deepEqual(
+    (yOv.invocations?.skills ?? []).map((s) => s.name),
+    ['old-skill']
+  )
+  assert.deepEqual(
+    (yOv.invocations?.mcpTools ?? []).map((m) => m.tool),
+    ['old_tool']
+  )
+})

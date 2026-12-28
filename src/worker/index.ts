@@ -2,17 +2,15 @@
  * Orca Insighter trusted-worker entrypoint.
  * MVP providers: Codex, Antigravity (agy), Pi.
  */
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { JsonValue, OrcaWorkerApi, PanelRequestContext } from 'orca/worker'
 import type { PluginRequestInput, PluginRequestOutput, PluginRequests } from 'orca'
 import {
   buildRunGraph,
-  buildRunSummaries,
-  buildSessionRunSummaries,
   buildSessionSubagentGraph,
-  collectOrcaBoundSessionIds,
   extractSessionIdFromRunId,
   isSessionRunId,
-  mergeRunSummaries,
 } from '../domain/join'
 import {
   computeTokenActivity,
@@ -33,9 +31,13 @@ import {
   type PricingOverrideRule,
 } from '../domain/pricing'
 import { queryRequests, querySessions, type SessionLinkMeta } from '../domain/requests'
-import { selectTopContextCandidateFiles } from '../domain/retro'
 import type { LinkConfidence, ParsedSessionFile } from '../domain/model'
 import { executeRetroQuery } from './retro-runner'
+import {
+  buildFilteredRunsList,
+  RuntimeLinkResolver,
+  sampleTopSessionContexts,
+} from './link-resolver'
 import { analyzeSessionContext } from '../domain/session-context'
 import type {
   CatalogResponse,
@@ -54,7 +56,6 @@ import type {
   SyncWorkspaceResponse,
   TokenActivityQuery,
   TokenActivityResponse,
-  TreeNodeDto,
   WebServerInfoResponse,
   WorkspaceCatalogItemDto,
 } from '../protocol'
@@ -76,6 +77,7 @@ import { LogWatcher, type WatchTarget } from './store/log-watcher'
 import { RuntimeTracker } from './store/runtime-tracker'
 
 const VERSION = '0.6.0'
+const PLUGIN_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const REFRESH_INTERVAL_MS = 30_000
 const BINDINGS_STORAGE_KEY = 'bindings:v1'
 const SPACE_HISTORY_STORAGE_KEY = 'spaceHistory:v1'
@@ -174,6 +176,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
   const globalArchive = new GlobalArchiveStore(effectiveDataDir)
   const tracker = new RuntimeTracker()
   const cli = options?.cli ?? new OrcaCliCollector()
+  const linkResolver = new RuntimeLinkResolver(cli)
   const worktreeSpace = options?.worktreeSpace ?? new WorktreeSpaceCollector()
   const pricingCatalog = options?.pricingCatalog ?? new PricingCatalogManager()
   const pricingSyncEnabled = !(options?.disablePricingSync ?? options?.disableTimer ?? false)
@@ -1040,65 +1043,18 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     return promise
   }
 
-  function recordSessionLinksFromTree(runId: string, node: TreeNodeDto, parentTaskId: string | null): boolean {
-    let changed = false
-    const curTaskId = node.kind === 'task' ? node.id.replace(/^task:/, '') : parentTaskId
-    if ((node.kind === 'dispatch' || node.kind === 'subagent') && node.sessionId) {
-      const dispatchId = node.kind === 'dispatch' ? node.id.replace(/^disp:/, '') : null
-      const source = node.linkSource === 'derived' ? 'env_or_meta' : node.linkSource
-      const prev = sessionLinks.get(node.sessionId)
-      const nextRework = Math.max(prev?.reworkCount ?? 0, node.reworkCount + (node.isFollowUp ? 1 : 0))
-      const nextRetry = Math.max(prev?.retryCount ?? 0, node.isRetry ? 1 : 0)
-      if (
-        !prev ||
-        prev.dispatchId !== dispatchId ||
-        prev.taskId !== curTaskId ||
-        prev.runId !== runId ||
-        prev.confidence !== node.confidence ||
-        prev.linkSource !== source ||
-        (prev.reworkCount ?? 0) !== nextRework ||
-        (prev.retryCount ?? 0) !== nextRetry
-      ) {
-        changed = true
-      }
-      sessionLinks.set(node.sessionId, {
-        dispatchId,
-        taskId: curTaskId,
-        runId,
-        confidence: node.confidence,
-        linkSource: source,
-        reworkCount: nextRework,
-        retryCount: nextRetry,
-      })
-      while (sessionLinks.size > 1000) {
-        const first = sessionLinks.keys().next().value
-        if (first === undefined) break
-        sessionLinks.delete(first)
-      }
+  async function resolveWorkerSessionLinks(force = false) {
+    const resolved = await linkResolver.resolve({
+      files: getEffectiveFiles(),
+      bindings: tracker.snapshot(),
+      pricing: getPricingEvalContext(),
+      force,
+    })
+    sessionLinks.clear()
+    for (const [sid, meta] of resolved.links.entries()) {
+      sessionLinks.set(sid, meta)
     }
-    for (const ch of node.children) {
-      if (recordSessionLinksFromTree(runId, ch, curTaskId)) changed = true
-    }
-    return changed
-  }
-
-  function mergedSessionLinks(): ReadonlyMap<string, SessionLinkMeta> {
-    const snap = tracker.snapshot()
-    if (snap.dispatchToSession.size === 0) return sessionLinks
-    const merged = new Map<string, SessionLinkMeta>(sessionLinks)
-    for (const binding of snap.dispatchToSession.values()) {
-      const prev = merged.get(binding.sessionId)
-      if (!prev || prev.confidence !== 'exact') {
-        merged.set(binding.sessionId, {
-          dispatchId: binding.dispatchId,
-          taskId: prev?.taskId ?? null,
-          runId: prev?.runId ?? null,
-          confidence: 'exact',
-          linkSource: 'hook_prompt',
-        })
-      }
-    }
-    return merged
+    return resolved
   }
 
   async function ensureHistoryForRange(
@@ -1321,6 +1277,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     if (force) {
       desiredIndexDays = historyDays
       globalArchive.clearSuppressionOnRebuild()
+      linkResolver.invalidate()
     }
     const scanDays = force ? historyDays : Math.max(historyDays, desiredIndexDays)
     const maxFiles = scanDays >= 365 ? MAX_ALL_HISTORY_FILES : undefined
@@ -1444,7 +1401,8 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     }),
     orca.events.on('agent.status.changed', (payload) => {
       liveStatusRev++
-      if (tracker.recordStatusChanged(payload)) {
+      const promoted = tracker.recordStatusChanged(payload)
+      if (promoted) {
         store.markRequestsReset()
         schedulePersistBindings()
       }
@@ -1457,6 +1415,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       ) {
         scheduleAgentFallbackScan()
       }
+      notifyPanels('agent', { requestsChanged: promoted })
     })
   )
 
@@ -1727,6 +1686,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         parseErrors: effErrors,
         inProgress: store.inProgress,
         rssMb: Math.round((process.memoryUsage().rss / 1_048_576) * 10) / 10,
+        pluginDir: PLUGIN_ROOT_DIR,
       }
     }),
     handlePanel('insight.storage', async (): Promise<StorageStatsResponse> => {
@@ -1780,6 +1740,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       archiveRev++
       overviewCache.clear()
       activityCache.clear()
+      linkResolver.invalidate()
       store.markRequestsReset()
       await updateStatusBar()
       notifyPanels('settings', { requestsChanged: true })
@@ -1803,60 +1764,25 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       }
       await ensureActiveWorkspaceFresh(false)
       const scopeMeta = resolveScopeMeta(input)
-      const scope = scopeMeta.scope
-      const rawLimit = Math.max(1, Math.min(50, Math.round(input?.limit ?? 30)))
-      const fetchLimit = scope !== 'all' ? Math.max(rawLimit, 50) : rawLimit
-      const force = Boolean(input?.force)
-      const [runsRes, workersRes] = await Promise.all([
-        cli.listRuns(fetchLimit, force),
-        cli.listAllWorkers(force),
-      ])
-      const files = getEffectiveFiles()
-      const bindings = tracker.snapshot()
-      const orcaRuns = buildRunSummaries(
-        runsRes.runs,
-        workersRes.workers,
-        files,
-        bindings,
-        lineageRunWorkspaces
-      )
-      const orcaBound = collectOrcaBoundSessionIds(workersRes.workers, bindings, sessionLinks)
-      const sessionRuns = buildSessionRunSummaries(files, { excludeSessionIds: orcaBound })
-      const allRuns = mergeRunSummaries(orcaRuns, sessionRuns)
-      const scopeSel: ScopeSelection = {
-        scope,
-        workspacePath: scopeMeta.selectedWorkspacePath,
+      return buildFilteredRunsList({
+        cli,
+        files: getEffectiveFiles(),
+        bindings: tracker.snapshot(),
+        sessionLinks: linkResolver.getCachedLinks(),
+        lineageRunWorkspaces,
+        scope: scopeMeta.scope,
+        selectedWorkspacePath: scopeMeta.selectedWorkspacePath,
         childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
         projectRootPaths: scopeMeta.projectRootPaths,
         excludeRootPaths: scopeMeta.excludeRootPaths,
-        worktreeFilter: null,
-      }
-      const win = input?.dateRange
-        ? resolveDateRangeWindow({ dateRange: input.dateRange, historyDays, tzOffsetMin: input.tzOffsetMin })
-        : null
-      const filteredRuns = allRuns.filter((r) => {
-        if (scope !== 'all') {
-          const hitWs = r.workspacePaths.some((wp) => matchesScopeSelection(normalizeWorktreePath(wp), scopeSel))
-          if (!hitWs) return false
-        }
-        if (win && win.range !== 'all') {
-          const rStart = r.startedAt ?? r.endedAt
-          const rEnd = r.endedAt ?? r.startedAt
-          if (rEnd !== null && rEnd < win.sinceMs) return false
-          if (win.untilMs !== null && rStart !== null && rStart >= win.untilMs) return false
-        }
-        return true
-      })
-      return {
-        generatedAt: Date.now(),
-        scope,
         activeWorkspacePath,
         activeWorkspaceName,
-        totalRunsCount: allRuns.length,
-        runs: filteredRuns.slice(0, rawLimit),
-        totalWorkers: workersRes.workers.length,
-        warnings: [...runsRes.warnings, ...workersRes.warnings],
-      }
+        dateRange: input?.dateRange,
+        historyDays,
+        tzOffsetMin: input?.tzOffsetMin,
+        limit: input?.limit,
+        force: input?.force,
+      })
     }),
     handlePanel('insight.runGraph', async (input) => {
       if (!input || typeof input.runId !== 'string' || !input.runId) {
@@ -1889,11 +1815,9 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         return sessionGraph
       }
       const snap = await cli.getRunSnapshot(input.runId, Boolean(input.force))
-      const graph = buildRunGraph(snap, getEffectiveFiles(), tracker.snapshot(), conf)
-      if (recordSessionLinksFromTree(graph.run.runId, graph.tree, null)) {
-        store.markRequestsReset()
-      }
-      return graph
+      return buildRunGraph(snap, getEffectiveFiles(), tracker.snapshot(), conf, Date.now(), {
+        pricing: getPricingEvalContext(),
+      })
     }),
     handlePanel('insight.retro', async (input) => {
       if (store.lastScanAt === null) {
@@ -1907,10 +1831,16 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       }
       const allFiles = getEffectiveFiles()
       const trackerSnapshot = tracker.snapshot()
+      const resolvedLinks =
+        subjectType === 'scope' || (subjectType === 'run' && q.runId && !isSessionRunId(q.runId))
+          ? await resolveWorkerSessionLinks(subjectType === 'scope' ? Boolean(q.force) : false)
+          : null
       return executeRetroQuery(q, {
         allFiles,
         pricing: getPricingEvalContext(),
-        sessionLinks: mergedSessionLinks(),
+        sessionLinks: resolvedLinks?.links ?? sessionLinks,
+        linkCoverage: resolvedLinks?.coverage,
+        siblingRunGraphs: resolvedLinks?.graphsByRunId,
         trackerSnapshot,
         worktreeSpace,
         defaultWorkspacePath: activeWorkspacePath,
@@ -1931,38 +1861,12 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
             return graph
           }
           const snap = await cli.getRunSnapshot(runId, force)
-          const graph = buildRunGraph(snap, allFiles, trackerSnapshot, confFilter)
-          if (recordSessionLinksFromTree(graph.run.runId, graph.tree, null)) {
-            store.markRequestsReset()
-          }
-          return graph
+          return buildRunGraph(snap, allFiles, trackerSnapshot, confFilter, Date.now(), {
+            pricing: getPricingEvalContext(),
+          })
         },
-        sampleContexts: async (files, maxCount) => {
-          const out: SessionContextBreakdownResponse[] = []
-          for (const file of selectTopContextCandidateFiles(files, maxCount)) {
-            const cacheKey = `${file.filePath}|${file.mtimeMs}|${file.size}`
-            const cached = sessionCtxCache.get(cacheKey)
-            if (cached) {
-              sessionCtxCache.delete(cacheKey)
-              sessionCtxCache.set(cacheKey, cached)
-              out.push(cached)
-              continue
-            }
-            try {
-              const res = await analyzeSessionContext(file)
-              sessionCtxCache.set(cacheKey, res)
-              while (sessionCtxCache.size > 20) {
-                const oldest = sessionCtxCache.keys().next().value
-                if (oldest === undefined) break
-                sessionCtxCache.delete(oldest)
-              }
-              out.push(res)
-            } catch {
-              // Skip missing/rotated files gracefully
-            }
-          }
-          return out
-        },
+        sampleContexts: (files, maxCount) =>
+          sampleTopSessionContexts(files, maxCount, sessionCtxCache, 20),
       })
     }),
     handlePanel('insight.requests', async (input) => {
@@ -1978,6 +1882,10 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         typeof input?.knownRevision === 'number' && Number.isFinite(input.knownRevision)
           ? store.getRequestsDeltaSince(input.knownRevision)
           : undefined
+      const linksForReq =
+        delta?.kind === 'unchanged' && !input?.cursor
+          ? linkResolver.getCachedLinks()
+          : (await resolveWorkerSessionLinks(false)).links
       return queryRequests(getEffectiveFiles(), input, {
         historyDays,
         activeWorkspacePath,
@@ -1985,7 +1893,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         projectRootPaths: scopeMeta.projectRootPaths,
         excludeRootPaths: scopeMeta.excludeRootPaths,
         childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
-        sessionLinks: mergedSessionLinks(),
+        sessionLinks: linksForReq,
         pricing: getPricingEvalContext(),
         revision: store.requestsRevision,
         delta,
@@ -2000,6 +1908,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         await ensureHistoryForRange(input.dateRange, input.dateRange === 'all' ? 200 : 500)
       }
       const scopeMeta = resolveScopeMeta(input)
+      const resolvedLinks = await resolveWorkerSessionLinks(false)
       return querySessions(getEffectiveFiles(), input, {
         historyDays,
         activeWorkspacePath,
@@ -2007,7 +1916,8 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         projectRootPaths: scopeMeta.projectRootPaths,
         excludeRootPaths: scopeMeta.excludeRootPaths,
         childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
-        sessionLinks: mergedSessionLinks(),
+        sessionLinks: resolvedLinks.links,
+        linkCoverage: resolvedLinks.coverage,
         sessionLiveStatuses: tracker.snapshot().latestStatusBySession,
         pricing: getPricingEvalContext(),
       })

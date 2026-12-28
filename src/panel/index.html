@@ -1024,12 +1024,218 @@
       .branch-node-top { display: flex; align-items: center; gap: calc(4px * var(--bz, 1)); min-width: 0; }
       .branch-node-title { font-size: calc(9.5px * var(--bz, 1)); font-weight: 600; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
       .branch-node-bot { display: flex; align-items: center; justify-content: space-between; gap: calc(4px * var(--bz, 1)); font-size: calc(9px * var(--bz, 1)); color: var(--subtle); min-width: 0; }
+      .branch-node-action { font-size: calc(8px * var(--bz, 1)); line-height: 1.2; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .branch-node.live-working { border-color: color-mix(in srgb, var(--lvl-good) 65%, var(--border-strong)); background: color-mix(in srgb, var(--lvl-good) 6%, var(--surface-elev)); }
+      .branch-node.live-waiting { border-color: color-mix(in srgb, var(--lvl-warn) 55%, var(--border-strong)); }
+      .branch-node.live-parked { opacity: 0.86; }
+      .branch-node.live-error { border-color: color-mix(in srgb, var(--lvl-err) 55%, var(--border-strong)); }
+      .branch-node .live-dot { width: calc(7px * var(--bz, 1)); height: calc(7px * var(--bz, 1)); }
+      .branch-node .live-badge { font-size: calc(7.5px * var(--bz, 1)); padding: 0 calc(4px * var(--bz, 1)); line-height: calc(13px * var(--bz, 1)); }
       .branch-node .status-dot { width: calc(6px * var(--bz, 1)); height: calc(6px * var(--bz, 1)); }
       .branch-node .conf-dot { width: calc(6px * var(--bz, 1)); height: calc(6px * var(--bz, 1)); }
       .branch-node .agent-logo { width: calc(11px * var(--bz, 1)); height: calc(11px * var(--bz, 1)); }
       .branch-node .agent-logo svg { width: 100%; height: 100%; }
       .branch-node .role-tag { font-size: calc(8.5px * var(--bz, 1)); max-width: calc(68px * var(--bz, 1)); padding: 0 calc(4px * var(--bz, 1)); }
       .branch-node .meta-tag, .branch-node .seq-tag { font-size: calc(8.5px * var(--bz, 1)); }
+
+      /* Live Status Beacon, Swarm Flow Arcs & Activity Ticker */
+      @keyframes live-pulse {
+        0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--lvl-good) 52%, transparent); }
+        70% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--lvl-good) 0%, transparent); }
+        100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--lvl-good) 0%, transparent); }
+      }
+      @keyframes flow-march {
+        to { stroke-dashoffset: -24; }
+      }
+      .live-dot {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        flex: 0 0 auto;
+        background: var(--subtle);
+      }
+      .live-dot.working {
+        background: var(--lvl-good);
+        animation: live-pulse 1.8s ease-out infinite;
+      }
+      .live-dot.waiting { background: var(--lvl-warn); }
+      .live-dot.parked { background: transparent; border: 1.5px solid var(--subtle); box-sizing: border-box; }
+      .live-dot.done { background: color-mix(in srgb, var(--c-exact) 72%, var(--subtle)); }
+      .live-dot.error { background: var(--lvl-err); }
+      .live-badge {
+        flex: 0 0 auto;
+        font-size: 8px;
+        font-weight: 600;
+        padding: 0 4px;
+        border-radius: 999px;
+        white-space: nowrap;
+        border: 1px solid transparent;
+      }
+      .live-badge.working { background: color-mix(in srgb, var(--lvl-good) 15%, transparent); color: var(--lvl-good); border-color: color-mix(in srgb, var(--lvl-good) 32%, transparent); }
+      .live-badge.waiting { background: color-mix(in srgb, var(--lvl-warn) 15%, transparent); color: var(--lvl-warn); border-color: color-mix(in srgb, var(--lvl-warn) 32%, transparent); }
+      .live-badge.parked { background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--muted); border-color: var(--border); }
+      .live-badge.error { background: color-mix(in srgb, var(--lvl-err) 15%, transparent); color: var(--lvl-err); border-color: color-mix(in srgb, var(--lvl-err) 32%, transparent); }
+
+      .branch-live-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+        padding: 5px 8px;
+        margin-bottom: 6px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        background: color-mix(in srgb, var(--fg) 2.5%, var(--bg));
+        font-size: 10.5px;
+      }
+      .branch-live-counts { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--muted); }
+      .branch-live-stat { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+      .branch-live-stat.working { color: var(--fg); font-weight: 600; }
+      .branch-live-stat.waiting { color: var(--lvl-warn); font-weight: 500; }
+      .branch-live-stat.error { color: var(--lvl-err); font-weight: 600; }
+      .branch-flow-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 22px;
+        padding: 0 7px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--muted);
+        font: inherit;
+        font-size: 10px;
+        font-weight: 500;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .branch-flow-toggle:hover { border-color: var(--border-strong); color: var(--fg); }
+      .branch-flow-toggle.active { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: var(--accent-soft); color: var(--fg); font-weight: 600; }
+
+      .branch-flow-path {
+        fill: none;
+        stroke: var(--accent);
+        stroke-width: 1.5;
+        opacity: 0.62;
+        transition: opacity 120ms ease, stroke-width 120ms ease;
+      }
+      .branch-flow-path.is-active {
+        stroke: var(--lvl-good);
+        stroke-width: 1.9;
+        stroke-dasharray: 6 5;
+        opacity: 0.92;
+        animation: flow-march 1.1s linear infinite;
+      }
+      .branch-flow-path.is-hot {
+        stroke: var(--accent);
+        stroke-width: 2.3;
+        opacity: 1;
+      }
+      .branch-flow-badge {
+        position: absolute;
+        transform: translate(-50%, -50%);
+        padding: calc(1px * var(--bz, 1)) calc(5px * var(--bz, 1));
+        border-radius: 999px;
+        border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+        background: var(--surface-elev);
+        color: var(--fg);
+        font-size: calc(8.5px * var(--bz, 1));
+        font-weight: 600;
+        line-height: 1.3;
+        white-space: nowrap;
+        cursor: pointer;
+        z-index: 4;
+        user-select: none;
+      }
+      .branch-flow-badge.is-active {
+        border-color: color-mix(in srgb, var(--lvl-good) 58%, var(--border));
+        color: var(--lvl-good);
+      }
+      .branch-flow-badge:hover, .branch-flow-badge.is-hot {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+        color: var(--fg);
+        z-index: 5;
+      }
+      .bl-line.handoff { border-top-style: dashed; border-top-color: var(--lvl-good); }
+
+      .branch-flow-ticker {
+        margin-top: 6px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        background: color-mix(in srgb, var(--fg) 2%, var(--bg));
+        overflow: hidden;
+      }
+      .branch-ticker-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 5px 8px;
+        font-size: 10px;
+        font-weight: 600;
+        color: var(--muted);
+        cursor: pointer;
+        user-select: none;
+      }
+      .branch-ticker-list {
+        display: flex;
+        flex-direction: column;
+        border-top: 1px solid var(--border);
+        max-height: 148px;
+        overflow-y: auto;
+      }
+      .branch-ticker-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 8px;
+        border: 0;
+        border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+        background: transparent;
+        color: var(--fg);
+        font: inherit;
+        font-size: 10px;
+        text-align: left;
+        cursor: pointer;
+        min-width: 0;
+      }
+      .branch-ticker-row:last-child { border-bottom: 0; }
+      .branch-ticker-row:hover, .branch-ticker-row.is-hot { background: var(--surface-hover); }
+      .branch-ticker-ts { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9.5px; color: var(--subtle); flex: 0 0 auto; }
+      .branch-ticker-route { font-weight: 600; color: var(--fg); white-space: nowrap; flex: 0 0 auto; }
+      .branch-ticker-done { font-size: 8.5px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--lvl-good) 14%, transparent); color: var(--lvl-good); flex: 0 0 auto; }
+      .branch-ticker-sum { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+
+      /* Overview Skills & MCP Invocations Card */
+      .inv-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
+      .inv-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+      .inv-col-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; color: var(--muted); }
+      .inv-col-title { font-weight: 600; color: var(--fg); }
+      .inv-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+      .inv-row { display: flex; flex-direction: column; gap: 3px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg); min-width: 0; }
+      .inv-row-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+      .inv-name-wrap { display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }
+      .inv-name { font-size: 11px; font-weight: 600; color: var(--fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .inv-err-pill { font-size: 9px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--warn-border); white-space: nowrap; flex: 0 0 auto; }
+      .inv-count { font-size: 10.5px; font-weight: 600; color: var(--fg); white-space: nowrap; flex: 0 0 auto; }
+      .inv-bar-bg { height: 3px; border-radius: 999px; background: color-mix(in srgb, var(--fg) 8%, transparent); overflow: hidden; }
+      .inv-bar-fill { height: 100%; border-radius: 999px; background: var(--c-subagent); }
+      .inv-bar-fill.skill { background: var(--c-pi); }
+      .inv-tools { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 2px; }
+      .inv-tool-chip { font-size: 9.5px; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+      .inv-tool-chip.has-err { border-color: var(--warn-border); color: var(--warn-fg); }
+      .inv-tool-more { border: 1px dashed var(--border-strong); background: transparent; color: var(--accent); font: inherit; font-size: 9.5px; padding: 1px 5px; border-radius: 4px; cursor: pointer; }
+      .inv-tool-more:hover { background: var(--surface-hover); }
+      .inv-meta { font-size: 9.5px; color: var(--subtle); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      @media (min-width: 720px) {
+        .inv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+        #inv-tab-toggle { display: none; }
+        #inv-mcp-col.inv-narrow-hidden, #inv-skills-col.inv-narrow-hidden { display: flex !important; }
+      }
+      .inv-narrow-hidden { display: none; }
       .branch-toggle {
         position: absolute;
         right: calc(-9px * var(--bz, 1));
@@ -1230,10 +1436,11 @@
       }
       @media (min-width: 960px) {
         .flow-main-grid {
-          grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+          grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
           gap: 14px;
         }
-        .flow-main-grid > #flow-breakdown-card.hidden + .tree-card {
+        .flow-main-grid.no-breakdown > .tree-card,
+        .flow-main-grid:has(> #flow-breakdown-card.hidden) > .tree-card {
           grid-column: 1 / -1;
         }
       }
@@ -1533,13 +1740,16 @@
       .retro-dim-scroll { display: flex; gap: 3px; flex-wrap: wrap; }
       .retro-conf-note { font-size: 9.5px; padding: 4px 6px; border-radius: var(--radius-sm); border: 1px solid color-mix(in srgb, var(--lvl-warn) 45%, var(--border)); background: color-mix(in srgb, var(--lvl-warn) 10%, transparent); color: var(--fg); }
 
-      /* Agent Access & Orchestration Best-Practice Card */
+      /* Install Skill & MCP Card */
       .guide-card { gap: 0; border-color: color-mix(in srgb, var(--accent) 22%, var(--border)); }
       .guide-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; user-select: none; min-width: 0; }
       .guide-title-wrap { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }
-      .guide-body { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); padding-top: 6px; }
-      .guide-meta-list { display: flex; flex-direction: column; gap: 2px; font-size: 9.5px; color: var(--muted); }
-      .guide-prompt-pre {
+      .guide-body { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); padding-top: 8px; }
+      .guide-meta-list { display: flex; flex-direction: column; gap: 3px; font-size: 9.5px; color: var(--muted); }
+      .guide-block { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+      .guide-block-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+      .guide-block-title { font-size: 10.5px; font-weight: 600; color: var(--fg); }
+      .guide-code-pre {
         margin: 0;
         padding: 7px 8px;
         border-radius: var(--radius-sm);
@@ -1548,8 +1758,8 @@
         color: var(--fg);
         font: 10px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
         white-space: pre-wrap;
-        word-break: break-word;
-        max-height: 220px;
+        word-break: break-all;
+        max-height: 180px;
         overflow-y: auto;
       }
       .btn-xs.primary {
@@ -1744,7 +1954,7 @@
         .collapsible, .dir-chev, .sub-chev, .req-card, .sess-card, .ov-card, .drawer, .drawer-backdrop {
           transition: none !important;
         }
-        .req-card.is-new { animation: none !important; }
+        .req-card.is-new, .live-dot.working, .branch-flow-path.is-active { animation: none !important; }
       }
     </style>
   </head>
@@ -2040,6 +2250,43 @@
                 <div id="kpi-time-note" class="note num" data-i18n="timeNote">仅统计有效执行轮次（剔除回答后轮间闲置）；并行加速 = 累计工时 / 去重墙钟。</div>
               </div>
 
+              <div id="card-invocations" class="card ov-card" data-card-id="invocations">
+                <div class="card-head">
+                  <div class="card-head-left">
+                    <span class="card-drag-handle" role="button" tabindex="0" data-i18n-title="ovCardDragHint" data-i18n-aria="ovCardDragHint" title="拖动调整卡片顺序" aria-label="拖动调整卡片顺序">
+                      <svg width="10" height="12" viewBox="0 0 10 12" fill="currentColor" aria-hidden="true">
+                        <circle cx="3" cy="2.5" r="1"/><circle cx="7" cy="2.5" r="1"/>
+                        <circle cx="3" cy="6" r="1"/><circle cx="7" cy="6" r="1"/>
+                        <circle cx="3" cy="9.5" r="1"/><circle cx="7" cy="9.5" r="1"/>
+                      </svg>
+                    </span>
+                    <span class="card-title" data-i18n="invCardTitle">Skills 与 MCP 调用</span>
+                    <span id="inv-summary-badge" class="badge num hidden">—</span>
+                  </div>
+                  <div id="inv-tab-toggle" class="dim-tabs" role="group" data-i18n-aria="invTabAria" aria-label="调用统计分类">
+                    <button class="dim-btn active" data-invtab="mcp" type="button" data-i18n="invTabMcp">MCP</button>
+                    <button class="dim-btn" data-invtab="skills" type="button" data-i18n="invTabSkills">Skills</button>
+                  </div>
+                </div>
+                <div id="inv-empty" class="empty-state hidden" data-i18n="invEmpty">当前筛选范围内暂无 Skill / MCP 调用记录</div>
+                <div id="inv-grid" class="inv-grid">
+                  <div id="inv-mcp-col" class="inv-col">
+                    <div class="inv-col-head">
+                      <span class="inv-col-title" data-i18n="invMcpTitle">MCP 调用</span>
+                      <span id="inv-mcp-meta" class="num">—</span>
+                    </div>
+                    <div id="inv-mcp-list" class="inv-list"></div>
+                  </div>
+                  <div id="inv-skills-col" class="inv-col inv-narrow-hidden">
+                    <div class="inv-col-head">
+                      <span class="inv-col-title" data-i18n="invSkillsTitle">Skill 调用</span>
+                      <span id="inv-skills-meta" class="num">—</span>
+                    </div>
+                    <div id="inv-skills-list" class="inv-list"></div>
+                  </div>
+                </div>
+              </div>
+
               <div id="space-wt" class="card ov-card hidden" data-card-id="space">
                 <div class="space-wt-head">
                   <div class="card-head-left">
@@ -2183,14 +2430,7 @@
 
         <!-- Tab 2: Flow (Merged Tree + Timeline with shared filters & retrospective) -->
         <section id="view-flow" class="hidden" style="display:flex;flex-direction:column;gap:7px;min-width:0;">
-          <div id="flow-main-grid" class="flow-main-grid">
-            <div id="flow-breakdown-card" class="card flow-breakdown-card hidden">
-              <div class="card-head" style="flex-direction:column;align-items:stretch;gap:4px;">
-                <span class="card-title" data-i18n="retroBreakdownTitle">动态维度拆解</span>
-                <div id="flow-retro-dim-tabs" class="retro-dim-scroll" role="group" data-i18n-aria="retroDimAria" aria-label="复盘维度"></div>
-              </div>
-              <div id="flow-retro-dim-list" class="rank-list"></div>
-            </div>
+          <div id="flow-main-grid" class="flow-main-grid no-breakdown">
             <div class="card tree-card">
             <div class="flow-toolbar">
               <div class="flow-toolbar-row">
@@ -2221,12 +2461,24 @@
             </div>
 
             <div id="flow-tree-pane">
+              <div id="branch-live-bar" class="branch-live-bar num hidden">
+                <div id="branch-live-counts" class="branch-live-counts"></div>
+                <button id="btn-branch-flow" class="branch-flow-toggle active hidden" type="button" data-i18n-title="branchFlowToggleTitle" title="显示或隐藏 Agent 间流转连线"></button>
+              </div>
               <div id="tree-root"></div>
+              <div id="branch-flow-ticker" class="branch-flow-ticker hidden">
+                <div id="branch-ticker-head" class="branch-ticker-head">
+                  <span id="branch-ticker-title"></span>
+                  <span id="branch-ticker-chev" class="dir-chev open">▸</span>
+                </div>
+                <div id="branch-ticker-list" class="branch-ticker-list"></div>
+              </div>
               <div id="branch-legend" class="branch-legend hidden">
                 <span><span class="bl-line"></span><span data-i18n="legContains">包含</span></span>
                 <span><span class="bl-line rework"></span><span data-i18n="legRework">返修/重试</span></span>
                 <span><span class="bl-line subagent"></span><span data-i18n="legSubagent">子代理</span></span>
                 <span><span class="bl-line dep"></span><span data-i18n="legDep">依赖</span></span>
+                <span id="leg-handoff-wrap" class="hidden"><span class="bl-line handoff"></span><span data-i18n="legHandoff">流转/交接</span></span>
                 <span style="margin-left:auto;" data-i18n="legBranchHint">拖动 / 双指自由滑动 · 捏合缩放</span>
               </div>
             </div>
@@ -2241,7 +2493,14 @@
                 <span data-i18n="legClickDetail">点击查看详情</span>
               </div>
             </div>
-          </div>
+            </div>
+            <div id="flow-breakdown-card" class="card flow-breakdown-card hidden">
+              <div class="card-head" style="flex-direction:column;align-items:stretch;gap:4px;">
+                <span class="card-title" data-i18n="retroBreakdownTitle">动态维度拆解</span>
+                <div id="flow-retro-dim-tabs" class="retro-dim-scroll" role="group" data-i18n-aria="retroDimAria" aria-label="复盘维度"></div>
+              </div>
+              <div id="flow-retro-dim-list" class="rank-list"></div>
+            </div>
           </div>
         </section>
 
@@ -2410,20 +2669,38 @@
             <div id="guide-head" class="guide-head">
               <div class="guide-title-wrap">
                 <span id="guide-chev" class="dir-chev open">▸</span>
-                <span class="card-title" data-i18n="guideTitle">Agent 接入与编排最佳实践</span>
-                <span class="badge">MCP · CLI</span>
+                <span class="card-title" data-i18n="guideTitle">安装 Skill 与 MCP</span>
+                <span class="badge">Skill · MCP</span>
               </div>
-              <button id="btn-copy-prompt" class="btn-xs primary" type="button" data-i18n="btnCopyPrompt">复制 Prompt</button>
             </div>
             <div id="guide-collapse" class="collapsible open" aria-hidden="false">
               <div class="collapsible-inner guide-collapse-inner">
                 <div id="guide-body" class="guide-body">
-                  <div class="guide-meta-list">
-                    <span data-i18n-html="guideMcpHtml">MCP 服务：<code style="font-size:9.5px;">orca-insighter</code>（10 个只读工具，启动 Agent 自动挂载）</span>
-                    <span data-i18n-html="guideCliHtml">本地 CLI：<code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;catalog|overview|activity|sessions|context|runs|run|retro|requests|space|storage&gt; --json</code></span>
+                  <div class="guide-block">
+                    <div class="guide-block-head">
+                      <span class="guide-block-title" data-i18n="guideSkillTitle">1. 安装独立 Skill（推荐）</span>
+                      <button id="btn-copy-skill" class="btn-xs primary" type="button" data-i18n="btnCopySkill">复制安装命令</button>
+                    </div>
+                    <div class="note" data-i18n-html="guideSkillHtml">将 <code>orca-insighter</code> Skill 链接到 <code>~/.agents/skills/</code>，提供只读查询顺序、口径边界与 CLI 降级指南。</div>
+                    <pre id="guide-skill-pre" class="guide-code-pre"></pre>
                   </div>
-                  <pre id="guide-prompt-pre" class="guide-prompt-pre"></pre>
-                  <div class="note" data-i18n="guideNote">可粘贴至 AGENTS.md / CLAUDE.md 或编排协调者 Prompt，避免 Agent 重复解析日志并提升精确关联率。</div>
+
+                  <div class="guide-block">
+                    <div class="guide-block-head">
+                      <span class="guide-block-title" data-i18n="guideMcpTitle">2. 配置只读 MCP Server</span>
+                      <button id="btn-copy-mcp" class="btn-xs primary" type="button" data-i18n="btnCopyMcp">复制 MCP 配置</button>
+                    </div>
+                    <div class="guide-meta-list">
+                      <span data-i18n-html="guideMcpHtml">MCP 服务：<code style="font-size:9.5px;">orca-insighter</code>（11 个只读工具；Orca 插件内已自动挂载，无需重复注册）</span>
+                      <span data-i18n="guideMcpExternalDesc">若在外部 Agent 客户端（Claude Code / Codex / Cursor 等）独立使用，可添加以下配置：</span>
+                    </div>
+                    <pre id="guide-mcp-pre" class="guide-code-pre"></pre>
+                  </div>
+
+                  <div class="guide-meta-list">
+                    <span data-i18n-html="guideCliHtml">CLI 降级命令：<code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;catalog|overview|activity|sessions|context|runs|run|retro|requests|space|storage&gt; --json</code></span>
+                  </div>
+                  <div class="note" data-i18n="guideNote">核对版本与重复注册：检查客户端 MCP 列表应包含 11 个 insight_* 只读工具，或运行 status --json 查看当前版本。</div>
                 </div>
               </div>
             </div>
@@ -2674,7 +2951,41 @@
           legRework: '返修/重试',
           legSubagent: '子代理',
           legDep: '依赖',
+          legHandoff: '流转/交接',
           legBranchHint: '拖动 / 双指自由滑动 · 捏合缩放',
+          liveWorking: '{count} 运行中',
+          liveWaiting: '{count} 等待',
+          liveParked: '{count} 待命',
+          liveDone: '{count} 已完成',
+          liveError: '{count} 错误',
+          liveBadgeWorking: '运行中',
+          liveBadgeWaiting: '等待',
+          liveBadgeParked: '待命',
+          liveBadgeError: '错误',
+          branchFlowToggle: '流转连线',
+          branchFlowToggleCount: '流转连线 ({count})',
+          branchFlowToggleTitle: '切换显示 Agent 间消息与交接流转连线',
+          branchTickerTitle: '最近流转 ({count})',
+          branchFlowTooltipCount: '{count} 次交接',
+          branchFlowDoneTag: '完成',
+          invCardTitle: 'Skills 与 MCP 调用',
+          invTabAria: '调用统计分类',
+          invTabMcp: 'MCP',
+          invTabSkills: 'Skills',
+          invMcpTitle: 'MCP 调用',
+          invSkillsTitle: 'Skill 调用',
+          invCallsCount: '{count} 次',
+          invMetaMcp: '{calls} 次 · {servers} 服务 · {tools} 工具',
+          invMetaSkills: '{calls} 次 · {unique} 个 Skill',
+          invToolsCount: '{count} 工具',
+          invSessionsCount: '{count} 会话',
+          invErrCount: '{count} 报错',
+          invEmpty: '当前筛选范围内暂无 Skill / MCP 调用记录',
+          invMcpEmpty: '暂无 MCP 调用',
+          invSkillsEmpty: '暂无 Skill 调用',
+          invShowMoreTools: '+{count} 工具',
+          invShowLessTools: '收起',
+          invSummaryTag: '{mcp} MCP · {skills} Skills',
           legActive: '工作中',
           legSubagentActive: '子代理工作',
           legWait: '等待/排队（斜纹）',
@@ -2881,13 +3192,19 @@
           reqReportedCost: 'Pi 原生估算（参考）',
           sessTurnSplit: '推理 / 工具 / 等待',
           sessTurnCount: '{count} 轮',
-          guideTitle: 'Agent 接入与编排最佳实践',
-          btnCopyPrompt: '复制 Prompt',
+          guideTitle: '安装 Skill 与 MCP',
+          guideSkillTitle: '1. 安装独立 Skill（推荐）',
+          guideSkillHtml: '将 <code>orca-insighter</code> Skill 软链接到 <code>~/.agents/skills/</code>，提供只读查询顺序、统计口径与 CLI 降级指南。',
+          btnCopySkill: '复制安装命令',
+          guideMcpTitle: '2. 配置只读 MCP Server',
+          btnCopyMcp: '复制 MCP 配置',
           btnCopied: '已复制 ✓',
-          guideMcpHtml: 'MCP 服务：<code style="font-size:9.5px;">orca-insighter</code>（10 个只读工具，启动 Agent 自动挂载）',
-          guideCliHtml: '本地 CLI：<code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;catalog|overview|activity|sessions|context|runs|run|retro|requests|space|storage&gt; --json</code>',
-          guideNote: '可粘贴至 AGENTS.md / CLAUDE.md 或编排协调者 Prompt，避免 Agent 重复解析日志并提升精确关联率。',
-          toastCopiedPrompt: '已复制最佳实践 Prompt',
+          guideMcpHtml: 'MCP 服务：<code style="font-size:9.5px;">orca-insighter</code>（11 个只读工具；Orca 插件内已自动挂载，无需重复注册）',
+          guideMcpExternalDesc: '若在外部 Agent 客户端（Claude Code / Codex / Cursor 等）独立使用，可添加以下配置：',
+          guideCliHtml: 'CLI 降级命令：<code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;catalog|overview|activity|sessions|context|runs|run|retro|requests|space|storage&gt; --json</code>',
+          guideNote: '核对版本与重复注册：检查客户端 MCP 列表应包含 11 个 insight_* 只读工具，或运行 status --json 查看当前版本。',
+          toastCopiedSkill: '已复制 Skill 安装命令',
+          toastCopiedMcp: '已复制 MCP 配置 JSON',
           toastCopyFailed: '复制失败，请展开后手动复制',
           toastExportUnsupported: '当前环境不支持导出快照',
           toastExportSaved: '快照已导出',
@@ -3244,7 +3561,41 @@
           legRework: 'Rework/Retry',
           legSubagent: 'Subagent',
           legDep: 'Dep',
+          legHandoff: 'Handoff',
           legBranchHint: 'Drag / scroll to pan · Pinch to zoom',
+          liveWorking: '{count} working',
+          liveWaiting: '{count} waiting',
+          liveParked: '{count} standby',
+          liveDone: '{count} done',
+          liveError: '{count} error',
+          liveBadgeWorking: 'Running',
+          liveBadgeWaiting: 'Waiting',
+          liveBadgeParked: 'Standby',
+          liveBadgeError: 'Error',
+          branchFlowToggle: 'Flow',
+          branchFlowToggleCount: 'Flow ({count})',
+          branchFlowToggleTitle: 'Toggle inter-agent handoff & message flow arcs',
+          branchTickerTitle: 'Recent Flow ({count})',
+          branchFlowTooltipCount: '{count} handoffs',
+          branchFlowDoneTag: 'done',
+          invCardTitle: 'Skills & MCP Calls',
+          invTabAria: 'Invocation category',
+          invTabMcp: 'MCP',
+          invTabSkills: 'Skills',
+          invMcpTitle: 'MCP Calls',
+          invSkillsTitle: 'Skill Calls',
+          invCallsCount: '{count}',
+          invMetaMcp: '{calls} calls · {servers} servers · {tools} tools',
+          invMetaSkills: '{calls} calls · {unique} skills',
+          invToolsCount: '{count} tools',
+          invSessionsCount: '{count} sess',
+          invErrCount: '{count} err',
+          invEmpty: 'No Skill or MCP calls in current scope',
+          invMcpEmpty: 'No MCP calls',
+          invSkillsEmpty: 'No Skill calls',
+          invShowMoreTools: '+{count} more',
+          invShowLessTools: 'Less',
+          invSummaryTag: '{mcp} MCP · {skills} Skills',
           legActive: 'Active',
           legSubagentActive: 'Subagent active',
           legWait: 'Wait/Queued (striped)',
@@ -3451,13 +3802,19 @@
           reqReportedCost: 'Pi native est. (ref)',
           sessTurnSplit: 'LLM / Tools / Wait',
           sessTurnCount: '{count} turns',
-          guideTitle: 'Agent Integration & Orchestration Guide',
-          btnCopyPrompt: 'Copy Prompt',
+          guideTitle: 'Install Skill & MCP',
+          guideSkillTitle: '1. Install Standalone Skill (Recommended)',
+          guideSkillHtml: 'Symlink the <code>orca-insighter</code> Skill into <code>~/.agents/skills/</code> for read-only query order, metric boundaries, and CLI fallback.',
+          btnCopySkill: 'Copy Install Cmd',
+          guideMcpTitle: '2. Configure Read-Only MCP Server',
+          btnCopyMcp: 'Copy MCP Config',
           btnCopied: 'Copied ✓',
-          guideMcpHtml: 'MCP server: <code style="font-size:9.5px;">orca-insighter</code> (10 read-only tools, auto-mounted for agents)',
-          guideCliHtml: 'Local CLI: <code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;catalog|overview|activity|sessions|context|runs|run|retro|requests|space|storage&gt; --json</code>',
-          guideNote: 'Paste into AGENTS.md / CLAUDE.md or coordinator prompts to avoid re-parsing logs and maximize exact linkage.',
-          toastCopiedPrompt: 'Best-practice prompt copied',
+          guideMcpHtml: 'MCP server: <code style="font-size:9.5px;">orca-insighter</code> (11 read-only tools; auto-mounted inside Orca, do not register twice)',
+          guideMcpExternalDesc: 'For standalone clients (Claude Code / Codex / Cursor, etc.), add this MCP entry:',
+          guideCliHtml: 'CLI fallback: <code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;catalog|overview|activity|sessions|context|runs|run|retro|requests|space|storage&gt; --json</code>',
+          guideNote: 'Verify version & duplicates: ensure tools/list exposes 11 insight_* read-only tools, or run status --json.',
+          toastCopiedSkill: 'Skill install command copied',
+          toastCopiedMcp: 'MCP config JSON copied',
           toastCopyFailed: 'Copy failed; expand and copy manually',
           toastExportUnsupported: 'Snapshot export is unavailable here',
           toastExportSaved: 'Snapshot exported',
@@ -3695,6 +4052,16 @@
         branchTx: 0,
         branchTy: 0,
         branchAutoFit: true,
+        branchShowFlow: true,
+        branchHighlightEdge: null,
+        dispToTopoId: new Map(),
+        branchTickerCollapsed: false,
+        flowAutoTimer: null,
+        lastFlowAutoAt: 0,
+        lastFlowRetroAt: 0,
+        invTab: 'mcp',
+        invTabTouched: false,
+        invExpandedServers: new Set(),
         selectedNodeId: null,
         // Timeline state
         tlView: 'feed',
@@ -3875,6 +4242,8 @@
 
       function localizeJoinSubtitle(sub) {
         if (!sub || state.lang === 'zh') return sub
+        const sharedM = sub.match(/^已计入共享会话 (\S+)/)
+        if (sharedM) return `Counted under shared session ${sharedM[1]} (tokens rolled up to primary dispatch to avoid double-counting)`
         if (sub.includes('复用同一会话')) return 'Reuses the same session (tokens counted on first attempt to avoid double-counting)'
         return sub
       }
@@ -5966,7 +6335,7 @@
       }
 
       // ---------- Overview Card Drag-and-Drop Reorder ----------
-      const DEFAULT_OVERVIEW_CARD_ORDER = ['tokens', 'activity', 'rankings', 'time', 'space']
+      const DEFAULT_OVERVIEW_CARD_ORDER = ['tokens', 'activity', 'rankings', 'time', 'invocations', 'space']
       const OV_ORDER_STORAGE_KEY = 'ui:overviewCardOrder'
       const OV_ORDER_LS_KEY = 'insighter:overviewCardOrder:v1'
       let overviewDragState = null
@@ -5974,7 +6343,11 @@
       function normalizeOverviewCardOrder(raw) {
         if (Array.isArray(raw)) {
           const joined = raw.join(',')
-          if (joined === 'tokens,time,rankings,space' || joined === 'tokens,activity,time,rankings,space') {
+          if (
+            joined === 'tokens,time,rankings,space' ||
+            joined === 'tokens,activity,time,rankings,space' ||
+            joined === 'tokens,activity,rankings,time,space'
+          ) {
             return [...DEFAULT_OVERVIEW_CARD_ORDER]
           }
         }
@@ -5986,7 +6359,13 @@
           }
         }
         for (const id of DEFAULT_OVERVIEW_CARD_ORDER) {
-          if (!out.includes(id)) out.push(id)
+          if (!out.includes(id)) {
+            if (id === 'invocations' && out.includes('space')) {
+              out.splice(out.indexOf('space'), 0, id)
+            } else {
+              out.push(id)
+            }
+          }
         }
         return out
       }
@@ -6807,6 +7186,7 @@
           renderTokenActivity(state.lastActivity)
         }
         renderRankings(data)
+        renderInvocations(data && data.invocations ? data.invocations : null)
         const targetWt = resolveTargetSpacePath()
         if (targetWt && targetWt !== state.wtLoadedPath) void loadWorktreeSpace(targetWt, false, false)
         else if (!targetWt) {
@@ -6818,6 +7198,148 @@
         const idx = data.indexing
         $('footer-scan').textContent = t('footerScan', { files: idx.fileCount, ms: idx.lastScanMs })
         $('footer-cache').textContent = t('footerCache', { hits: idx.cacheHits, files: idx.fileCount })
+      }
+
+      // ---------- Overview: Skills & MCP Invocations Card ----------
+      function syncInvocationsTabUI() {
+        const isSkills = state.invTab === 'skills'
+        document.querySelectorAll('.dim-btn[data-invtab]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.invtab === state.invTab)
+        })
+        const mcpCol = $('inv-mcp-col')
+        const skillsCol = $('inv-skills-col')
+        if (mcpCol) mcpCol.classList.toggle('inv-narrow-hidden', isSkills)
+        if (skillsCol) skillsCol.classList.toggle('inv-narrow-hidden', !isSkills)
+      }
+
+      function renderInvocations(inv) {
+        const emptyEl = $('inv-empty')
+        const gridEl = $('inv-grid')
+        const badgeEl = $('inv-summary-badge')
+        const mcpMetaEl = $('inv-mcp-meta')
+        const skillsMetaEl = $('inv-skills-meta')
+        const mcpList = $('inv-mcp-list')
+        const skillsList = $('inv-skills-list')
+        if (!gridEl || !mcpList || !skillsList) return
+
+        const totalMcp = (inv && inv.totalMcpCalls) || 0
+        const totalSkills = (inv && inv.totalSkillCalls) || 0
+        const servers = inv && Array.isArray(inv.mcpServers) ? inv.mcpServers : []
+        const skills = inv && Array.isArray(inv.skills) ? inv.skills : []
+
+        if (!state.invTabTouched) {
+          if (totalMcp === 0 && totalSkills > 0) state.invTab = 'skills'
+          else if (totalMcp > 0) state.invTab = 'mcp'
+        }
+        syncInvocationsTabUI()
+
+        if (totalMcp === 0 && totalSkills === 0) {
+          if (badgeEl) badgeEl.classList.add('hidden')
+          if (emptyEl) emptyEl.classList.remove('hidden')
+          gridEl.classList.add('hidden')
+          return
+        }
+
+        if (emptyEl) emptyEl.classList.add('hidden')
+        gridEl.classList.remove('hidden')
+        if (badgeEl) {
+          badgeEl.textContent = t('invSummaryTag', { mcp: totalMcp, skills: totalSkills })
+          badgeEl.classList.remove('hidden')
+        }
+        if (mcpMetaEl) {
+          mcpMetaEl.textContent = t('invMetaMcp', {
+            calls: totalMcp,
+            servers: (inv && inv.uniqueMcpServers) || servers.length,
+            tools: (inv && inv.uniqueMcpTools) || 0,
+          })
+        }
+        if (skillsMetaEl) {
+          skillsMetaEl.textContent = t('invMetaSkills', {
+            calls: totalSkills,
+            unique: (inv && inv.uniqueSkills) || skills.length,
+          })
+        }
+
+        mcpList.innerHTML = ''
+        if (servers.length === 0) {
+          mcpList.innerHTML = `<div class="note" style="padding:8px 2px;">${escHtml(t('invMcpEmpty'))}</div>`
+        } else {
+          const maxServerCalls = Math.max(1, servers[0].calls || 1)
+          for (const srv of servers.slice(0, 10)) {
+            const row = document.createElement('div')
+            row.className = 'inv-row'
+            const errHtml =
+              srv.errors > 0 ? `<span class="inv-err-pill num">${escHtml(t('invErrCount', { count: srv.errors }))}</span>` : ''
+            const pctW = Math.max(3, Math.round(((srv.calls || 0) / maxServerCalls) * 100))
+            const metaParts = [
+              `${srv.sharePct}%`,
+              t('invToolsCount', { count: srv.toolCount || (srv.tools ? srv.tools.length : 0) }),
+              t('invSessionsCount', { count: srv.sessions || 0 }),
+            ]
+            if (srv.lastUsedAt) metaParts.push(fmtDateShort(srv.lastUsedAt))
+
+            row.innerHTML =
+              `<div class="inv-row-top">` +
+              `<span class="inv-name-wrap"><span class="inv-name" title="${escHtml(srv.server)}">${escHtml(srv.server)}</span>${errHtml}</span>` +
+              `<span class="inv-count num">${escHtml(t('invCallsCount', { count: srv.calls }))}</span>` +
+              `</div>` +
+              `<div class="inv-bar-bg"><div class="inv-bar-fill" style="width:${pctW}%"></div></div>` +
+              `<div class="inv-meta num">${escHtml(metaParts.join(' · '))}</div>`
+
+            const tools = Array.isArray(srv.tools) ? srv.tools : []
+            if (tools.length > 0) {
+              const expanded = state.invExpandedServers.has(srv.server)
+              const shownTools = expanded ? tools : tools.slice(0, 4)
+              const toolsWrap = document.createElement('div')
+              toolsWrap.className = 'inv-tools num'
+              for (const tl of shownTools) {
+                const chip = document.createElement('span')
+                chip.className = 'inv-tool-chip' + (tl.errors > 0 ? ' has-err' : '')
+                chip.title = `${tl.server}/${tl.tool} · ${tl.calls}${tl.errors > 0 ? ` (${tl.errors} err)` : ''}`
+                chip.textContent = `${tl.tool} ×${tl.calls}`
+                toolsWrap.appendChild(chip)
+              }
+              if (tools.length > 4) {
+                const moreBtn = document.createElement('button')
+                moreBtn.type = 'button'
+                moreBtn.className = 'inv-tool-more'
+                moreBtn.textContent = expanded
+                  ? t('invShowLessTools')
+                  : t('invShowMoreTools', { count: tools.length - 4 })
+                moreBtn.addEventListener('click', () => {
+                  if (state.invExpandedServers.has(srv.server)) state.invExpandedServers.delete(srv.server)
+                  else state.invExpandedServers.add(srv.server)
+                  renderInvocations(inv)
+                })
+                toolsWrap.appendChild(moreBtn)
+              }
+              row.appendChild(toolsWrap)
+            }
+            mcpList.appendChild(row)
+          }
+        }
+
+        skillsList.innerHTML = ''
+        if (skills.length === 0) {
+          skillsList.innerHTML = `<div class="note" style="padding:8px 2px;">${escHtml(t('invSkillsEmpty'))}</div>`
+        } else {
+          const maxSkillCalls = Math.max(1, skills[0].calls || 1)
+          for (const sk of skills.slice(0, 12)) {
+            const row = document.createElement('div')
+            row.className = 'inv-row'
+            const pctW = Math.max(3, Math.round(((sk.calls || 0) / maxSkillCalls) * 100))
+            const metaParts = [`${sk.sharePct}%`, t('invSessionsCount', { count: sk.sessions || 0 })]
+            if (sk.lastUsedAt) metaParts.push(fmtDateShort(sk.lastUsedAt))
+            row.innerHTML =
+              `<div class="inv-row-top">` +
+              `<span class="inv-name-wrap"><span class="inv-name" title="${escHtml(sk.name)}">${escHtml(sk.name)}</span></span>` +
+              `<span class="inv-count num">${escHtml(t('invCallsCount', { count: sk.calls }))}</span>` +
+              `</div>` +
+              `<div class="inv-bar-bg"><div class="inv-bar-fill skill" style="width:${pctW}%"></div></div>` +
+              `<div class="inv-meta num">${escHtml(metaParts.join(' · '))}</div>`
+            skillsList.appendChild(row)
+          }
+        }
       }
 
       // ---------- Recent Token Activity (GitHub Heatmap + Stacked Bar Chart) ----------
@@ -7184,6 +7706,9 @@
                 followUpOf: d.followUpOf || node.followUpOf,
                 retryOf: d.retryOf || node.retryOf,
                 waitingOnHuman: d.waitingOnHuman || node.waitingOnHuman,
+                liveState: d.liveState || node.liveState,
+                currentAction: d.currentAction || node.currentAction,
+                lastActiveAt: d.lastActiveAt || node.lastActiveAt,
                 subtitle: d.subtitle || node.subtitle,
                 meta: d.meta && node.meta ? { ...node.meta, ...d.meta } : d.meta || node.meta,
                 _mergedDispatchId: d.id,
@@ -7326,6 +7851,7 @@
           for (const ch of node.children || []) finalize(ch, node.id)
         }
         finalize(topoRoot, null)
+        state.dispToTopoId = taskByDispId
         return topoRoot
       }
 
@@ -7580,6 +8106,22 @@
       let branchGestureBaseZoom = 1
       let branchSuppressClickUntil = 0
 
+      function localizeFriendlyAction(action) {
+        if (!action || state.lang !== 'zh') return action
+        const map = {
+          'Waiting on board': '等待协作板',
+          'Posting to board': '发布到协作板',
+          'Reading board': '读取协作板',
+          'Running command': '执行命令',
+          'Editing files': '编辑文件',
+          'Writing file': '写入文件',
+          'Reading files': '读取文件',
+          'Spawning subagent': '启动子代理',
+          'Managing swarm': '调度群组',
+        }
+        return map[action] || action
+      }
+
       function destroyBranchCtx() {
         if (branchViewCtx && branchViewCtx.resizeObs) {
           try {
@@ -7589,6 +8131,8 @@
           }
         }
         branchViewCtx = null
+        branchDrag = null
+        hideTmTooltip()
       }
 
       function clampBranchPan(tx, ty, z) {
@@ -7633,6 +8177,12 @@
           item.el.style.width = (item.w * z).toFixed(1) + 'px'
           item.el.style.height = (item.h * z).toFixed(1) + 'px'
         }
+        if (branchViewCtx.flowBadges) {
+          for (const b of branchViewCtx.flowBadges) {
+            b.el.style.left = (b.x * z).toFixed(1) + 'px'
+            b.el.style.top = (b.y * z).toFixed(1) + 'px'
+          }
+        }
         const gs = Math.max(8, 16 * z)
         vp.style.backgroundSize = `${gs.toFixed(1)}px ${gs.toFixed(1)}px`
         vp.style.backgroundPosition = `${Math.round(clamped.tx)}px ${Math.round(clamped.ty)}px`
@@ -7670,28 +8220,203 @@
         return true
       }
 
+      function resolveNodeLiveState(n) {
+        if (n && (n.liveState === 'working' || n.liveState === 'waiting' || n.liveState === 'parked' || n.liveState === 'done' || n.liveState === 'error')) {
+          return n.liveState
+        }
+        const sc = statusClass(n && n.status)
+        if (sc === 'active' || sc === 'working' || sc === 'dispatched') return 'working'
+        if (sc === 'waiting' || sc === 'blocked') return 'waiting'
+        if (sc === 'failed' || sc === 'error') return 'error'
+        return 'done'
+      }
+
+      function liveStateBadgeLabel(ls) {
+        if (ls === 'working') return t('liveBadgeWorking')
+        if (ls === 'waiting') return t('liveBadgeWaiting')
+        if (ls === 'parked') return t('liveBadgeParked')
+        if (ls === 'error') return t('liveBadgeError')
+        return ''
+      }
+
+      function computeBranchLiveSummary(topoRoot, graph) {
+        if (graph && graph.liveSummary && typeof graph.liveSummary.working === 'number') {
+          return graph.liveSummary
+        }
+        const out = { working: 0, waiting: 0, parked: 0, done: 0, error: 0 }
+        const walk = (n) => {
+          if (!n) return
+          const kids = n.children || []
+          if (n.kind !== 'run' || kids.length === 0) {
+            const ls = resolveNodeLiveState(n)
+            if (ls in out) out[ls]++
+          }
+          for (const ch of kids) walk(ch)
+        }
+        walk(topoRoot)
+        return out
+      }
+
+      function extractFlowEdges(graph) {
+        const edges = graph && Array.isArray(graph.edges) ? graph.edges : []
+        return edges.filter((e) => {
+          const k = e && (e.type || e.kind)
+          return k === 'handoff' || k === 'message'
+        })
+      }
+
+      function renderBranchLiveBar(topoRoot, graph, flowEdgeCount) {
+        const bar = $('branch-live-bar')
+        const countsEl = $('branch-live-counts')
+        const toggleBtn = $('btn-branch-flow')
+        if (!bar || !countsEl) return
+        if (!topoRoot || state.treeView !== 'branch' || state.flowMode === 'timeline') {
+          bar.classList.add('hidden')
+          return
+        }
+        const sum = computeBranchLiveSummary(topoRoot, graph)
+        const parts = []
+        if (sum.working > 0) {
+          parts.push(`<span class="branch-live-stat working"><span class="live-dot working"></span>${escHtml(t('liveWorking', { count: sum.working }))}</span>`)
+        }
+        if (sum.waiting > 0) {
+          parts.push(`<span class="branch-live-stat waiting"><span class="live-dot waiting"></span>${escHtml(t('liveWaiting', { count: sum.waiting }))}</span>`)
+        }
+        if (sum.parked > 0) {
+          parts.push(`<span class="branch-live-stat"><span class="live-dot parked"></span>${escHtml(t('liveParked', { count: sum.parked }))}</span>`)
+        }
+        if (sum.done > 0 || parts.length === 0) {
+          parts.push(`<span class="branch-live-stat"><span class="live-dot done"></span>${escHtml(t('liveDone', { count: sum.done }))}</span>`)
+        }
+        if (sum.error > 0) {
+          parts.push(`<span class="branch-live-stat error"><span class="live-dot error"></span>${escHtml(t('liveError', { count: sum.error }))}</span>`)
+        }
+        countsEl.innerHTML = parts.join('')
+        bar.classList.remove('hidden')
+
+        if (toggleBtn) {
+          if (flowEdgeCount > 0) {
+            toggleBtn.classList.remove('hidden')
+            toggleBtn.classList.toggle('active', Boolean(state.branchShowFlow))
+            toggleBtn.textContent = t('branchFlowToggleCount', { count: flowEdgeCount })
+          } else {
+            toggleBtn.classList.add('hidden')
+          }
+        }
+        const legH = $('leg-handoff-wrap')
+        if (legH) legH.classList.toggle('hidden', !(flowEdgeCount > 0 && state.branchShowFlow))
+      }
+
+      function renderBranchFlowTicker(graph) {
+        const wrap = $('branch-flow-ticker')
+        const titleEl = $('branch-ticker-title')
+        const listEl = $('branch-ticker-list')
+        const chevEl = $('branch-ticker-chev')
+        if (!wrap || !listEl || !titleEl) return
+        const events = graph && Array.isArray(graph.flowEvents) ? graph.flowEvents : []
+        if (state.treeView !== 'branch' || state.flowMode === 'timeline' || events.length === 0) {
+          wrap.classList.add('hidden')
+          return
+        }
+        wrap.classList.remove('hidden')
+        titleEl.textContent = t('branchTickerTitle', { count: events.length })
+        if (chevEl) chevEl.classList.toggle('open', !state.branchTickerCollapsed)
+        listEl.classList.toggle('hidden', state.branchTickerCollapsed)
+        listEl.innerHTML = ''
+
+        const recent = [...events].sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 12)
+        for (const ev of recent) {
+          const btn = document.createElement('button')
+          btn.type = 'button'
+          btn.className = 'branch-ticker-row'
+          const fromKey = (state.dispToTopoId && state.dispToTopoId.get(ev.fromNodeId)) || ev.fromNodeId
+          const toKey = (state.dispToTopoId && state.dispToTopoId.get(ev.toNodeId)) || ev.toNodeId
+          const edgeKey = `${fromKey}->${toKey}`
+          btn.dataset.edgeKey = edgeKey
+          if (state.branchHighlightEdge === edgeKey) btn.classList.add('is-hot')
+          const doneTag = ev.isDone ? `<span class="branch-ticker-done">${escHtml(t('branchFlowDoneTag'))}</span>` : ''
+          btn.innerHTML =
+            `<span class="branch-ticker-ts">${escHtml(fmtTimeShort(ev.ts))}</span>` +
+            `<span class="branch-ticker-route">${escHtml(ev.fromLabel)} → ${escHtml(ev.toLabel)}</span>` +
+            doneTag +
+            `<span class="branch-ticker-sum" title="${escHtml(ev.summary || '')}">${escHtml(ev.summary || '')}</span>`
+          btn.addEventListener('click', () => {
+            state.branchHighlightEdge = state.branchHighlightEdge === edgeKey ? null : edgeKey
+            const target = state.nodeById.get(toKey) || state.nodeById.get(fromKey) || state.nodeById.get(ev.toNodeId) || state.nodeById.get(ev.fromNodeId)
+            if (target) {
+              state.selectedNodeId = target.id
+              let p = state.displayParentById.get(target.id)
+              let changedCollapse = false
+              while (p) {
+                if (state.branchCollapsed.delete(p)) changedCollapse = true
+                p = state.displayParentById.get(p)
+              }
+              if (changedCollapse) renderTreeView()
+            }
+            updateTreeSelectionInPlace()
+          })
+          listEl.appendChild(btn)
+        }
+      }
+
       function updateTreeSelectionInPlace() {
         const selId = state.selectedNodeId
+        const hotEdgeKey = state.branchHighlightEdge
         document.querySelectorAll('#tree-root .dir-row, #tree-root .branch-node').forEach((el) => {
           const hit = selId && (el.dataset.nodeId === selId || (el.dataset.mergedId && el.dataset.mergedId === selId))
           el.classList.toggle('selected', Boolean(hit))
         })
-        document.querySelectorAll('#tree-root .branch-svg path').forEach((p) => {
+        document.querySelectorAll('#tree-root .branch-svg path[data-edge-layer="tree"]').forEach((p) => {
           const isHot = selId && (p.dataset.from === selId || p.dataset.to === selId)
           p.setAttribute('stroke', isHot ? 'var(--accent)' : (p.dataset.baseStroke || 'var(--border-strong)'))
           p.setAttribute('stroke-width', isHot ? '2' : '1.4')
           p.setAttribute('opacity', isHot ? '0.95' : '0.82')
         })
+        document.querySelectorAll('#tree-root .branch-svg path.branch-flow-path').forEach((p) => {
+          const isHot =
+            (hotEdgeKey && p.dataset.edgeKey === hotEdgeKey) ||
+            (selId && (p.dataset.from === selId || p.dataset.to === selId))
+          p.classList.toggle('is-hot', Boolean(isHot))
+          if (isHot) p.setAttribute('marker-end', 'url(#branch-arrow-hot)')
+          else p.setAttribute('marker-end', p.classList.contains('is-active') ? 'url(#branch-arrow-active)' : 'url(#branch-arrow-flow)')
+        })
+        document.querySelectorAll('#tree-root .branch-flow-badge').forEach((b) => {
+          const isHot =
+            (hotEdgeKey && b.dataset.edgeKey === hotEdgeKey) ||
+            (selId && (b.dataset.from === selId || b.dataset.to === selId))
+          b.classList.toggle('is-hot', Boolean(isHot))
+        })
+        document.querySelectorAll('#branch-ticker-list .branch-ticker-row').forEach((r) => {
+          r.classList.toggle('is-hot', Boolean(hotEdgeKey && r.dataset.edgeKey === hotEdgeKey))
+        })
       }
 
       function renderTreeBranch(topoRoot) {
-        const NODE_W = 144
-        const NODE_H = 44
-        const H_GAP = 28
-        const V_GAP = 8
-        const CHAIN_V_GAP = 14
-        const FOLD_INDENT = 16
-        const PAD = 16
+        const hasLiveMeta = (() => {
+          let found = false
+          const scan = (n) => {
+            if (!n || found) return
+            if (n.currentAction || n.liveState === 'working' || n.liveState === 'waiting' || n.liveState === 'parked') {
+              found = true
+              return
+            }
+            for (const ch of n.children || []) scan(ch)
+          }
+          scan(topoRoot)
+          return found
+        })()
+        const rawFlowEdges = extractFlowEdges(state.lastGraph)
+        const showFlow = Boolean(state.branchShowFlow && rawFlowEdges.length > 0)
+        renderBranchLiveBar(topoRoot, state.lastGraph, rawFlowEdges.length)
+        renderBranchFlowTicker(state.lastGraph)
+
+        const NODE_W = hasLiveMeta ? 166 : 148
+        const NODE_H = hasLiveMeta ? 56 : 44
+        const H_GAP = showFlow ? 40 : 28
+        const V_GAP = 10
+        const CHAIN_V_GAP = 16
+        const FOLD_INDENT = 18
+        const PAD = 18
 
         const layoutNodes = []
         const layoutEdges = []
@@ -7788,9 +8513,11 @@
         }
 
         const rootBox = measure(topoRoot, 0)
-        place(topoRoot, PAD, PAD, 0)
-        const totalW = rootBox.w + PAD * 2
-        const totalH = rootBox.h + PAD * 2
+        const flowPadRight = showFlow ? 78 : 0
+        const flowPadVert = showFlow ? 26 : 0
+        place(topoRoot, PAD, PAD + flowPadVert, 0)
+        const totalW = rootBox.w + PAD * 2 + flowPadRight
+        const totalH = rootBox.h + PAD * 2 + flowPadVert * 2
 
         destroyBranchCtx()
         const root = $('tree-root')
@@ -7803,12 +8530,26 @@
         stage.style.width = totalW + 'px'
         stage.style.height = totalH + 'px'
         const branchNodeRefs = []
+        const branchFlowBadges = []
 
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
         svg.setAttribute('class', 'branch-svg')
         svg.setAttribute('width', String(totalW))
         svg.setAttribute('height', String(totalH))
         svg.setAttribute('viewBox', `0 0 ${totalW} ${totalH}`)
+
+        if (showFlow) {
+          const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs')
+          const mkMarker = (id, color) =>
+            `<marker id="${id}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">` +
+            `<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="${color}" />` +
+            `</marker>`
+          defs.innerHTML =
+            mkMarker('branch-arrow-flow', 'var(--accent)') +
+            mkMarker('branch-arrow-active', 'var(--lvl-good)') +
+            mkMarker('branch-arrow-hot', 'var(--accent)')
+          svg.appendChild(defs)
+        }
 
         const selId = state.selectedNodeId
         for (const e of layoutEdges) {
@@ -7828,6 +8569,7 @@
           if (isHot) stroke = 'var(--accent)'
 
           const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+          path.dataset.edgeLayer = 'tree'
           path.dataset.from = e.from.id
           path.dataset.to = e.to.id
           path.dataset.baseStroke = baseStroke
@@ -7854,14 +8596,139 @@
             svg.appendChild(tri)
           }
         }
+
+        // Map laid-out nodes for directed Swarm Board handoff/message arcs
+        const nodeBoxById = new Map()
+        for (const ln of layoutNodes) {
+          const box = { node: ln.node, x: ln.x, y: ln.y, w: NODE_W, h: NODE_H, cx: ln.x + NODE_W / 2, cy: ln.y + NODE_H / 2 }
+          nodeBoxById.set(ln.node.id, box)
+          if (ln.node._mergedDispatchId) nodeBoxById.set(ln.node._mergedDispatchId, box)
+          if (ln.node.sessionId) nodeBoxById.set(ln.node.sessionId, box)
+        }
+
+        if (showFlow) {
+          const pairSet = new Set(rawFlowEdges.map((fe) => `${fe.from}->${fe.to}`))
+          let rightLaneIdx = 0
+          let topLaneIdx = 0
+          let botLaneIdx = 0
+          const hotEdgeKey = state.branchHighlightEdge
+
+          for (const fe of rawFlowEdges) {
+            const a = nodeBoxById.get(fe.from)
+            const b = nodeBoxById.get(fe.to)
+            if (!a || !b || a.node.id === b.node.id) continue
+
+            const isReversePaired = pairSet.has(`${fe.to}->${fe.from}`)
+            let x0, y0, cx1, cy1, cx2, cy2, x1, y1
+            if (Math.abs(a.x - b.x) < NODE_W * 0.6) {
+              // Same-column vertical siblings: clean right-side curved arc (fanned out cleanly)
+              const goingDown = a.cy <= b.cy
+              const bow = 32 + (rightLaneIdx % 4) * 16 + (isReversePaired && !goingDown ? 18 : 0)
+              rightLaneIdx++
+              const edgeX = Math.max(a.x + a.w, b.x + b.w)
+              const anchorOff = isReversePaired ? (goingDown ? -5 : 5) : 0
+              x0 = a.x + a.w
+              y0 = a.cy + anchorOff
+              x1 = b.x + b.w
+              y1 = b.cy + anchorOff
+              cx1 = edgeX + bow
+              cy1 = y0
+              cx2 = edgeX + bow
+              cy2 = y1
+            } else if (a.x < b.x) {
+              // Left-to-right (e.g. coordinator -> worker): arc cleanly over top
+              const lift = 18 + (topLaneIdx % 3) * 12
+              topLaneIdx++
+              x0 = a.cx + a.w * 0.18
+              y0 = a.y
+              x1 = b.cx - b.w * 0.18
+              y1 = b.y
+              const arcY = Math.min(a.y, b.y) - lift
+              cx1 = x0 + (x1 - x0) * 0.3
+              cy1 = arcY
+              cx2 = x0 + (x1 - x0) * 0.7
+              cy2 = arcY
+            } else {
+              // Right-to-left return (e.g. worker -> coordinator): arc cleanly underneath
+              const drop = 18 + (botLaneIdx % 3) * 12
+              botLaneIdx++
+              x0 = a.cx - a.w * 0.18
+              y0 = a.y + a.h
+              x1 = b.cx + b.w * 0.18
+              y1 = b.y + b.h
+              const arcY = Math.max(a.y + a.h, b.y + b.h) + drop
+              cx1 = x0 + (x1 - x0) * 0.3
+              cy1 = arcY
+              cx2 = x0 + (x1 - x0) * 0.7
+              cy2 = arcY
+            }
+
+            const mx = 0.125 * x0 + 0.375 * cx1 + 0.375 * cx2 + 0.125 * x1
+            const my = 0.125 * y0 + 0.375 * cy1 + 0.375 * cy2 + 0.125 * y1
+            const edgeKey = `${a.node.id}->${b.node.id}`
+            const isHot =
+              (hotEdgeKey && hotEdgeKey === edgeKey) ||
+              (selId && (a.node.id === selId || b.node.id === selId))
+            const isAct = Boolean(fe.active)
+
+            const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+            path.setAttribute('class', 'branch-flow-path' + (isAct ? ' is-active' : '') + (isHot ? ' is-hot' : ''))
+            path.setAttribute('d', `M ${x0.toFixed(1)} ${y0.toFixed(1)} C ${cx1.toFixed(1)} ${cy1.toFixed(1)}, ${cx2.toFixed(1)} ${cy2.toFixed(1)}, ${x1.toFixed(1)} ${y1.toFixed(1)}`)
+            path.setAttribute('marker-end', isHot ? 'url(#branch-arrow-hot)' : isAct ? 'url(#branch-arrow-active)' : 'url(#branch-arrow-flow)')
+            path.dataset.edgeLayer = 'flow'
+            path.dataset.edgeKey = edgeKey
+            path.dataset.from = a.node.id
+            path.dataset.to = b.node.id
+            svg.appendChild(path)
+
+            const cnt = typeof fe.count === 'number' && fe.count > 0 ? fe.count : 1
+            const summary = typeof fe.latestSummary === 'string' ? fe.latestSummary : ''
+            const hasDone = Boolean(fe.hasDone) || /\[done\]/i.test(summary)
+            const badge = document.createElement('button')
+            badge.type = 'button'
+            badge.className = 'branch-flow-badge num' + (isAct ? ' is-active' : '') + (isHot ? ' is-hot' : '')
+            badge.dataset.edgeKey = edgeKey
+            badge.dataset.from = a.node.id
+            badge.dataset.to = b.node.id
+            badge.textContent = cnt > 1 ? `×${cnt}` : hasDone ? '✓' : '→'
+            const fromLbl = localizeJoinTitle(a.node.title)
+            const toLbl = localizeJoinTitle(b.node.title)
+            const tipInfo = {
+              color: isAct ? 'var(--lvl-good)' : 'var(--accent)',
+              title: `${fromLbl} → ${toLbl}`,
+              badge: hasDone ? t('branchFlowDoneTag') : '',
+              valueText: t('branchFlowTooltipCount', { count: cnt }),
+              shareText: fe.latestAt ? fmtTimeShort(fe.latestAt) : '',
+              detail: summary,
+            }
+            badge.addEventListener('pointerenter', (ev) => {
+              path.classList.add('is-hot')
+              showTmTooltip(ev, tipInfo)
+            })
+            badge.addEventListener('pointermove', moveTmTooltip)
+            badge.addEventListener('pointerleave', () => {
+              hideTmTooltip()
+              updateTreeSelectionInPlace()
+            })
+            badge.addEventListener('click', (ev) => {
+              ev.stopPropagation()
+              state.branchHighlightEdge = state.branchHighlightEdge === edgeKey ? null : edgeKey
+              state.selectedNodeId = b.node.id
+              updateTreeSelectionInPlace()
+            })
+            stage.appendChild(badge)
+            branchFlowBadges.push({ el: badge, x: mx, y: my })
+          }
+        }
         stage.appendChild(svg)
 
         for (const ln of layoutNodes) {
           const n = ln.node
+          const ls = resolveNodeLiveState(n)
           const isSelected = selId === n.id || (n._mergedDispatchId && selId === n._mergedDispatchId)
           const el = document.createElement('div')
           el.className =
-            `branch-node kind-${n.kind}` +
+            `branch-node kind-${n.kind} live-${ls}` +
             (n._edgeKind && n._edgeKind !== 'run' && n._edgeKind !== 'subtask' ? ` edge-${n._edgeKind === 'retry' ? 'rework' : n._edgeKind}` : '') +
             (isSelected ? ' selected' : '')
           el.style.left = ln.x + 'px'
@@ -7869,12 +8736,13 @@
           el.dataset.nodeId = n.id
           if (n._mergedDispatchId) el.dataset.mergedId = n._mergedDispatchId
           const branchTitle = localizeJoinTitle(n.title)
-          el.title = branchTitle
+          const localizedAction = localizeFriendlyAction(n.currentAction)
+          el.title = localizedAction ? `${branchTitle}\n${localizedAction}` : branchTitle
 
           const top = document.createElement('div')
           top.className = 'branch-node-top'
           const st = document.createElement('span')
-          st.className = 'status-dot ' + statusClass(n.status)
+          st.className = 'live-dot ' + ls
           top.appendChild(st)
           if (n._seq) {
             const sq = document.createElement('span')
@@ -7900,6 +8768,13 @@
           tEl.className = 'branch-node-title'
           tEl.textContent = n._dispLabel ? `${n._dispLabel}` : branchTitle
           top.appendChild(tEl)
+          const badgeTxt = liveStateBadgeLabel(ls)
+          if (badgeTxt) {
+            const lb = document.createElement('span')
+            lb.className = 'live-badge ' + ls
+            lb.textContent = badgeTxt
+            top.appendChild(lb)
+          }
 
           const bot = document.createElement('div')
           bot.className = 'branch-node-bot num'
@@ -7914,7 +8789,14 @@
             `<span style="display:inline-flex;align-items:center;min-width:0;overflow:hidden">${agentHtml}</span>` +
             `<span style="display:inline-flex;align-items:center;gap:3px;flex:0 0 auto">${rightValHtml}<span class="conf-dot ${n.confidence}"></span></span>`
 
-          el.append(top, bot)
+          el.append(top)
+          if (hasLiveMeta) {
+            const actEl = document.createElement('div')
+            actEl.className = 'branch-node-action'
+            actEl.textContent = localizeFriendlyAction(n.currentAction) || (ls === 'parked' ? t('liveBadgeParked') : '')
+            el.append(actEl)
+          }
+          el.append(bot)
           el.addEventListener('click', (e) => {
             e.stopPropagation()
             if (Date.now() < branchSuppressClickUntil) return
@@ -7957,7 +8839,7 @@
             })
           : null
         if (resizeObs) resizeObs.observe(vp)
-        branchViewCtx = { vp, stage, svg, nodes: branchNodeRefs, totalW, totalH, resizeObs }
+        branchViewCtx = { vp, stage, svg, nodes: branchNodeRefs, flowBadges: branchFlowBadges, totalW, totalH, resizeObs }
 
         if (state.branchAutoFit) {
           requestAnimationFrame(() => {
@@ -8093,10 +8975,16 @@
         const root = $('tree-root')
         if (!state.topoRoot || !state.topoRoot.children || state.topoRoot.children.length === 0) {
           destroyBranchCtx()
+          renderBranchLiveBar(null, null, 0)
+          renderBranchFlowTicker(null)
           root.innerHTML = `<div class="empty-state">${escHtml(state.selectedRunId ? (state.orchConfs.length === 0 ? t('treeEmptyNoTasks') : t('treeEmptyFiltered')) : t('treeEmptyNoRuns'))}</div>`
           return
         }
-        if (isDir) destroyBranchCtx()
+        if (isDir) {
+          destroyBranchCtx()
+          renderBranchLiveBar(null, null, 0)
+          renderBranchFlowTicker(null)
+        }
 
         if (isDir) {
           root.innerHTML = ''
@@ -8981,6 +9869,8 @@
         if (retroCard) retroCard.classList.add('hidden')
         const bdCard = $('flow-breakdown-card')
         if (bdCard) bdCard.classList.add('hidden')
+        const mainGrid = $('flow-main-grid')
+        if (mainGrid) mainGrid.classList.add('no-breakdown')
       }
 
       function renderFlowRetroCard(report) {
@@ -9057,7 +9947,10 @@
         if (dims.length > 0 && !dims.includes(state.flowRetroDim)) {
           state.flowRetroDim = dims[0]
         }
-        if (bdCard) bdCard.classList.toggle('hidden', dims.length === 0)
+        const noBreakdown = dims.length === 0
+        if (bdCard) bdCard.classList.toggle('hidden', noBreakdown)
+        const mainGrid = $('flow-main-grid')
+        if (mainGrid) mainGrid.classList.toggle('no-breakdown', noBreakdown)
         const tabWrap = $('flow-retro-dim-tabs')
         tabWrap.innerHTML = ''
         for (const key of dims) {
@@ -9167,13 +10060,15 @@
         }
       }
 
-      async function loadRunGraph(force = false, toastMsg = '') {
+      async function loadRunGraph(force = false, toastMsg = '', silent = false) {
         if (!state.selectedRunId) return
         const seq = ++state.graphSeq
-        beginLoad()
-        if (state.tab === 'flow') {
-          if (state.flowMode !== 'timeline') renderTreeSkeleton()
-          else renderTimelineSkeleton()
+        if (!silent) {
+          beginLoad()
+          if (state.tab === 'flow') {
+            if (state.flowMode !== 'timeline') renderTreeSkeleton()
+            else renderTimelineSkeleton()
+          }
         }
         try {
           const req = { runId: state.selectedRunId }
@@ -9185,6 +10080,7 @@
           state.lastGraph = graph
           state.topoRoot = buildTopologyTree(graph)
           if (isNewRun) {
+            state.branchHighlightEdge = null
             state.dirExpanded.clear()
             state.branchCollapsed.clear()
             state.branchTx = 0
@@ -9207,7 +10103,11 @@
           }
           renderFlowDurationOverview()
           renderRunStrip(graph)
-          void loadFlowRetro(graph.run.runId, force)
+          const nowRetro = Date.now()
+          if (!silent || isNewRun || force || nowRetro - (state.lastFlowRetroAt || 0) >= 15000) {
+            state.lastFlowRetroAt = nowRetro
+            void loadFlowRetro(graph.run.runId, force)
+          }
           if (state.tab === 'flow') {
             if (state.flowMode !== 'timeline') renderTreeView()
             else renderTimeline(graph)
@@ -9220,11 +10120,44 @@
           }
         } catch (err) {
           if (seq !== state.graphSeq) return
-          const msg = t('orchLoadGraphFailed', { msg: err && err.message ? err.message : String(err) })
-          $('tree-root').innerHTML = `<div class="empty-state">${escHtml(msg)}</div>`
-          $('tl-container').innerHTML = `<div class="empty-state">${escHtml(msg)}</div>`
+          if (!silent) {
+            const msg = t('orchLoadGraphFailed', { msg: err && err.message ? err.message : String(err) })
+            $('tree-root').innerHTML = `<div class="empty-state">${escHtml(msg)}</div>`
+            $('tl-container').innerHTML = `<div class="empty-state">${escHtml(msg)}</div>`
+          }
         } finally {
-          endLoad()
+          if (!silent) endLoad()
+        }
+      }
+
+      function scheduleFlowAutoRefresh() {
+        if (state.tab !== 'flow' || !state.selectedRunId || document.hidden) return
+        if (branchDrag) {
+          if (!state.flowAutoTimer) {
+            state.flowAutoTimer = setTimeout(() => {
+              state.flowAutoTimer = null
+              scheduleFlowAutoRefresh()
+            }, 800)
+          }
+          return
+        }
+        const now = Date.now()
+        const elapsed = now - (state.lastFlowAutoAt || 0)
+        if (elapsed >= 2500) {
+          if (state.flowAutoTimer) {
+            clearTimeout(state.flowAutoTimer)
+            state.flowAutoTimer = null
+          }
+          state.lastFlowAutoAt = now
+          void loadRunGraph(false, '', true)
+        } else if (!state.flowAutoTimer) {
+          state.flowAutoTimer = setTimeout(() => {
+            state.flowAutoTimer = null
+            state.lastFlowAutoAt = Date.now()
+            if (state.tab === 'flow' && state.selectedRunId && !document.hidden) {
+              void loadRunGraph(false, '', true)
+            }
+          }, 2500 - elapsed)
         }
       }
 
@@ -9284,6 +10217,35 @@
         }
         if (node.sessionId) kv.push([t('reqSessionId'), node.sessionId.slice(0, 20)])
         if (node.workspacePath) kv.push([t('reqWorkspace'), shortPath(node.workspacePath)])
+        if (node.usageAttribution) {
+          const ua = node.usageAttribution
+          const isZh = state.lang === 'zh'
+          let uaText = ua.status
+          if (ua.status === 'shared_session_rolled_up') {
+            uaText = isZh
+              ? `已计入共享会话 ${ua.attributedToNodeId || ''}（整段 ${fmtTokens(ua.sessionTotalTokens || 0)}）`
+              : `Rolled up to ${ua.attributedToNodeId || 'primary'} (session total ${fmtTokens(ua.sessionTotalTokens || 0)})`
+          } else if (ua.status === 'zero_requests') {
+            uaText = isZh ? '真实零请求' : 'Zero requests'
+          } else if (ua.status === 'unlinked_no_session') {
+            uaText = isZh ? '未关联会话（数据缺失）' : 'Unlinked (no session data)'
+          } else if (ua.status === 'pricing_unavailable') {
+            uaText = isZh ? '已计量（价格未知）' : 'Attributed (pricing unavailable)'
+          } else if (ua.status === 'attributed') {
+            uaText = isZh ? '已独立/主节点计量' : 'Attributed (whole session)'
+          }
+          kv.push([isZh ? '消耗归因' : 'Usage attribution', uaText])
+        }
+        if (node.linkEvidence && node.linkEvidence.identityEvidence) {
+          const ie = node.linkEvidence.identityEvidence
+          const isZh = state.lang === 'zh'
+          const parts = [ie.status, ie.reason]
+          if (typeof ie.candidateCount === 'number' && ie.candidateCount > 1) {
+            parts.push(isZh ? `候选=${ie.candidateCount}` : `candidates=${ie.candidateCount}`)
+          }
+          if (ie.missingReason) parts.push(ie.missingReason)
+          kv.push([isZh ? '关联依据' : 'Link evidence', parts.filter(Boolean).join(' · ')])
+        }
         if (node.subtitle) kv.push([t('drawerSubtitle'), localizeJoinSubtitle(node.subtitle)])
 
         $('drawer-grid').innerHTML = kv
@@ -10740,8 +11702,10 @@
           const cur = state.nodeById.get(state.selectedNodeId)
           if (cur) openDrawer(cur)
         }
-        const cpBtn = $('btn-copy-prompt')
-        if (cpBtn && !copyPromptTimer) cpBtn.textContent = t('btnCopyPrompt')
+        const skillBtn = $('btn-copy-skill')
+        if (skillBtn && !copySkillTimer) skillBtn.textContent = t('btnCopySkill')
+        const mcpBtn = $('btn-copy-mcp')
+        if (mcpBtn && !copyMcpTimer) mcpBtn.textContent = t('btnCopyMcp')
         const stEl = $('set-save-status')
         if (stEl) stEl.textContent = t('setSynced')
         if (typeof notifyStandaloneHooks === 'function') notifyStandaloneHooks()
@@ -10788,6 +11752,9 @@
           $('diag-reqs').textContent = String(st.indexedRequests ?? 0)
           $('diag-scan').textContent = `${st.lastScanMs ?? 0} ms`
           $('diag-mem').textContent = `${st.rssMb ?? 0} MB / ${st.parseErrors ?? 0}`
+          if (typeof st.pluginDir === 'string' && st.pluginDir.trim()) {
+            renderInstallSnippets(st.pluginDir.trim())
+          }
           if (typeof st.historyDays === 'number') {
             state.historyDays = st.historyDays
             $('set-history-days').value = String(st.historyDays)
@@ -11462,6 +12429,28 @@
           if (state.lastOverview) renderRankings(state.lastOverview)
         })
       })
+      document.querySelectorAll('.dim-btn[data-invtab]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.invTabTouched = true
+          state.invTab = btn.dataset.invtab === 'skills' ? 'skills' : 'mcp'
+          syncInvocationsTabUI()
+        })
+      })
+      const btnBranchFlow = $('btn-branch-flow')
+      if (btnBranchFlow) {
+        btnBranchFlow.addEventListener('click', () => {
+          state.branchShowFlow = !state.branchShowFlow
+          state.branchAutoFit = false
+          if (state.topoRoot && state.treeView === 'branch') renderTreeBranch(state.topoRoot)
+        })
+      }
+      const tickerHead = $('branch-ticker-head')
+      if (tickerHead) {
+        tickerHead.addEventListener('click', () => {
+          state.branchTickerCollapsed = !state.branchTickerCollapsed
+          renderBranchFlowTicker(state.lastGraph)
+        })
+      }
       document.querySelectorAll('.dim-btn[data-actview]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const nextView = btn.dataset.actview === 'bar' ? 'bar' : 'heatmap'
@@ -11582,6 +12571,8 @@
                 state.lastOverviewAutoAt = Date.now()
                 void loadOverview(false)
               }
+            } else if (state.tab === 'flow' && state.selectedRunId) {
+              scheduleFlowAutoRefresh()
             } else if (state.tab === 'settings' && reason === 'settings') {
               void loadPricingStatus()
             }
@@ -11711,47 +12702,46 @@
         }
       }
 
-      const BEST_PRACTICE_PROMPT = [
-        '## Orca Insighter Usage & Orchestration Rules',
-        '',
-        '### 1. Query Telemetry (Never Re-parse Raw Logs Manually)',
-        '- Prefer the read-only MCP server `orca-insighter` (10 read-only tools) or CLI `node bin/orca-insighter.mjs <cmd> --json`.',
-        '- Scope & window flags/params: `scope` (`workspace | project | all`), `projectId` / `--project`, and `dateRange` / `--range` (`today | 24h | yesterday | 7d | 30d | all`, plus `tzOffsetMin` / `--tz-offset`).',
-        '  - `insight_catalog` / `catalog`: discover Orca projects & workspaces (global registry + live worktrees + sessions)',
-        '  - `insight_overview` / `overview`: KPIs (tokens, cache hit rate, est. API cost, idle-excluded LLM/tool/wait turns, multi-agent parallelism), rankings & activity summary',
-        '  - `insight_activity` / `activity`: recent token activity heatmap & stacked bar buckets (`--range today|24h|yesterday|7d|30d|all`)',
-        '  - `insight_sessions` / `sessions`: sessions with title, status, link confidence, `agentRole`, health signals (`toolErrorCount`, `consecutiveToolErrorMax`, `compactionCount`, `abortedCount`, `reworkCount`, `retryCount`), est. cost, turn timing, peak Context & curve (`sort: cost_desc | context_peak | ...`)',
-        '  - `insight_session_context` / `context <sessionId>`: SpaceSniffer/Magpie Context breakdown (prompts, tool defs, rules, skills, tool I/O, reasoning, compactions)',
-        '  - `insight_runs` / `runs`: Orca orchestration & standalone session subagent runs (`source: \'session\'`, Codex/Pi/Agy incl. `/swarm` & `invoke_subagent`) with resolved `meta` and link counts (CLI: `run <runId> --full`)',
-        '  - `insight_retro` / `retro`: universal diagnostic retrospective across `run`, `session`, or `scope` (5 diagnostic dimensions, dynamic semantic breakdowns, Git output ROI, Top-N context samples, `format: \'json\' | \'markdown\'`)',
-        '  - `insight_requests` / `requests`: cursor-paginated per-request metrics (tokens, est. cost, `tokensPerSec`, duration, context delta)',
-        '  - `insight_worktree_space` / `space --disk`: Git diff stats, `source`/`test`/`doc` change distribution, disk size & 2-level directory breakdown',
-        '  - `insight_storage` / `storage`: read-only global archive size & missing-workspace diagnostics (CLI supports `--clean <mode>`)',
-        '- Before writing a retrospective, call `insight_retro` once (with `detail: \'full\'` when needed) and call `insight_session_context` on the highest-Context session(s).',
-        '',
-        '### 2. Orchestration Caller Best Practices (For 100% Exact Linkage & Retro)',
-        '- Start each batch with `orca orchestration run-create --objective "[<group>][#<workItem>] ..."`, then pass `--run <run_id>` on all tasks/workers.',
-        '- Always wire DAG & attribution flags: `--parent <task_id>`, `--deps \'["task_a"]\'`, `--from <handle>`, `--task-title`, `--display-name`.',
-        '- Same-author rework/follow-up -> `orca orchestration send --to dispatch:<id>` (`followUpOf`); failed/reassigned retry -> `worker-start --task <id> --retry-of <id>` (`retryOf`).',
-        '- Record human/decision blockers with `orca orchestration gate-create` so Timeline attributes Wait accurately.',
-        '- Optional title format: `[<group>][#<id>][<Role>(-R<round>)?] <short title>` (e.g. Coordinator | Implementer | Reviewer | Fixer); standalone role words, Agy `/swarm` `@roster`, and `invoke_subagent` `Role` are also auto-detected.',
-        '- First line of `--spec`: `<!-- meta: {"role":"implementer","stage":"verify","workItem":"#123","group":"sprint-4","round":1,"tags":["backend"]} -->`.',
-        '',
-        '### 3. Continuing an Interrupted Orchestration Run (Opt-In Only)',
-        '- **Default: DO NOT auto-continue.** Only resume an earlier Run when the owner explicitly asks to continue it (e.g. "continue the previous run in this workspace" or supplies a `run_id`). If an interrupted Run exists and the owner did not specify, briefly mention it and ask before binding.',
-        '- **Inspect first (read-only, without changing ownership):**',
-        '  - Find candidate Runs: `insight_runs` (MCP) / `orca orchestration run-list --json`.',
-        '  - Read progress, open tasks, dispatches, gates & context state: `insight_retro` on `<run_id>` (plus `insight_session_context` for high-context sessions), and `orca orchestration run-show --id <run_id> --json`, `task-list --run <run_id> --full --json`, `worker-list --run <run_id> --full --json`, `gate-list --run <run_id> --json`.',
-        '- **Resume the same Run (only after owner confirms):**',
-        '  - Rebind coordinator: `orca orchestration run-use --id <run_id>` (add `--takeover-legacy` when taking over a Run whose prior coordinator session disconnected, preserving existing worker assignments).',
-        '  - Keep all follow-on work inside the same `--run <run_id>`: resume/retry unfinished tasks via `worker-start --task <task_id> --retry-of <dispatch_id>`, follow up live workers via `orca orchestration send --to dispatch:<id>`, or append tasks via `task-create --run <run_id>`.',
-        '- **Standalone session runs (`source: \'session\'`, e.g. `/swarm`):** A new chat cannot rebind to a closed session ID; carry context forward via `insight_retro(target: "session:<old_id>")`, or use `orca orchestration` (`run-create` / `run-use`) for cross-session resumable runs.',
-      ].join('\n')
-
       let guideCollapsed = false
-      let copyPromptTimer = null
-      const guidePreEl = $('guide-prompt-pre')
-      if (guidePreEl) guidePreEl.textContent = BEST_PRACTICE_PROMPT
+      let copySkillTimer = null
+      let copyMcpTimer = null
+      let currentPluginDir = '<path-to-orca-insighter>'
+
+      function shellSingleQuote(s) {
+        return `'${String(s).replace(/'/g, "'\\''")}'`
+      }
+
+      function buildSkillInstallCommand(pluginDir) {
+        const cleanDir = String(pluginDir || '<path-to-orca-insighter>').replace(/\/+$/, '')
+        return `mkdir -p ~/.agents/skills && ln -sfn ${shellSingleQuote(`${cleanDir}/skills/orca-insighter`)} ~/.agents/skills/orca-insighter`
+      }
+
+      function buildMcpConfigJson(pluginDir) {
+        const cleanDir = String(pluginDir || '<path-to-orca-insighter>').replace(/\/+$/, '')
+        return JSON.stringify(
+          {
+            mcpServers: {
+              'orca-insighter': {
+                command: 'node',
+                args: [`${cleanDir}/bin/orca-insighter-mcp.mjs`],
+              },
+            },
+          },
+          null,
+          2
+        )
+      }
+
+      function renderInstallSnippets(pluginDir) {
+        if (typeof pluginDir === 'string' && pluginDir.trim()) {
+          currentPluginDir = pluginDir.trim()
+        }
+        const skillPreEl = $('guide-skill-pre')
+        if (skillPreEl) skillPreEl.textContent = buildSkillInstallCommand(currentPluginDir)
+        const mcpPreEl = $('guide-mcp-pre')
+        if (mcpPreEl) mcpPreEl.textContent = buildMcpConfigJson(currentPluginDir)
+      }
+      renderInstallSnippets(currentPluginDir)
       // Settings tab bindings
       document.querySelectorAll('.dim-btn[data-setlang]').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -11965,17 +12955,34 @@
         $('guide-chev').classList.toggle('open', !guideCollapsed)
         setCollapsibleOpen($('guide-collapse'), !guideCollapsed)
       })
-      $('btn-copy-prompt').addEventListener('click', (e) => {
+      $('btn-copy-skill').addEventListener('click', (e) => {
         e.stopPropagation()
-        void copyTextToClipboard(BEST_PRACTICE_PROMPT).then((ok) => {
+        void copyTextToClipboard(buildSkillInstallCommand(currentPluginDir)).then((ok) => {
           if (ok) {
-            showToast(t('toastCopiedPrompt'))
-            const btn = $('btn-copy-prompt')
+            showToast(t('toastCopiedSkill'))
+            const btn = $('btn-copy-skill')
             btn.textContent = t('btnCopied')
-            if (copyPromptTimer) clearTimeout(copyPromptTimer)
-            copyPromptTimer = setTimeout(() => {
-              copyPromptTimer = null
-              btn.textContent = t('btnCopyPrompt')
+            if (copySkillTimer) clearTimeout(copySkillTimer)
+            copySkillTimer = setTimeout(() => {
+              copySkillTimer = null
+              btn.textContent = t('btnCopySkill')
+            }, 1800)
+          } else {
+            showToast(t('toastCopyFailed'))
+          }
+        })
+      })
+      $('btn-copy-mcp').addEventListener('click', (e) => {
+        e.stopPropagation()
+        void copyTextToClipboard(buildMcpConfigJson(currentPluginDir)).then((ok) => {
+          if (ok) {
+            showToast(t('toastCopiedMcp'))
+            const btn = $('btn-copy-mcp')
+            btn.textContent = t('btnCopied')
+            if (copyMcpTimer) clearTimeout(copyMcpTimer)
+            copyMcpTimer = setTimeout(() => {
+              copyMcpTimer = null
+              btn.textContent = t('btnCopyMcp')
             }, 1800)
           } else {
             showToast(t('toastCopyFailed'))

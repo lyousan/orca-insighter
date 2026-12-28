@@ -20,7 +20,7 @@ import type {
 } from '../protocol'
 import { InsighterWebServer } from '../web/server'
 import { OrcaCliCollector, type OpenBrowserTabResult } from '../worker/collectors/orca-cli'
-import { InsighterService, type CompactRunGraphResponse } from './runtime'
+import { InsighterService } from './runtime'
 
 const VALID_PROVIDERS = ['codex', 'agy', 'pi'] as const
 const VALID_STATUSES = ['active', 'waiting', 'completed', 'error'] as const
@@ -488,6 +488,25 @@ export async function runCli(
               `  Activity (${a.range}): ${formatTokensCompact(a.totalTokens)} tok${actCost} · peak=${formatTokensCompact(a.peakBucketTokens)} · activeBuckets=${a.activeBuckets} · reqs=${a.totalRequests}`
             )
           }
+          if (res.invocations && (res.invocations.totalSkillCalls > 0 || res.invocations.totalMcpCalls > 0)) {
+            const inv = res.invocations
+            if (inv.totalSkillCalls > 0) {
+              const topSkills = inv.skills
+                .slice(0, 5)
+                .map((s) => `${s.name}(${s.calls})`)
+                .join(', ')
+              lines.push(`  Skills (${inv.totalSkillCalls} calls, ${inv.uniqueSkills} unique): ${topSkills}`)
+            }
+            if (inv.totalMcpCalls > 0) {
+              const topServers = inv.mcpServers
+                .slice(0, 5)
+                .map((s) => `${s.server}(${s.calls}${s.errors > 0 ? `, ${s.errors} err` : ''})`)
+                .join(', ')
+              lines.push(
+                `  MCP (${inv.totalMcpCalls} calls, ${inv.uniqueMcpServers} servers, ${inv.uniqueMcpTools} tools${inv.totalMcpErrors > 0 ? `, ${inv.totalMcpErrors} err` : ''}): ${topServers}`
+              )
+            }
+          }
           return lines.join('\n')
         })
       }
@@ -610,13 +629,13 @@ export async function runCli(
         if (!runId) {
           return { exitCode: 1, stdout: '', stderr: 'Missing <runId>. Usage: orca-insighter run <runId>\n' }
         }
-        const res = (await service.getRunGraph({
+        const res = await service.getRunDetail({
           runId,
+          detail: parsed.flags.get('full') === true ? 'full' : 'compact',
           confidences: getCsvEnum<LinkConfidence>(parsed.flags, 'confidences', VALID_CONFS),
-          includeGraph: parsed.flags.get('full') === true,
           force: parsed.flags.get('force') === true,
           days,
-        })) as CompactRunGraphResponse
+        })
         return emit(res, () => {
           const s = res.summary
           const metaTags: string[] = []
@@ -626,8 +645,18 @@ export async function runCli(
           const lines = [
             `Run ${res.run.runId}${metaSuffix}: ${res.run.objective}`,
             `  tasks=${s.taskCount} dispatches=${s.dispatchCount} subagents=${s.subagentCount} tokens=${formatTokensCompact(s.tokens)} wall=${fmtDur(s.wallMs)} active=${fmtDur(s.activeMs)} wait=${fmtDur(s.waitMs)}`,
-            `  links: exact=${s.exactCount} inferred=${s.inferredCount} unlinked=${s.unlinkedCount} | followUp=${s.followUpCount} retry=${s.retryCount} gates=${s.gateCount}`,
+            `  links(dispatch): exact=${s.exactCount} inferred=${s.inferredCount} unlinked=${s.unlinkedCount} | followUp=${s.followUpCount} retry=${s.retryCount} maxDepth=${s.maxChainDepth ?? 0} gates=${s.gateCount} | source=${res.coverage.orcaSourceStatus}`,
           ]
+          if (res.run.coordinatorLink) {
+            const cl = res.run.coordinatorLink
+            lines.push(
+              `  coordinator: status=${cl.status} confidence=${cl.confidence} source=${cl.linkSource}${cl.sessionId ? ` session=${cl.sessionId.slice(0, 12)}` : ''}${cl.missingReason ? ` reason=${cl.missingReason}` : ''}`
+            )
+          }
+          if (res.liveSummary) {
+            const lv = res.liveSummary
+            lines.push(`  live: working=${lv.working} waiting=${lv.waiting} parked=${lv.parked} done=${lv.done} error=${lv.error}`)
+          }
           return lines.join('\n')
         })
       }

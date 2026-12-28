@@ -273,3 +273,62 @@ test('analyzeSessionContext prefers small Agy transcript_full.jsonl and infers b
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('analyzeSessionContext uses consistent compaction threshold and tracks peak before latest compaction', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-ctx-comp-'))
+  try {
+    // Below COMPACTION_MIN_PREV (25k -> 8k) must NOT count as compaction
+    const smallFp = path.join(tmp, 'small.jsonl')
+    fs.writeFileSync(
+      smallFp,
+      [
+        { type: 'message', message: { role: 'assistant', usage: { input: 25_000, cacheRead: 0, cacheWrite: 0, output: 10 }, content: [] } },
+        { type: 'message', message: { role: 'assistant', usage: { input: 8_000, cacheRead: 0, cacheWrite: 0, output: 10 }, content: [] } },
+      ]
+        .map((o) => JSON.stringify(o))
+        .join('\n') + '\n'
+    )
+    const smallStub = makeParsedStub(smallFp, 'pi', 'psmall', 200_000)
+    smallStub.requests = [
+      { requestId: 'r1', provider: 'pi', sessionId: 'psmall', timestamp: 1, model: 'm', inputTokens: 25_000, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, durationMs: null, durationKind: 'wall_clock', contextUsed: 25_000, summary: 's' },
+      { requestId: 'r2', provider: 'pi', sessionId: 'psmall', timestamp: 2, model: 'm', inputTokens: 8_000, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, durationMs: null, durationKind: 'wall_clock', contextUsed: 8_000, summary: 's' },
+    ]
+    const smallRes = await analyzeSessionContext(smallStub, 10_000)
+    assert.equal(smallRes.compactionCount, 0)
+    assert.equal(smallRes.preCompactionPeak, null)
+    assert.equal(smallRes.postCompactionLatest, null)
+
+    // Multi-compaction: 80k -> 20k -> 150k -> 25k -> 40k => preCompactionPeak=150k, postCompactionLatest=40k
+    const multiFp = path.join(tmp, 'multi.jsonl')
+    const ctxSeq = [80_000, 20_000, 150_000, 25_000, 40_000]
+    fs.writeFileSync(
+      multiFp,
+      ctxSeq
+        .map((c) => JSON.stringify({ type: 'message', message: { role: 'assistant', usage: { input: c, cacheRead: 0, cacheWrite: 0, output: 10 }, content: [] } }))
+        .join('\n') + '\n'
+    )
+    const multiStub = makeParsedStub(multiFp, 'pi', 'pmulti', 200_000)
+    multiStub.requests = ctxSeq.map((c, i) => ({
+      requestId: `m${i}`,
+      provider: 'pi',
+      sessionId: 'pmulti',
+      timestamp: i + 1,
+      model: 'm',
+      inputTokens: c,
+      outputTokens: 10,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      durationMs: null,
+      durationKind: 'wall_clock',
+      contextUsed: c,
+      summary: 's',
+    }))
+    const multiRes = await analyzeSessionContext(multiStub, 10_000)
+    assert.equal(multiRes.compactionCount, 2)
+    assert.equal(multiRes.preCompactionPeak, 150_000)
+    assert.equal(multiRes.postCompactionLatest, 40_000)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})

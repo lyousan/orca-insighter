@@ -9,6 +9,31 @@ export type LinkConfidence = 'exact' | 'inferred' | 'unlinked';
 export type DurationKind = 'reported' | 'step_delta' | 'wall_clock';
 export type SessionStatus = 'active' | 'waiting' | 'completed' | 'error';
 
+export const PARSER_SCHEMA_VERSION = 3;
+
+export interface SessionSkillCallRecord {
+  name: string;
+  calls: number;
+  lastUsedAt: number;
+}
+
+export interface SessionMcpCallRecord {
+  server: string;
+  tool: string;
+  calls: number;
+  errors: number;
+  lastUsedAt: number;
+}
+
+export interface SessionFlowEventRecord {
+  ts: number;
+  targetName?: string;
+  targetSessionId?: string;
+  kind: 'handoff' | 'message' | 'spawn';
+  isDone?: boolean;
+  summary: string;
+}
+
 export interface SemanticMeta {
   source: 'meta_comment' | 'native' | 'title_fallback';
   role?: string;
@@ -86,6 +111,9 @@ export interface AgentSession {
   agentRole?: string | null;
   subagentRoles?: Record<string, string>;
   signals?: SessionSignals;
+  lastToolName?: string | null;
+  isParked?: boolean;
+  hasOpenTurn?: boolean;
 }
 
 export interface TurnTimingRecord {
@@ -126,10 +154,18 @@ export interface RelationEdge {
     | 'parent_task'
     | 'dep'
     | 'follow_up'
+    | 'retry'
     | 'coordinated_from'
     | 'session_link'
-    | 'subagent';
+    | 'subagent'
+    | 'handoff'
+    | 'message';
   confidence: LinkConfidence;
+  count?: number;
+  latestAt?: number;
+  latestSummary?: string;
+  active?: boolean;
+  hasDone?: boolean;
 }
 
 export interface CodexTokenBaseline {
@@ -170,6 +206,8 @@ export interface CodexCarryState {
   curToolErrorStreak?: number;
   consecutiveToolErrorMax?: number;
   explicitCompactionCount?: number;
+  lastToolName?: string | null;
+  pendingMcpByCallId?: Record<string, { server: string; tool: string }>;
 }
 
 export interface PiOpenTurnCarry {
@@ -192,6 +230,8 @@ export interface PiCarryState {
   curToolErrorStreak?: number;
   consecutiveToolErrorMax?: number;
   explicitCompactionCount?: number;
+  lastToolName?: string | null;
+  pendingMcpByCallId?: Record<string, { server: string; tool: string }>;
 }
 
 export interface AgyOpenTurnCarry {
@@ -218,9 +258,13 @@ export interface AgyCarryState {
   toolErrorCount?: number;
   curToolErrorStreak?: number;
   consecutiveToolErrorMax?: number;
+  lastToolName?: string | null;
+  isParked?: boolean;
+  pendingMcpQueue?: Array<{ server: string; tool: string } | null>;
 }
 
 export interface ParsedSessionFile {
+  schemaVersion?: number;
   filePath: string;
   provider: AgentProvider;
   mtimeMs: number;
@@ -229,6 +273,9 @@ export interface ParsedSessionFile {
   session: AgentSession;
   requests: RequestRecord[];
   turns?: TurnTimingRecord[];
+  skillCalls?: SessionSkillCallRecord[];
+  mcpCalls?: SessionMcpCallRecord[];
+  flowEvents?: SessionFlowEventRecord[];
   parseErrors: number;
   codexCarry?: CodexCarryState;
   piCarry?: PiCarryState;

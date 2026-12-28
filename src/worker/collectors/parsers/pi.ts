@@ -7,13 +7,14 @@
  * - `message.durationMs` is natively reported per assistant message.
  */
 import path from 'node:path'
-import type {
-  AgentSession,
-  ParsedSessionFile,
-  PiCarryState,
-  PiOpenTurnCarry,
-  RequestRecord,
-  TurnTimingRecord,
+import {
+  PARSER_SCHEMA_VERSION,
+  type AgentSession,
+  type ParsedSessionFile,
+  type PiCarryState,
+  type PiOpenTurnCarry,
+  type RequestRecord,
+  type TurnTimingRecord,
 } from '../../../domain/model'
 import {
   LLM_STEP_CAP_MS,
@@ -24,6 +25,11 @@ import {
   TURN_MAX_OPEN_GAP_MS,
 } from '../../../domain/time-utils'
 import { deriveCompactionCountFromRequests } from '../../../domain/retro-signals'
+import {
+  extractSkillFromToolCall,
+  parseMcpInvocation,
+  SessionInvocationAccumulator,
+} from './invocations'
 import { parseTimestampMs, streamCompleteJsonlLines } from './jsonl-stream'
 import { sanitizeSessionTitle } from './title-utils'
 
@@ -132,10 +138,14 @@ function inspectPiToolResultTiming(
   if (ts > carry.openTurn.lastEventTs) carry.openTurn.lastEventTs = ts
 }
 
+const PI_TOOL_CALL_ID_RE = /"toolCallId"\s*:\s*"([^"]+)"/
+
 function shouldSkipPiLine(
   lineBuf: Buffer,
   carry: PiCarryState,
-  completedTurns: TurnTimingRecord[]
+  completedTurns: TurnTimingRecord[],
+  invocations: SessionInvocationAccumulator,
+  fallbackTs: number
 ): boolean {
   let start = 0
   let end = lineBuf.length - 1
@@ -147,7 +157,26 @@ function shouldSkipPiLine(
   if (lineBuf.includes(PI_KEEP_ASSISTANT) || lineBuf.includes(PI_KEEP_SESSION)) return false
   if (isToolResult) {
     inspectPiToolResultTiming(lineBuf, carry, completedTurns)
-    if (lineBuf.includes(PI_IS_ERROR_TAG) || lineBuf.includes(PI_IS_ERROR_SP_TAG)) {
+    const isErr = lineBuf.includes(PI_IS_ERROR_TAG) || lineBuf.includes(PI_IS_ERROR_SP_TAG)
+    const head = lineBuf.subarray(0, Math.min(lineBuf.length, 640)).toString('utf8')
+    const tail = lineBuf.length > 640 ? lineBuf.subarray(Math.max(0, lineBuf.length - 640)).toString('utf8') : ''
+    const idMatch = PI_TOOL_CALL_ID_RE.exec(head) ?? (tail ? PI_TOOL_CALL_ID_RE.exec(tail) : null)
+    if (idMatch && carry.pendingMcpByCallId?.[idMatch[1]]) {
+      const pending = carry.pendingMcpByCallId[idMatch[1]]
+      delete carry.pendingMcpByCallId[idMatch[1]]
+      if (isErr) {
+        const isoMatch = PI_ISO_TS_RE.exec(head) ?? (tail ? PI_ISO_TS_RE.exec(tail) : null)
+        const numMatch = isoMatch ? null : (PI_NUM_TS_RE.exec(tail) ?? PI_NUM_TS_RE.exec(head))
+        const parsedTs = isoMatch
+          ? parseTimestampMs(isoMatch[1])
+          : numMatch
+            ? parseTimestampMs(Number(numMatch[1]))
+            : null
+        const ts = parsedTs ?? carry.lastAssistantTs ?? fallbackTs
+        invocations.recordMcpError(pending.server, pending.tool, ts)
+      }
+    }
+    if (isErr) {
       carry.toolErrorCount = (carry.toolErrorCount ?? 0) + 1
       const streak = (carry.curToolErrorStreak ?? 0) + 1
       carry.curToolErrorStreak = streak
@@ -197,8 +226,12 @@ export async function parsePiFile(
     ? {
         ...prev!.piCarry!,
         openTurn: clonePiOpenTurn(prev!.piCarry!.openTurn),
+        ...(prev!.piCarry!.pendingMcpByCallId
+          ? { pendingMcpByCallId: { ...prev!.piCarry!.pendingMcpByCallId } }
+          : {}),
       }
     : { seq: 0, lastStopReason: null, openTurn: null, lastAssistantTs: null }
+  const invocations = new SessionInvocationAccumulator(canAppend ? prev : undefined)
   const modelSet = new Set(session.models)
   let parseErrors = canAppend ? prev!.parseErrors : 0
 
@@ -259,6 +292,34 @@ export async function parsePiFile(
         return
       }
       if (!msg || msg.role !== 'assistant') return
+      const msgTs = parseTimestampMs(o.timestamp ?? msg.timestamp) ?? stat.mtimeMs
+      if (Array.isArray(msg.content)) {
+        for (const block of msg.content) {
+          const b = asObj(block)
+          if (!b || (b.type !== 'toolCall' && b.type !== 'tool_use')) continue
+          const tcName = typeof b.name === 'string' ? b.name : ''
+          if (!tcName) continue
+          carry.lastToolName = tcName
+          const tcArgs = asObj(b.arguments) ?? asObj(b.input)
+          const mcp = parseMcpInvocation(tcName, tcArgs)
+          if (mcp) {
+            invocations.recordMcp(mcp.server, mcp.tool, msgTs)
+            const tcId = typeof b.id === 'string' ? b.id : ''
+            if (tcId) {
+              if (!carry.pendingMcpByCallId) carry.pendingMcpByCallId = {}
+              const keys = Object.keys(carry.pendingMcpByCallId)
+              if (keys.length >= 200) delete carry.pendingMcpByCallId[keys[0]]
+              carry.pendingMcpByCallId[tcId] = mcp
+            }
+          }
+          for (const sk of extractSkillFromToolCall(
+            tcName,
+            tcArgs ?? (typeof b.arguments === 'string' ? b.arguments : typeof b.input === 'string' ? b.input : null)
+          )) {
+            invocations.recordSkill(sk, msgTs)
+          }
+        }
+      }
       const usage = asObj(msg.usage)
       if (!usage) return
 
@@ -348,7 +409,7 @@ export async function parsePiFile(
       if (reportedCostUsd !== null) rec.reportedCostUsd = reportedCostUsd
       requests.push(rec)
     }
-  }, { skipLine: (lineBuf) => shouldSkipPiLine(lineBuf, carry, completedTurns) })
+  }, { skipLine: (lineBuf) => shouldSkipPiLine(lineBuf, carry, completedTurns, invocations, stat.mtimeMs) })
 
   parseErrors += readRes.parseErrors
   session.models = [...modelSet]
@@ -368,6 +429,10 @@ export async function parsePiFile(
     else if (carry.lastStopReason === 'stop' || carry.lastStopReason === 'endTurn') session.lastStatus = 'completed'
   }
 
+  session.lastToolName = carry.lastToolName ?? null
+  session.isParked = false
+  session.hasOpenTurn = Boolean(carry.openTurn)
+
   const outputTurns = [...completedTurns]
   if (carry.openTurn) {
     const snap = finalizePiOpenTurn(carry.openTurn)
@@ -375,6 +440,7 @@ export async function parsePiFile(
   }
 
   return {
+    schemaVersion: PARSER_SCHEMA_VERSION,
     filePath,
     provider: 'pi',
     mtimeMs: stat.mtimeMs,
@@ -383,6 +449,7 @@ export async function parsePiFile(
     session,
     requests,
     turns: outputTurns,
+    ...invocations.export(),
     parseErrors,
     piCarry: carry,
   }

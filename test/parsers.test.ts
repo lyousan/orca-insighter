@@ -812,3 +812,494 @@ test('agy parser finalizes turns on swarm_wait and lone schedule park so asleep 
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('parsers extract Skill & MCP invocations, error attribution, live hints, and swarm flowEvents across Agy, Codex, and Pi', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-invocations-'))
+  try {
+    // 1. Agy: mcp_agy-fast_*, call_mcp_tool, read_resource, SKILL.md, post_message @mention + [done], swarm.add, send_message, swarm_wait (parked)
+    const agyDir = path.join(tmp, 'agy-sessions', 'hash1', 'brain', 'agy_swarm_1', '.system_generated', 'logs')
+    fs.mkdirSync(agyDir, { recursive: true })
+    const agyPath = path.join(agyDir, 'transcript.jsonl')
+    fs.writeFileSync(
+      agyPath,
+      [
+        {
+          step_index: 0,
+          type: 'SYSTEM_MESSAGE',
+          created_at: '2026-12-25T10:00:00Z',
+          content: '<skill><name>code-review</name></skill>\nYou are server-core.',
+        },
+        {
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-25T10:00:05Z',
+          model: 'claude-sonnet-4-5',
+          input_tokens: 1000,
+          output_tokens: 200,
+          tool_calls: [
+            { name: 'read_file', args: { Path: '/Users/demo/.agents/skills/tdd/SKILL.md' } },
+            { name: 'mcp_agy-fast_fast_batch_search', args: { queries: ['foo'] } },
+            { name: 'call_mcp_tool', args: { ServerName: 'linear', ToolName: 'list_issues' } },
+            { name: 'read_resource', args: { ServerName: 'docs', Uri: 'doc://1' } },
+            { name: 'swarm', args: { action: 'add', name: 'helper-1', brief: 'Inspect logs' } },
+            { name: 'send_message', args: { Recipient: 'sess_peer_9', Message: 'Check schema' } },
+          ],
+        },
+        {
+          step_index: 2,
+          type: 'GENERIC',
+          created_at: '2026-12-25T10:00:07Z',
+          content: 'file ok',
+        },
+        {
+          step_index: 3,
+          type: 'GENERIC',
+          created_at: '2026-12-25T10:00:08Z',
+          content: 'ok',
+        },
+        {
+          step_index: 4,
+          type: 'GENERIC',
+          created_at: '2026-12-25T10:00:09Z',
+          content: 'Error: MCP tool timed out',
+          is_error: true,
+        },
+        {
+          step_index: 5,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-25T10:00:15Z',
+          model: 'claude-sonnet-4-5',
+          input_tokens: 1200,
+          output_tokens: 150,
+          tool_calls: [
+            { name: 'post_message', args: { text: '@verifier [done] Backend ready and tests green' } },
+            { name: 'swarm_wait', args: { since: 12 } },
+          ],
+        },
+        {
+          step_index: 6,
+          type: 'GENERIC',
+          created_at: '2026-12-25T10:00:16Z',
+          content: 'Waiting for a message that calls on you by name',
+        },
+      ]
+        .map((o) => JSON.stringify(o))
+        .join('\n') + '\n'
+    )
+
+    const agyParsed = await parseAgyFile(agyPath, statOf(agyPath))
+    assert.equal(agyParsed.schemaVersion, 3)
+    assert.equal(agyParsed.session.isParked, true)
+    assert.equal(agyParsed.session.hasOpenTurn, false)
+    assert.equal(agyParsed.session.lastToolName, 'post_message')
+
+    const agySkillNames = (agyParsed.skillCalls ?? []).map((s) => s.name).sort()
+    assert.deepEqual(agySkillNames, ['code-review', 'tdd'])
+
+    const agyMcpMap = new Map((agyParsed.mcpCalls ?? []).map((m) => [`${m.server}/${m.tool}`, m]))
+    assert.equal(agyMcpMap.get('agy-fast/fast_batch_search')?.calls, 1)
+    assert.equal(agyMcpMap.get('linear/list_issues')?.calls, 1)
+    assert.equal(agyMcpMap.get('linear/list_issues')?.errors, 1)
+    assert.equal(agyMcpMap.get('docs/read_resource')?.calls, 1)
+
+    const flows = agyParsed.flowEvents ?? []
+    assert.ok(flows.some((e) => e.kind === 'spawn' && e.targetName === 'helper-1'))
+    assert.ok(flows.some((e) => e.kind === 'message' && e.targetSessionId === 'sess_peer_9'))
+    const doneHandoff = flows.find((e) => e.kind === 'handoff' && e.targetName === 'verifier')
+    assert.ok(doneHandoff, 'expected @verifier handoff event')
+    assert.equal(doneHandoff!.isDone, true)
+    assert.ok(doneHandoff!.summary.includes('Backend ready'))
+
+    // 2. Codex: mcp__github__list_prs (with error output), SKILL.md read, and open turn
+    const codexPath = path.join(tmp, 'codex-inv.jsonl')
+    fs.writeFileSync(
+      codexPath,
+      [
+        { timestamp: '2026-12-25T10:00:00.000Z', type: 'session_meta', payload: { id: 'codex_inv_1', cwd: '/w' } },
+        { timestamp: '2026-12-25T10:00:01.000Z', type: 'event_msg', payload: { type: 'task_started' } },
+        {
+          timestamp: '2026-12-25T10:00:02.000Z',
+          type: 'response_item',
+          payload: {
+            type: 'function_call',
+            call_id: 'c_skill',
+            name: 'read_file',
+            arguments: JSON.stringify({ path: '/repo/.agents/skills/diagnosing-bugs/SKILL.md' }),
+          },
+        },
+        {
+          timestamp: '2026-12-25T10:00:03.000Z',
+          type: 'response_item',
+          payload: {
+            type: 'function_call',
+            call_id: 'c_mcp_1',
+            name: 'mcp__github__list_prs',
+            arguments: JSON.stringify({ repo: 'orca' }),
+          },
+        },
+        {
+          timestamp: '2026-12-25T10:00:04.000Z',
+          type: 'response_item',
+          payload: {
+            type: 'function_call_output',
+            call_id: 'c_mcp_1',
+            output: 'Error: 403 rate limit exceeded',
+          },
+        },
+      ]
+        .map((o) => JSON.stringify(o))
+        .join('\n') + '\n'
+    )
+    const codexParsed = await parseCodexFile(codexPath, statOf(codexPath))
+    assert.equal(codexParsed.schemaVersion, 3)
+    assert.equal(codexParsed.session.hasOpenTurn, true)
+    assert.equal(codexParsed.session.lastToolName, 'mcp__github__list_prs')
+    assert.equal(codexParsed.skillCalls?.[0]?.name, 'diagnosing-bugs')
+    assert.equal(codexParsed.mcpCalls?.[0]?.server, 'github')
+    assert.equal(codexParsed.mcpCalls?.[0]?.tool, 'list_prs')
+    assert.equal(codexParsed.mcpCalls?.[0]?.errors, 1)
+
+    // 3. Pi: mcp__linear__get_issue (error toolResult) & SKILL.md read
+    const piPath = path.join(tmp, 'pi-inv.jsonl')
+    fs.writeFileSync(
+      piPath,
+      [
+        { type: 'session', id: 'pi_inv_1', cwd: '/w', timestamp: '2026-12-25T10:00:00.000Z' },
+        { type: 'message', timestamp: '2026-12-25T10:00:01.000Z', message: { role: 'user', content: 'run' } },
+        {
+          type: 'message',
+          id: 'p_a1',
+          timestamp: '2026-12-25T10:00:03.000Z',
+          message: {
+            role: 'assistant',
+            model: 'claude-sonnet-4-5',
+            stopReason: 'toolUse',
+            content: [
+              { type: 'toolCall', id: 'tc_skill', name: 'read', arguments: { path: '/home/.agents/skills/pr/SKILL.md' } },
+              { type: 'toolCall', id: 'tc_mcp', name: 'mcp__linear__get_issue', arguments: { id: 'ORC-1' } },
+            ],
+            usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0 },
+          },
+        },
+        {
+          type: 'message',
+          timestamp: '2026-12-25T10:00:05.000Z',
+          message: { role: 'toolResult', toolCallId: 'tc_mcp', isError: true, content: 'not found' },
+        },
+      ]
+        .map((o) => JSON.stringify(o))
+        .join('\n') + '\n'
+    )
+    const piParsed = await parsePiFile(piPath, statOf(piPath))
+    assert.equal(piParsed.schemaVersion, 3)
+    assert.equal(piParsed.session.lastToolName, 'mcp__linear__get_issue')
+    assert.equal(piParsed.skillCalls?.[0]?.name, 'pr')
+    assert.equal(piParsed.mcpCalls?.[0]?.server, 'linear')
+    assert.equal(piParsed.mcpCalls?.[0]?.tool, 'get_issue')
+    assert.equal(piParsed.mcpCalls?.[0]?.errors, 1)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('codex parser uses last_token_usage on forked/continuation first token_count instead of inherited total_token_usage', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-codex-fork-'))
+  try {
+    // Case 1: Forked session inherits ~293.4M cumulative total from parent on first turn
+    const forkedPath = path.join(tmp, 'rollout-forked.jsonl')
+    fs.writeFileSync(
+      forkedPath,
+      [
+        {
+          timestamp: '2026-12-28T04:38:23.506Z',
+          type: 'session_meta',
+          payload: {
+            id: '01a2baf1-4404-73e0-9770-35d4eb24d17a',
+            forked_from_id: '01a2b149-6d39-7aa3-8876-8e5ec7f9de26',
+            forked_from_ordinal_exclusive: 18070,
+            cwd: '/workspace/agent-kit',
+          },
+        },
+        {
+          timestamp: '2026-12-28T04:38:24.000Z',
+          type: 'turn_context',
+          payload: { model: 'gpt-6.3-astra', cwd: '/workspace/agent-kit' },
+        },
+        {
+          timestamp: '2026-12-28T04:38:37.515Z',
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              total_token_usage: {
+                input_tokens: 292_660_831,
+                cached_input_tokens: 287_124_483,
+                cache_write_input_tokens: 0,
+                output_tokens: 903_834,
+                reasoning_output_tokens: 98_268,
+                total_tokens: 293_564_665,
+              },
+              last_token_usage: {
+                input_tokens: 144_419,
+                cached_input_tokens: 3_712,
+                cache_write_input_tokens: 0,
+                output_tokens: 65,
+                reasoning_output_tokens: 0,
+                total_tokens: 144_484,
+              },
+              model_context_window: 875_900,
+            },
+          },
+        },
+        // Exact duplicate consecutive event must still be deduplicated
+        {
+          timestamp: '2026-12-28T04:38:38.000Z',
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              total_token_usage: {
+                input_tokens: 292_660_831,
+                cached_input_tokens: 287_124_483,
+                cache_write_input_tokens: 0,
+                output_tokens: 903_834,
+                reasoning_output_tokens: 98_268,
+                total_tokens: 293_564_665,
+              },
+              last_token_usage: {
+                input_tokens: 144_419,
+                cached_input_tokens: 3_712,
+                cache_write_input_tokens: 0,
+                output_tokens: 65,
+                reasoning_output_tokens: 0,
+                total_tokens: 144_484,
+              },
+              model_context_window: 875_900,
+            },
+          },
+        },
+        // Second turn increments total_token_usage from the inherited baseline
+        {
+          timestamp: '2026-12-28T04:38:45.177Z',
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              total_token_usage: {
+                input_tokens: 292_805_382,
+                cached_input_tokens: 287_268_899,
+                cache_write_input_tokens: 0,
+                output_tokens: 904_061,
+                reasoning_output_tokens: 98_284,
+                total_tokens: 293_709_443,
+              },
+              last_token_usage: {
+                input_tokens: 144_551,
+                cached_input_tokens: 144_416,
+                cache_write_input_tokens: 0,
+                output_tokens: 227,
+                reasoning_output_tokens: 16,
+                total_tokens: 144_778,
+              },
+              model_context_window: 875_900,
+            },
+          },
+        },
+      ]
+        .map((o) => JSON.stringify(o))
+        .join('\n') + '\n'
+    )
+
+    const parsed = await parseCodexFile(forkedPath, statOf(forkedPath))
+    assert.equal(parsed.requests.length, 2)
+    assert.equal(parsed.requests[0].inputTokens, 144_419 - 3_712)
+    assert.equal(parsed.requests[0].cacheReadTokens, 3_712)
+    assert.equal(parsed.requests[0].outputTokens, 65)
+    assert.equal(parsed.requests[0].reasoningTokens, 0)
+    assert.equal(parsed.requests[1].inputTokens, 144_551 - 144_416)
+    assert.equal(parsed.requests[1].cacheReadTokens, 144_416)
+    assert.equal(parsed.requests[1].outputTokens, 227)
+    assert.equal(parsed.requests[1].reasoningTokens, 16)
+
+    // Case 2: Forked session emits a zero-delta baseline sync event first, then a real turn (with incremental append)
+    const zeroInitPath = path.join(tmp, 'rollout-forked-zero-init.jsonl')
+    const zeroInitLines = [
+      {
+        timestamp: '2026-12-17T15:08:47.000Z',
+        type: 'session_meta',
+        payload: { id: 'fork_zero_1', forked_from_id: 'parent_zero_1', cwd: '/workspace/demo' },
+      },
+      {
+        timestamp: '2026-12-17T15:08:48.000Z',
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: {
+            total_token_usage: {
+              input_tokens: 16_581_154,
+              cached_input_tokens: 12_456_548,
+              cache_write_input_tokens: 0,
+              output_tokens: 94_227,
+              reasoning_output_tokens: 5_683,
+              total_tokens: 16_675_381,
+            },
+            last_token_usage: {
+              input_tokens: 0,
+              cached_input_tokens: 0,
+              cache_write_input_tokens: 0,
+              output_tokens: 0,
+              reasoning_output_tokens: 0,
+              total_tokens: 11_569,
+            },
+          },
+        },
+      },
+      {
+        timestamp: '2026-12-17T15:09:10.000Z',
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: {
+            total_token_usage: {
+              input_tokens: 16_606_348,
+              cached_input_tokens: 12_479_460,
+              cache_write_input_tokens: 0,
+              output_tokens: 94_614,
+              reasoning_output_tokens: 5_683,
+              total_tokens: 16_700_962,
+            },
+            last_token_usage: {
+              input_tokens: 25_194,
+              cached_input_tokens: 22_912,
+              cache_write_input_tokens: 0,
+              output_tokens: 387,
+              reasoning_output_tokens: 0,
+              total_tokens: 25_581,
+            },
+          },
+        },
+      },
+    ].map((o) => JSON.stringify(o))
+
+    fs.writeFileSync(zeroInitPath, zeroInitLines.slice(0, 2).join('\n') + '\n')
+    const afterInit = await parseCodexFile(zeroInitPath, statOf(zeroInitPath))
+    assert.equal(afterInit.requests.length, 0)
+
+    fs.writeFileSync(zeroInitPath, zeroInitLines.join('\n') + '\n')
+    const afterTurn = await parseCodexFile(zeroInitPath, statOf(zeroInitPath), afterInit)
+    assert.equal(afterTurn.requests.length, 1)
+    assert.equal(afterTurn.requests[0].inputTokens, 25_194 - 22_912)
+    assert.equal(afterTurn.requests[0].cacheReadTokens, 22_912)
+    assert.equal(afterTurn.requests[0].outputTokens, 387)
+    assert.equal(afterTurn.requests[0].reasoningTokens, 0)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('parsers align Agy pendingMcpQueue slots, parse stringified skill calls, and skip uppercase SKILL catalogs', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-inv-fix-'))
+  try {
+    // 1. Agy mixed [run_command (error), mcp_dbx_query (ok)] then [run_command (ok), mcp_dbx_query (error)]
+    const agyFp = path.join(tmp, 'agy-mixed.jsonl')
+    fs.writeFileSync(
+      agyFp,
+      [
+        {
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-25T10:00:01Z',
+          input_tokens: 100,
+          output_tokens: 20,
+          tool_calls: [
+            { name: 'run_command', args: { CommandLine: 'false' } },
+            { name: 'mcp_dbx_query', args: { sql: 'select 1' } },
+          ],
+        },
+        { step_index: 2, type: 'GENERIC', created_at: '2026-12-25T10:00:02Z', exit_code: 1, content: 'Error: shell failed' },
+        { step_index: 3, type: 'GENERIC', created_at: '2026-12-25T10:00:03Z', exit_code: 0, content: 'ok row' },
+        {
+          step_index: 4,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-25T10:00:04Z',
+          input_tokens: 100,
+          output_tokens: 20,
+          tool_calls: [
+            { name: 'run_command', args: { CommandLine: 'true' } },
+            { name: 'mcp_dbx_query', args: { sql: 'bad sql' } },
+          ],
+        },
+        { step_index: 5, type: 'GENERIC', created_at: '2026-12-25T10:00:05Z', exit_code: 0, content: 'ok shell' },
+        { step_index: 6, type: 'GENERIC', created_at: '2026-12-25T10:00:06Z', exit_code: 1, content: 'Error: syntax error' },
+      ]
+        .map((o) => JSON.stringify(o))
+        .join('\n') + '\n'
+    )
+    const agyRes = await parseAgyFile(agyFp, statOf(agyFp))
+    const dbxCall = agyRes.mcpCalls?.find((m) => m.server === 'dbx' && m.tool === 'query')
+    assert.equal(dbxCall?.calls, 2)
+    assert.equal(dbxCall?.errors, 1)
+
+    // 2. Codex stringified load_skill, uppercase <SKILLS> catalog skip, and non-crossing </skill>...<name>
+    const codexFp = path.join(tmp, 'codex-skill.jsonl')
+    fs.writeFileSync(
+      codexFp,
+      [
+        { timestamp: '2026-12-25T10:00:00Z', type: 'session_meta', payload: { id: 'c_sk', cwd: '/w' } },
+        {
+          timestamp: '2026-12-25T10:00:01Z',
+          type: 'response_item',
+          payload: {
+            type: 'function_call',
+            call_id: 'cs1',
+            name: 'load_skill',
+            arguments: JSON.stringify({ name: 'code-review' }),
+          },
+        },
+        {
+          timestamp: '2026-12-25T10:00:02Z',
+          type: 'response_item',
+          payload: {
+            type: 'function_call',
+            call_id: 'cs2',
+            name: 'read_file',
+            arguments: '<SKILLS>/repo/skills/ignored-cat/SKILL.md</SKILLS> <skill>x</skill> <name>not-a-skill</name>',
+          },
+        },
+      ]
+        .map((o) => JSON.stringify(o))
+        .join('\n') + '\n'
+    )
+    const codexRes = await parseCodexFile(codexFp, statOf(codexFp))
+    assert.deepEqual(
+      (codexRes.skillCalls ?? []).map((s) => s.name),
+      ['code-review']
+    )
+
+    // 3. Pi stringified b.input on load_skill and stat.mtimeMs fallback (not Date.now())
+    const piFp = path.join(tmp, 'pi-skill.jsonl')
+    fs.writeFileSync(
+      piFp,
+      [
+        { type: 'session', id: 'p_sk', cwd: '/w' },
+        {
+          type: 'message',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: 'pt1', name: 'load_skill', input: JSON.stringify({ skill: 'tdd' }) }],
+            usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 },
+          },
+        },
+      ]
+        .map((o) => JSON.stringify(o))
+        .join('\n') + '\n'
+    )
+    const oldMtime = Date.parse('2026-10-01T00:00:00Z')
+    fs.utimesSync(piFp, oldMtime / 1000, oldMtime / 1000)
+    const piRes = await parsePiFile(piFp, statOf(piFp))
+    assert.equal(piRes.skillCalls?.[0]?.name, 'tdd')
+    assert.ok(Math.abs((piRes.skillCalls?.[0]?.lastUsedAt ?? 0) - oldMtime) < 2000)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})

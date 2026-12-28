@@ -1069,32 +1069,60 @@ export class WorktreeSpaceCollector {
 
     let validRepos = 0
     let commitsCount = 0
+    let deduplicatedCommits = 0
     let untrackedFiles = 0
     let includesUncommitted = false
     const fileLineMap = new Map<string, { insertions: number; deletions: number }>()
+    const committedFileMap = new Map<string, { insertions: number; deletions: number }>()
+    const uncommittedFileMap = new Map<string, { insertions: number; deletions: number }>()
     const extraPaths: string[] = []
     const untrackedLineMap = new Map<string, number>()
+    const seenCommitShas = new Set<string>()
     const prefixWithWs = uniquePaths.length > 1
 
-    const addLines = (relKey: string, ins: number, del: number) => {
-      const prev = fileLineMap.get(relKey)
+    const addLinesTo = (
+      target: Map<string, { insertions: number; deletions: number }>,
+      relKey: string,
+      ins: number,
+      del: number
+    ) => {
+      const prev = target.get(relKey)
       if (prev) {
         prev.insertions += ins
         prev.deletions += del
       } else {
-        fileLineMap.set(relKey, { insertions: ins, deletions: del })
+        target.set(relKey, { insertions: ins, deletions: del })
       }
+    }
+
+    const wsPrefixByPath = new Map<string, string>()
+    if (prefixWithWs) {
+      const baseCounts = new Map<string, number>()
+      for (const p of uniquePaths) {
+        const b = path.basename(p)
+        baseCounts.set(b, (baseCounts.get(b) ?? 0) + 1)
+      }
+      const usedPrefixes = new Set<string>()
+      uniquePaths.forEach((p, idx) => {
+        const base = path.basename(p)
+        let prefix = (baseCounts.get(base) ?? 0) > 1
+          ? `${path.basename(path.dirname(p))}/${base}`
+          : base
+        if (usedPrefixes.has(prefix)) prefix = `${idx}_${prefix}`
+        usedPrefixes.add(prefix)
+        wsPrefixByPath.set(p, `${prefix}/`)
+      })
     }
 
     const wsResults = await Promise.all(
       uniquePaths.map(async (wsPath) => {
         const gitCheck = await this.runner('git', ['-C', wsPath, 'rev-parse', '--is-inside-work-tree'], GIT_TIMEOUT_MS)
         if (!gitCheck.ok || gitCheck.stdout.trim() !== 'true') return null
-        const wsPrefix = prefixWithWs ? `${path.basename(wsPath)}/` : ''
-        const lines: Array<{ key: string; ins: number; del: number }> = []
+        const wsPrefix = wsPrefixByPath.get(wsPath) ?? ''
+        const commitEntries: Array<{ sha: string; lines: Array<{ key: string; ins: number; del: number }> }> = []
+        const uncommittedLines: Array<{ key: string; ins: number; del: number }> = []
         const wsExtraPaths: string[] = []
         const wsUntrackedLines: Array<{ key: string; lines: number }> = []
-        let wsCommits = 0
         let wsUntrackedCount = 0
         let wsHasUncommitted = false
 
@@ -1118,10 +1146,13 @@ export class WorktreeSpaceCollector {
         }
         const logRes = await this.runner('git', logArgs, GIT_TIMEOUT_MS)
         if (logRes.ok && logRes.stdout) {
+          let currentCommit: { sha: string; lines: Array<{ key: string; ins: number; del: number }> } | null = null
           for (const line of logRes.stdout.split('\n')) {
             if (!line) continue
             if (line.startsWith('COMMIT:')) {
-              wsCommits++
+              const sha = line.slice(7).trim()
+              currentCommit = { sha, lines: [] }
+              commitEntries.push(currentCommit)
               continue
             }
             const m = line.match(/^(\d+|-)\t(\d+|-)\t(.+)$/)
@@ -1130,11 +1161,17 @@ export class WorktreeSpaceCollector {
             const del = m[2] === '-' ? 0 : Number(m[2])
             const norm = normalizeGitDiffPath(m[3])
             if (!norm) continue
-            lines.push({
+            const item = {
               key: `${wsPrefix}${norm}`,
               ins: Number.isFinite(ins) ? ins : 0,
               del: Number.isFinite(del) ? del : 0,
-            })
+            }
+            if (currentCommit) {
+              currentCommit.lines.push(item)
+            } else {
+              // Fallback if output lacked COMMIT header
+              commitEntries.push({ sha: '', lines: [item] })
+            }
           }
         }
 
@@ -1147,7 +1184,7 @@ export class WorktreeSpaceCollector {
           for (const res of [unstagedRes, stagedRes]) {
             if (!res.ok || !res.stdout) continue
             for (const entry of parseGitNumstat(res.stdout)) {
-              lines.push({ key: `${wsPrefix}${entry.path}`, ins: entry.insertions, del: entry.deletions })
+              uncommittedLines.push({ key: `${wsPrefix}${entry.path}`, ins: entry.insertions, del: entry.deletions })
               wsHasUncommitted = true
             }
           }
@@ -1175,17 +1212,34 @@ export class WorktreeSpaceCollector {
             }
           }
         }
-        return { wsCommits, wsUntrackedCount, wsHasUncommitted, lines, wsExtraPaths, wsUntrackedLines }
+        return { commitEntries, uncommittedLines, wsUntrackedCount, wsHasUncommitted, wsExtraPaths, wsUntrackedLines }
       })
     )
 
     for (const r of wsResults) {
       if (!r) continue
       validRepos++
-      commitsCount += r.wsCommits
+      // Deduplicate commits shared across multiple worktrees of the same Git repository by commit SHA (I-09)
+      for (const c of r.commitEntries) {
+        if (c.sha) {
+          if (seenCommitShas.has(c.sha)) {
+            deduplicatedCommits++
+            continue
+          }
+          seenCommitShas.add(c.sha)
+        }
+        commitsCount++
+        for (const l of c.lines) {
+          addLinesTo(fileLineMap, l.key, l.ins, l.del)
+          addLinesTo(committedFileMap, l.key, l.ins, l.del)
+        }
+      }
       untrackedFiles += r.wsUntrackedCount
       if (r.wsHasUncommitted) includesUncommitted = true
-      for (const l of r.lines) addLines(l.key, l.ins, l.del)
+      for (const l of r.uncommittedLines) {
+        addLinesTo(fileLineMap, l.key, l.ins, l.del)
+        addLinesTo(uncommittedFileMap, l.key, l.ins, l.del)
+      }
       extraPaths.push(...r.wsExtraPaths)
       for (const u of r.wsUntrackedLines) untrackedLineMap.set(u.key, u.lines)
     }
@@ -1204,6 +1258,7 @@ export class WorktreeSpaceCollector {
         costPer100LinesUsd: null,
         tokensPer100Lines: null,
         note: null,
+        diffMode: 'unavailable',
       }
       this.windowCache.set(cacheKey, { at: now, data: empty })
       return empty
@@ -1213,16 +1268,40 @@ export class WorktreeSpaceCollector {
     const filesChanged = changeBreakdown.reduce((acc, c) => acc + c.files, 0)
     const insertions = changeBreakdown.reduce((acc, c) => acc + c.insertions, 0)
     const deletions = changeBreakdown.reduce((acc, c) => acc + c.deletions, 0)
+
+    const committedBreakdown = buildChangeBreakdown(committedFileMap, [], new Map())
+    const committedStats = {
+      commitsCount,
+      filesChanged: committedBreakdown.reduce((acc, c) => acc + c.files, 0),
+      insertions: committedBreakdown.reduce((acc, c) => acc + c.insertions, 0),
+      deletions: committedBreakdown.reduce((acc, c) => acc + c.deletions, 0),
+    }
+    const uncommittedBreakdown = buildChangeBreakdown(uncommittedFileMap, extraPaths, untrackedLineMap)
+    const uncommittedStats = {
+      filesChanged: uncommittedBreakdown.reduce((acc, c) => acc + c.files, 0),
+      insertions: uncommittedBreakdown.reduce((acc, c) => acc + c.insertions, 0),
+      deletions: uncommittedBreakdown.reduce((acc, c) => acc + c.deletions, 0),
+      untrackedFiles,
+    }
+
     const attribution: RetroCodeOutputDto['attribution'] =
       commitsCount === 0 && includesUncommitted && filesChanged > 0
         ? 'uncommitted_only'
         : opts.attributionHint
-    const note =
-      attribution === 'worktree_window'
-        ? 'Changes approximated from worktree git history window'
-        : attribution === 'uncommitted_only'
-          ? 'Only uncommitted working-tree changes found in window'
-          : null
+    const diffMode: RetroCodeOutputDto['diffMode'] =
+      attribution === 'uncommitted_only' ? 'working_tree_only' : 'cumulative_commits_plus_working_tree'
+    const noteParts: string[] = []
+    if (attribution === 'worktree_window') {
+      noteParts.push('Changes approximated from worktree git history window (cumulative per-commit numstat + working tree)')
+    } else if (attribution === 'uncommitted_only') {
+      noteParts.push('Only uncommitted working-tree changes found in window')
+    } else {
+      noteParts.push('Cumulative per-commit numstat plus working-tree diff in matched worktree')
+    }
+    if (deduplicatedCommits > 0) {
+      noteParts.push(`deduplicated ${deduplicatedCommits} shared commit(s) across worktrees`)
+    }
+    const note = noteParts.length > 0 ? noteParts.join('; ') : null
 
     const out: RetroCodeOutputDto = {
       attribution,
@@ -1237,6 +1316,10 @@ export class WorktreeSpaceCollector {
       costPer100LinesUsd: null,
       tokensPer100Lines: null,
       note,
+      committed: committedStats,
+      uncommitted: uncommittedStats,
+      diffMode,
+      deduplicatedCommits,
     }
     this.windowCache.set(cacheKey, { at: now, data: out })
     while (this.windowCache.size > MAX_HISTORY_PATHS) {

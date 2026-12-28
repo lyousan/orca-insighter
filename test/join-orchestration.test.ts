@@ -33,7 +33,7 @@ function makeSessionFile(overrides: Partial<ParsedSessionFile> & { sessionId: st
   return {
     filePath: `/tmp/${overrides.provider}-${overrides.sessionId}.jsonl`,
     provider: overrides.provider,
-    mtimeMs: baseTs + 600_000,
+    mtimeMs: overrides.mtimeMs ?? baseTs + 600_000,
     size: 4096,
     byteOffset: 4096,
     parseErrors: 0,
@@ -53,6 +53,9 @@ function makeSessionFile(overrides: Partial<ParsedSessionFile> & { sessionId: st
       ...overrides.session,
     },
     ...(overrides.turns ? { turns: overrides.turns } : {}),
+    ...(overrides.skillCalls ? { skillCalls: overrides.skillCalls } : {}),
+    ...(overrides.mcpCalls ? { mcpCalls: overrides.mcpCalls } : {}),
+    ...(overrides.flowEvents ? { flowEvents: overrides.flowEvents } : {}),
     requests: overrides.requests ?? [
       {
         requestId: `${overrides.provider}:${overrides.sessionId}:1`,
@@ -991,4 +994,164 @@ test('Flow excludes completely idle inter-turn gaps, preserves genuine in-turn w
   assert.equal(fuLane!.waitMs, 0, 'shared follow-up dispatch must not pollute waitMs from RuntimeTracker')
   assert.equal(g4.summary.waitMs, 0, 'run waitMs must not be polluted by shared follow-up RuntimeTracker waiting interval')
   assertNoUndefinedValues(g4)
+})
+
+test('Branch Graph computes liveState, currentAction, liveSummary, directed handoff/message edges, and flowEvents', () => {
+  const now = Date.parse('2026-12-25T12:00:00.000Z')
+
+  const coord = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'swarm_coord',
+    mtimeMs: now - 30_000,
+    session: {
+      title: 'Swarm Coordinator',
+      agentRole: 'coordinator',
+      startedAt: now - 600_000,
+      endedAt: now - 30_000,
+      cwd: '/workspace/demo-repo',
+      isParked: true,
+      hasOpenTurn: false,
+      lastToolName: 'swarm_wait',
+      subagentRoles: {
+        swarm_backend: 'server-core',
+        swarm_ui: 'standalone-ui',
+        swarm_ver: 'verifier',
+        swarm_err: 'flaky-check',
+      },
+    } as ParsedSessionFile['session'],
+    flowEvents: [
+      { ts: now - 500_000, targetName: 'server-core', kind: 'spawn', summary: 'Own backend changes' },
+      { ts: now - 490_000, targetName: 'standalone-ui', kind: 'handoff', summary: 'Build UI cards' },
+    ],
+  })
+
+  const backend = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'swarm_backend',
+    mtimeMs: now - 10_000,
+    session: {
+      parentSessionId: 'swarm_coord',
+      title: 'Backend Worker',
+      agentRole: 'server-core',
+      startedAt: now - 500_000,
+      endedAt: now - 10_000,
+      cwd: '/workspace/demo-repo',
+      isParked: false,
+      hasOpenTurn: true,
+      lastToolName: 'run_command',
+    } as ParsedSessionFile['session'],
+    flowEvents: [
+      { ts: now - 300_000, targetName: 'standalone-ui', kind: 'message', summary: 'Confirmed RelationEdge uses type' },
+      { ts: now - 120_000, targetName: 'verifier', kind: 'handoff', isDone: true, summary: '[done] Backend tests green' },
+      { ts: now - 20_000, targetName: 'verifier', kind: 'handoff', isDone: true, summary: '[done] Re-verified after fix' },
+    ],
+  })
+
+  const ui = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'swarm_ui',
+    mtimeMs: now - 40_000,
+    session: {
+      parentSessionId: 'swarm_coord',
+      title: 'UI Worker',
+      agentRole: 'standalone-ui',
+      startedAt: now - 490_000,
+      endedAt: now - 40_000,
+      cwd: '/workspace/demo-repo',
+      isParked: false,
+      hasOpenTurn: false,
+      lastToolName: 'edit_file',
+    } as ParsedSessionFile['session'],
+    flowEvents: [
+      { ts: now - 45_000, targetName: 'verifier', kind: 'handoff', isDone: true, summary: '[done] UI panel ready' },
+    ],
+  })
+
+  const verifier = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'swarm_ver',
+    mtimeMs: now - 15_000,
+    session: {
+      parentSessionId: 'swarm_coord',
+      title: 'Verifier',
+      agentRole: 'verifier',
+      startedAt: now - 150_000,
+      endedAt: now - 15_000,
+      cwd: '/workspace/demo-repo',
+      isParked: false,
+      hasOpenTurn: false,
+      lastToolName: 'read_board',
+    } as ParsedSessionFile['session'],
+  })
+
+  const errWorker = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'swarm_err',
+    mtimeMs: now - 500_000,
+    session: {
+      parentSessionId: 'swarm_coord',
+      title: 'Err Worker',
+      agentRole: 'flaky-check',
+      lastStatus: 'error',
+      startedAt: now - 550_000,
+      endedAt: now - 500_000,
+      cwd: '/workspace/demo-repo',
+    } as ParsedSessionFile['session'],
+  })
+
+  const tracker = new RuntimeTracker()
+  tracker.recordStatusChanged({ paneKey: 'p_ver', state: 'waiting', receivedAt: now - 5_000, sessionId: 'swarm_ver' })
+
+  const graph = buildSessionSubagentGraph(
+    'swarm_coord',
+    [coord, backend, ui, verifier, errWorker],
+    tracker.snapshot(),
+    'all',
+    now
+  )
+  assert.ok(graph)
+
+  // Live states on tree nodes
+  assert.equal(graph!.tree.liveState, 'parked')
+  assert.equal(graph!.tree.currentAction, 'Waiting on board')
+  const bySid = new Map(graph!.tree.children.map((c) => [c.sessionId, c]))
+  assert.equal(bySid.get('swarm_backend')?.liveState, 'working')
+  assert.equal(bySid.get('swarm_backend')?.currentAction, 'Running command')
+  assert.equal(bySid.get('swarm_ui')?.liveState, 'done')
+  assert.equal(bySid.get('swarm_ver')?.liveState, 'waiting')
+  assert.equal(bySid.get('swarm_err')?.liveState, 'error')
+
+  // Live summary across the 5 agent nodes
+  assert.deepEqual(graph!.liveSummary, {
+    working: 1,
+    waiting: 1,
+    parked: 1,
+    done: 1,
+    error: 1,
+  })
+
+  // Aggregated directed handoff/message edges
+  const backendToVer = graph!.edges.find(
+    (e) => e.from === 'sub:agy:swarm_backend' && e.to === 'sub:agy:swarm_ver' && e.type === 'handoff'
+  )
+  assert.ok(backendToVer, 'expected aggregated server-core -> verifier handoff edge')
+  assert.equal(backendToVer!.count, 2)
+  assert.equal(backendToVer!.latestAt, now - 20_000)
+  assert.ok(backendToVer!.latestSummary?.includes('Re-verified'))
+  assert.equal(backendToVer!.active, true)
+
+  const backendToUi = graph!.edges.find(
+    (e) => e.from === 'sub:agy:swarm_backend' && e.to === 'sub:agy:swarm_ui' && e.type === 'message'
+  )
+  assert.ok(backendToUi, 'expected server-core -> standalone-ui message edge')
+  assert.equal(backendToUi!.count, 1)
+
+  // Chronological flowEvents
+  assert.ok(Array.isArray(graph!.flowEvents))
+  assert.equal(graph!.flowEvents!.length, 6)
+  for (let i = 1; i < graph!.flowEvents!.length; i++) {
+    assert.ok(graph!.flowEvents![i].ts >= graph!.flowEvents![i - 1].ts)
+  }
+  assert.equal(graph!.flowEvents![graph!.flowEvents!.length - 1].isDone, true)
+  assertNoUndefinedValues(graph)
 })

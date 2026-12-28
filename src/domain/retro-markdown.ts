@@ -107,13 +107,35 @@ export function renderRetroMarkdown(
 
   lines.push(`# ${isZh ? '复盘报告' : 'Retrospective Report'} — ${s.label}`)
   lines.push('')
+  const linkUnitLabel = s.linkUnit === 'dispatch'
+    ? (isZh ? '派工' : 'dispatches')
+    : (isZh ? '会话' : 'sessions')
   const metaParts = [
     `${isZh ? '对象' : 'Subject'}: \`${s.type}\` (\`${s.id}\`)`,
     `${isZh ? '时间窗' : 'Window'}: ${fmtIso(s.startedAt)} → ${fmtIso(s.endedAt)}`,
-    `${isZh ? '关联置信度' : 'Links'}: exact=${s.linkCounts.exact}, inferred=${s.linkCounts.inferred}, unlinked=${s.linkCounts.unlinked}`,
+    `${isZh ? `关联置信度(${linkUnitLabel})` : `Links (${linkUnitLabel})`}: exact=${s.linkCounts.exact}, inferred=${s.linkCounts.inferred}, unlinked=${s.linkCounts.unlinked}`,
   ]
   if (s.dateRange) metaParts.push(`${isZh ? '范围' : 'Range'}: \`${s.dateRange}\``)
+  if (s.coordinatorLink) {
+    const cLink = s.coordinatorLink
+    metaParts.push(
+      `${isZh ? 'Coordinator 身份' : 'Coordinator'}: ${cLink.status}${cLink.sessionId ? ` (\`${cLink.sessionId.slice(0, 8)}\`)` : ''}${cLink.missingReason ? ` [${cLink.missingReason}]` : ''}`
+    )
+  }
+  if (s.allocationBasis) {
+    metaParts.push(`${isZh ? '消耗分摊依据' : 'Allocation'}: \`${s.allocationBasis}\``)
+  }
   lines.push(`- ${metaParts.join(' · ')}`)
+  if (s.linkCoverage) {
+    const cov = s.linkCoverage
+    const covParts = [
+      `source=${cov.orcaSourceStatus}`,
+      `scope=${cov.checkedScope}`,
+      `runsChecked=${cov.runsChecked}`,
+      `liveHooks=${cov.liveBindingsIncluded ? `yes(${cov.liveOnlyCount})` : 'no'}`,
+    ]
+    lines.push(`- **${isZh ? '关联覆盖' : 'Link Coverage'}**: ${covParts.join(' · ')}${cov.notes.length > 0 ? ` — ${cov.notes.join(' ')}` : ''}`)
+  }
   if (s.confidenceNote) {
     lines.push(`- **${isZh ? '置信度提醒' : 'Confidence Note'}**: ${s.confidenceNote}`)
   }
@@ -124,17 +146,44 @@ export function renderRetroMarkdown(
   lines.push('')
   lines.push(isZh ? '| 指标 | 数值 | 说明 |' : '| Metric | Value | Detail |')
   lines.push('| --- | --- | --- |')
+  const costDisplay =
+    f.estimatedCostUsd !== null
+      ? formatUsdCompact(f.estimatedCostUsd)
+      : f.pricingStatus === 'unavailable'
+        ? (isZh ? '价格未知' : 'Price unknown')
+        : '—'
+  const costCovNote =
+    f.costCoveragePct !== null && f.costCoveragePct < 100
+      ? (isZh ? ` · 价格覆盖 ${f.costCoveragePct.toFixed(1)}%` : ` · price coverage ${f.costCoveragePct.toFixed(1)}%`)
+      : ''
+  const allocNote =
+    f.allocation && (f.allocation.unallocatedRequests > 0 || f.allocation.otherActivityRequests > 0)
+      ? (isZh
+          ? ` · 待分配 ${formatTokensCompact(f.allocation.unallocatedTokens)} / 其他活动 ${formatTokensCompact(f.allocation.otherActivityTokens)}`
+          : ` · unallocated ${formatTokensCompact(f.allocation.unallocatedTokens)} / other ${formatTokensCompact(f.allocation.otherActivityTokens)}`)
+      : ''
   lines.push(
-    `| ${isZh ? 'Tokens / 估算费用' : 'Tokens / Est. Cost'} | ${formatTokensCompact(f.totalTokens)} / ${f.estimatedCostUsd !== null ? formatUsdCompact(f.estimatedCostUsd) : '—'} | ${isZh ? '缓存命中率' : 'Cache hit'} ${fmtPct(f.cacheHitRate !== null ? f.cacheHitRate * 100 : null)} |`
+    `| ${isZh ? 'Tokens / 估算费用' : 'Tokens / Est. Cost'} | ${formatTokensCompact(f.totalTokens)} / ${costDisplay} | ${isZh ? '缓存命中率' : 'Cache hit'} ${fmtPct(f.cacheHitRate !== null ? f.cacheHitRate * 100 : null)}${costCovNote}${allocNote} |`
+  )
+  const waitExtra = f.waitBreakdown && f.waitBreakdown.humanGateMs > 0
+    ? (isZh
+        ? ` · 人工Gate ${fmtDur(f.waitBreakdown.humanGateMs)}${f.waitBreakdown.openGateCount > 0 ? `(${f.waitBreakdown.openGateCount}未关闭)` : ''}`
+        : ` · gates ${fmtDur(f.waitBreakdown.humanGateMs)}${f.waitBreakdown.openGateCount > 0 ? `(${f.waitBreakdown.openGateCount} open)` : ''}`)
+    : ''
+  lines.push(
+    `| ${isZh ? '耗时拆分' : 'Timing'} | ${fmtDur(f.wallMs)} (${isZh ? 'Wait' : 'wait'} ${fmtPct(f.waitRatioPct)}) | Active ${fmtDur(f.activeMs)} · LLM ${fmtDur(f.llmMs)} · Tool ${fmtDur(f.toolMs)}${f.idleMs > 0 ? (isZh ? ` · 已剔除空置 ${fmtDur(f.idleMs)}` : ` · excl. idle ${fmtDur(f.idleMs)}`) : ''}${waitExtra}${f.parallelismRatio !== null ? ` · ${f.parallelismRatio.toFixed(2)}×` : ''} |`
   )
   lines.push(
-    `| ${isZh ? '耗时拆分' : 'Timing'} | ${fmtDur(f.wallMs)} (${isZh ? 'Wait' : 'wait'} ${fmtPct(f.waitRatioPct)}) | Active ${fmtDur(f.activeMs)} · LLM ${fmtDur(f.llmMs)} · Tool ${fmtDur(f.toolMs)}${f.idleMs > 0 ? (isZh ? ` · 已剔除空置 ${fmtDur(f.idleMs)}` : ` · excl. idle ${fmtDur(f.idleMs)}`) : ''}${f.parallelismRatio !== null ? ` · ${f.parallelismRatio.toFixed(2)}×` : ''} |`
+    `| ${isZh ? '续派 / 重试 / 链深 / 错误' : 'FollowUp / Retry / Depth / Errors'} | ${f.followUpCount} / ${f.retryCount} / ${f.maxChainDepth ?? 0} / ${f.toolErrorCount} | compactions=${f.compactionCount}, aborted=${f.abortedCount}, maxStreak=${f.consecutiveToolErrorMax} |`
   )
+  const gitSplit =
+    c.committed && c.uncommitted
+      ? (isZh
+          ? `（已提交 ${c.committed.commitsCount} 次 +${c.committed.insertions}/-${c.committed.deletions}，未提交 +${c.uncommitted.insertions}/-${c.uncommitted.deletions}）`
+          : ` (committed ${c.committed.commitsCount} +${c.committed.insertions}/-${c.committed.deletions}, uncommitted +${c.uncommitted.insertions}/-${c.uncommitted.deletions})`)
+      : ''
   lines.push(
-    `| ${isZh ? '返修 / 错误 / 压缩' : 'Rework / Errors / Compactions'} | ${f.reworkTotal} / ${f.toolErrorCount} / ${f.compactionCount} | followUp=${f.followUpCount}, retry=${f.retryCount}, aborted=${f.abortedCount}, maxStreak=${f.consecutiveToolErrorMax} |`
-  )
-  lines.push(
-    `| ${isZh ? '代码产出' : 'Code Output'} | ${c.filesChanged} ${isZh ? '文件' : 'files'} (+${c.insertions}/-${c.deletions}) | commits=${c.commitsCount}, ${c.attribution}${c.costPer100LinesUsd !== null ? `, ${formatUsdCompact(c.costPer100LinesUsd)}/100L` : ''} |`
+    `| ${isZh ? '代码产出' : 'Code Output'} | ${c.filesChanged} ${isZh ? '文件' : 'files'} (+${c.insertions}/-${c.deletions}) | commits=${c.commitsCount}, ${c.attribution}${gitSplit}${c.costPer100LinesUsd !== null ? `, ${formatUsdCompact(c.costPer100LinesUsd)}/100L` : ''} |`
   )
   if (detail === 'full') {
     lines.push(

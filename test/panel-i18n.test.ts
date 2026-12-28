@@ -145,9 +145,9 @@ test('overview cards default rankings before space with drag handles, persistenc
   const ovEnd = html.indexOf('<div class="footer num">', ovStart)
   const ovSlice = html.slice(ovStart, ovEnd)
   const cardIds = [...ovSlice.matchAll(/data-card-id="([^"]+)"/g)].map((m) => m[1])
-  assert.deepEqual(cardIds, ['tokens', 'activity', 'rankings', 'time', 'space'])
+  assert.deepEqual(cardIds, ['tokens', 'activity', 'rankings', 'time', 'invocations', 'space'])
   const handleCount = (ovSlice.match(/class="card-drag-handle"/g) || []).length
-  assert.equal(handleCount, 5)
+  assert.equal(handleCount, 6)
   assert.ok(html.includes('ui:overviewCardOrder'), 'Expected overview card order persistence key')
 
   assert.ok(html.includes('reqLblRate'), 'Expected reqLblRate in request card rendering')
@@ -446,7 +446,7 @@ test('panel wires global storage toggles, storage cleanup card, and colored chan
   }
 })
 
-test('BEST_PRACTICE_PROMPT and Settings guide stay in sync with MCP_TOOLS and panel HTML', () => {
+test('BEST_PRACTICE_PROMPT and Settings Skill/MCP install guide stay in sync with MCP_TOOLS and panel HTML', () => {
   const html = fs.readFileSync(PANEL_PATH, 'utf8')
   const { zh, en } = loadPanelDicts(html)
 
@@ -454,14 +454,22 @@ test('BEST_PRACTICE_PROMPT and Settings guide stay in sync with MCP_TOOLS and pa
   for (const tool of MCP_TOOLS) {
     assert.ok(BEST_PRACTICE_PROMPT.includes(tool.name), `Expected ${tool.name} in BEST_PRACTICE_PROMPT`)
   }
+  assert.ok(!BEST_PRACTICE_PROMPT.includes('run-use --takeover-legacy'), 'Expected mutation/takeover CLI commands to stay outside read-only BEST_PRACTICE_PROMPT')
+  assert.ok(BEST_PRACTICE_PROMPT.includes('Read-only boundary'), 'Expected explicit read-only boundary note in BEST_PRACTICE_PROMPT')
+  assert.ok(BEST_PRACTICE_PROMPT.includes('Default: DO NOT auto-continue.'), 'Expected opt-in default guidance in BEST_PRACTICE_PROMPT')
 
-  const m = html.match(/const BEST_PRACTICE_PROMPT = (\[[\s\S]*?\n      \]\.join\('\\n'\))/)
-  assert.ok(m, 'Expected const BEST_PRACTICE_PROMPT = [...].join("\\n") in src/panel/index.html')
-  const panelPrompt = Function(`return ${m![1]}`)() as string
-  assert.equal(panelPrompt.trim(), BEST_PRACTICE_PROMPT.trim(), 'Expected panel prompt to match canonical BEST_PRACTICE_PROMPT')
-  assert.ok(panelPrompt.includes('orca orchestration run-use --id <run_id>'), 'Expected run-use guidance in BEST_PRACTICE_PROMPT')
-  assert.ok(panelPrompt.includes('Default: DO NOT auto-continue.'), 'Expected opt-in default guidance in BEST_PRACTICE_PROMPT')
-
+  // Settings guide now focuses on installing the Skill and configuring MCP
+  for (const marker of [
+    'id="guide-skill-pre"',
+    'id="guide-mcp-pre"',
+    'id="btn-copy-skill"',
+    'id="btn-copy-mcp"',
+    'skills/orca-insighter',
+    'bin/orca-insighter-mcp.mjs',
+  ]) {
+    assert.ok(html.includes(marker), `Expected ${marker} in Settings Skill/MCP install card`)
+  }
+  assert.ok(!html.includes('id="guide-prompt-pre"'), 'Expected legacy prompt preview to be replaced by Skill/MCP install snippets')
   assert.ok(zh.guideMcpHtml.includes(String(MCP_TOOLS.length)), `Expected zh.guideMcpHtml to include tool count ${MCP_TOOLS.length}`)
   assert.ok(en.guideMcpHtml.includes(String(MCP_TOOLS.length)), `Expected en.guideMcpHtml to include tool count ${MCP_TOOLS.length}`)
 })
@@ -576,10 +584,10 @@ test('panel inline script parses cleanly, removes legacy preset/bodapi symbols, 
   assert.ok(flowStart >= 0 && flowEnd > flowStart, 'Expected #view-flow section')
   const flowHtml = html.slice(flowStart, flowEnd)
   const gridIdx = flowHtml.indexOf('id="flow-main-grid"')
-  const bdIdx = flowHtml.indexOf('id="flow-breakdown-card"')
   const treeCardIdx = flowHtml.indexOf('class="card tree-card"')
-  assert.ok(gridIdx >= 0 && bdIdx > gridIdx && treeCardIdx > bdIdx, 'Expected #flow-breakdown-card and .tree-card inside #flow-main-grid')
-  const bdSlice = flowHtml.slice(bdIdx, treeCardIdx)
+  const bdIdx = flowHtml.indexOf('id="flow-breakdown-card"')
+  assert.ok(gridIdx >= 0 && treeCardIdx > gridIdx && bdIdx > treeCardIdx, 'Expected .tree-card before #flow-breakdown-card inside #flow-main-grid')
+  const bdSlice = flowHtml.slice(bdIdx)
   assert.ok(bdSlice.includes('id="flow-retro-dim-tabs"') && bdSlice.includes('id="flow-retro-dim-list"'), 'Expected breakdown tabs and list inside #flow-breakdown-card')
 
   assert.ok(html.includes('.drawer.open') && html.includes('translate3d(0, 100%, 0)') && html.includes('.drawer-backdrop.open'), 'Expected drawer slide/fade animation CSS')
@@ -635,4 +643,36 @@ test('diagnostics unify severity labels into calm 提醒/Notice and standalone b
   assert.ok(clearBtnMatch && clearBtnMatch[0].includes('notifyStandaloneHooks()'), 'Expected updateClearFiltersBtn to notify standalone hooks')
   const renderWarnMatch = html.match(/function renderWarnings\(\)\s*\{[\s\S]*?\n      \}/)
   assert.ok(renderWarnMatch && renderWarnMatch[0].includes('notifyStandaloneHooks()'), 'Expected renderWarnings to notify standalone hooks')
+
+  // Skills & MCP invocation stats + Branch Graph live status & Swarm Board flow arcs
+  for (const key of [
+    'invCardTitle',
+    'invMcpTitle',
+    'invSkillsTitle',
+    'invEmpty',
+    'liveWorking',
+    'liveWaiting',
+    'liveParked',
+    'liveDone',
+    'branchFlowToggle',
+    'branchTickerTitle',
+    'legHandoff',
+  ]) {
+    assert.ok(key in zh && key in en, `Expected new i18n key ${key} in zh and en`)
+  }
+  for (const sym of [
+    'id="card-invocations"',
+    'function renderInvocations(',
+    'id="branch-live-bar"',
+    'id="btn-branch-flow"',
+    'id="branch-flow-ticker"',
+    'function renderBranchLiveBar(',
+    'function renderBranchFlowTicker(',
+    'function extractFlowEdges(',
+    'function scheduleFlowAutoRefresh(',
+    'branch-flow-path',
+    'branch-flow-badge',
+  ]) {
+    assert.ok(html.includes(sym), `Expected ${sym} in src/panel/index.html`)
+  }
 })

@@ -1,0 +1,1087 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { allocateRequestsAcrossRuns } from '../src/domain/allocation'
+import { BEST_PRACTICE_PROMPT } from '../src/domain/best-practice-prompt'
+import { buildRunGraph } from '../src/domain/join'
+import type { AgentProvider, ParsedSessionFile, RequestRecord } from '../src/domain/model'
+import { querySessions } from '../src/domain/requests'
+import { buildRetroReport } from '../src/domain/retro'
+import { analyzeSessionContext } from '../src/domain/session-context'
+import { resolveSessionLinks } from '../src/domain/session-links'
+import { createMcpDispatcher, MCP_TOOLS } from '../src/mcp/server'
+import { InsighterService } from '../src/cli/runtime'
+import { OrcaCliCollector, type OrcaCliRunner, type RunSnapshot } from '../src/worker/collectors/orca-cli'
+import { WorktreeSpaceCollector } from '../src/worker/collectors/worktree-space'
+import { buildRunDetailResponse } from '../src/worker/link-resolver'
+import { executeRetroQuery } from '../src/worker/retro-runner'
+import { RuntimeTracker } from '../src/worker/store/runtime-tracker'
+
+function sha32(s: string): string {
+  return crypto.createHash('sha256').update(s).digest('hex').slice(0, 32)
+}
+
+function makeReq(opts: {
+  id: string
+  provider: AgentProvider
+  sessionId: string
+  ts: number
+  model?: string | null
+  inputTokens?: number
+  outputTokens?: number
+  cacheReadTokens?: number
+  contextUsed?: number | null
+}): RequestRecord {
+  return {
+    requestId: opts.id,
+    provider: opts.provider,
+    sessionId: opts.sessionId,
+    timestamp: opts.ts,
+    model: opts.model === undefined ? 'gpt-5' : opts.model,
+    inputTokens: opts.inputTokens ?? 1000,
+    outputTokens: opts.outputTokens ?? 200,
+    cacheReadTokens: opts.cacheReadTokens ?? 0,
+    cacheWriteTokens: 0,
+    reasoningTokens: 0,
+    durationMs: 2_000,
+    durationKind: 'reported',
+    contextUsed: opts.contextUsed === undefined ? 20_000 : opts.contextUsed,
+    summary: 'turn',
+  }
+}
+
+function makeSessionFile(opts: {
+  sessionId: string
+  provider: AgentProvider
+  cwd?: string
+  orcaSessionId?: string | null
+  startMs: number
+  endMs: number
+  requests?: RequestRecord[]
+  model?: string | null
+  agentRole?: string | null
+}): ParsedSessionFile {
+  const reqs =
+    opts.requests ?? [
+      makeReq({
+        id: `r_${opts.sessionId}_1`,
+        provider: opts.provider,
+        sessionId: opts.sessionId,
+        ts: opts.startMs + 1_000,
+        model: opts.model,
+      }),
+    ]
+  const models = [...new Set(reqs.map((r) => r.model).filter((m): m is string => Boolean(m)))]
+  return {
+    filePath: `/tmp/fixtures/${opts.provider}/${opts.sessionId}.jsonl`,
+    provider: opts.provider,
+    mtimeMs: opts.endMs,
+    size: 2048,
+    offset: 2048,
+    session: {
+      provider: opts.provider,
+      sessionId: opts.sessionId,
+      parentSessionId: null,
+      orcaSessionId: opts.orcaSessionId ?? null,
+      title: `Session ${opts.sessionId}`,
+      cwd: opts.cwd ?? '/workspace/proj',
+      branch: 'main',
+      models,
+      contextWindow: 200_000,
+      peakContextUsed: reqs.reduce((m, r) => Math.max(m, r.contextUsed ?? 0), 0) || null,
+      transcriptBytes: 2048,
+      artifactsBytes: 0,
+      startedAt: opts.startMs,
+      endedAt: opts.endMs,
+      agentRole: opts.agentRole ?? null,
+    },
+    requests: reqs,
+    parseErrors: 0,
+  }
+}
+
+function writeCodexJsonl(
+  filePath: string,
+  sessionId: string,
+  cwd: string,
+  isoStart: string,
+  isoReq: string,
+  inputTokens = 1000,
+  outputTokens = 200
+): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  const lines = [
+    JSON.stringify({
+      timestamp: isoStart,
+      type: 'session_meta',
+      payload: { id: sessionId, cwd, git: { branch: 'main' } },
+    }),
+    JSON.stringify({
+      timestamp: isoReq,
+      type: 'turn_context',
+      payload: { model: 'gpt-5', cwd },
+    }),
+    JSON.stringify({
+      timestamp: isoReq,
+      type: 'event_msg',
+      payload: {
+        type: 'token_count',
+        info: {
+          model_context_window: 200_000,
+          total_token_usage: {
+            input_tokens: inputTokens,
+            cached_input_tokens: 0,
+            output_tokens: outputTokens,
+            reasoning_output_tokens: 0,
+            total_tokens: inputTokens + outputTokens,
+          },
+          last_token_usage: {
+            input_tokens: inputTokens,
+            cached_input_tokens: 0,
+            output_tokens: outputTokens,
+            reasoning_output_tokens: 0,
+            total_tokens: inputTokens + outputTokens,
+          },
+        },
+      },
+    }),
+  ]
+  fs.writeFileSync(filePath, lines.join('\n') + '\n', 'utf8')
+}
+
+function writeAgyTranscript(
+  baseDir: string,
+  orcaSessionId: string,
+  convId: string,
+  cwd: string,
+  isoStart: string,
+  isoEnd: string
+): void {
+  const hashDir = sha32(orcaSessionId)
+  const filePath = path.join(baseDir, hashDir, 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl')
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  const lines = [
+    JSON.stringify({
+      step_index: 0,
+      source: 'user',
+      type: 'USER_INPUT',
+      status: 'DONE',
+      created_at: isoStart,
+      content: `Working in ${cwd}`,
+    }),
+    JSON.stringify({
+      step_index: 1,
+      source: 'model',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: isoEnd,
+      model: 'gemini-2.5-pro',
+      input_tokens: 2000,
+      cache_read_tokens: 500,
+      output_tokens: 400,
+      thinking: '',
+      tool_calls: [],
+    }),
+  ]
+  fs.writeFileSync(filePath, lines.join('\n') + '\n', 'utf8')
+}
+
+// ============================================================================
+// I-01: Query-order independence, cold start vs warm cache, source unavailable,
+//       live-only bindings, confidence filtering, and >1,000 sessions no-eviction
+// ============================================================================
+
+test('I-01: scope retro & sessions are invariant to cold start, run view order, reverse order, restart, and >1000 sessions', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-i01-'))
+  try {
+    const codexDir = path.join(tmp, 'codex')
+    const piDir = path.join(tmp, 'pi')
+    const agyOrcaDir = path.join(tmp, 'agy-sessions')
+    const agyGemDir = path.join(tmp, 'agy-gem')
+    fs.mkdirSync(piDir, { recursive: true })
+    fs.mkdirSync(agyGemDir, { recursive: true })
+
+    const nowMs = Date.now()
+    const t0 = nowMs - 3_600_000
+    const t1 = nowMs - 1_800_000
+    const ws = '/workspace/i01-proj'
+
+    // 1. Exact Agy session (matched via agy_sha256)
+    const agyOrcaId = 'orca_sess_agy_exact'
+    writeAgyTranscript(
+      agyOrcaDir,
+      agyOrcaId,
+      'conv_agy_exact',
+      ws,
+      new Date(t0).toISOString(),
+      new Date(t0 + 60_000).toISOString()
+    )
+    // 2. Inferred Codex session (matched via heuristic)
+    writeCodexJsonl(
+      path.join(codexDir, '2026', '12', '26', 'rollout-codex-inf.jsonl'),
+      'sess_codex_inferred',
+      ws,
+      new Date(t1).toISOString(),
+      new Date(t1 + 30_000).toISOString()
+    )
+    // 3. Standalone Codex session (outside any Run window / different time)
+    writeCodexJsonl(
+      path.join(codexDir, '2026', '12', '26', 'rollout-standalone.jsonl'),
+      'sess_standalone',
+      ws,
+      new Date(t0 - 7_200_000).toISOString(),
+      new Date(t0 - 7_190_000).toISOString()
+    )
+
+    const makeMockRunner = (unavailable = false): OrcaCliRunner => async (args) => {
+      if (unavailable) return { ok: false, error: 'orca daemon unavailable' }
+      if (args[0] === 'worktree' && args[1] === 'list') {
+        return { ok: true, result: { worktrees: [{ id: 'wt1', path: ws, isMainWorktree: true, projectId: 'proj_i01' }] } }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'run-list') {
+        return {
+          ok: true,
+          result: {
+            runs: [
+              { id: 'run_a', objective: 'Wave A', created_at: new Date(t0).toISOString(), updated_at: new Date(t0 + 120_000).toISOString() },
+              { id: 'run_b', objective: 'Wave B', created_at: new Date(t1).toISOString(), updated_at: new Date(t1 + 120_000).toISOString() },
+            ],
+            nextCursor: null,
+          },
+        }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'worker-list') {
+        return {
+          ok: true,
+          result: {
+            workers: [
+              { dispatchId: 'ctx_a1', taskId: 'task_a1', runId: 'run_a', projection: { provider: { id: 'agy' }, workspace: { id: `p::${ws}` } } },
+              { dispatchId: 'ctx_b1', taskId: 'task_b1', runId: 'run_b', projection: { provider: { id: 'codex' }, workspace: { id: `p::${ws}` } } },
+            ],
+            page: { hasMore: false, nextCursor: null },
+          },
+        }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'run-show') {
+        const id = args[args.indexOf('--id') + 1]
+        const ts = id === 'run_a' ? t0 : t1
+        return { ok: true, result: { run: { id, objective: id === 'run_a' ? 'Wave A' : 'Wave B', created_at: new Date(ts).toISOString(), updated_at: new Date(ts + 120_000).toISOString() } } }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'task-list') {
+        const runId = args[args.indexOf('--run') + 1]
+        if (runId === 'run_a') {
+          return { ok: true, result: { tasks: [{ id: 'task_a1', run_id: 'run_a', task_title: 'Impl A', status: 'completed', created_at: new Date(t0).toISOString(), completed_at: new Date(t0 + 90_000).toISOString() }] } }
+        }
+        return { ok: true, result: { tasks: [{ id: 'task_b1', run_id: 'run_b', task_title: 'Rev B', status: 'completed', created_at: new Date(t1).toISOString(), completed_at: new Date(t1 + 90_000).toISOString() }] } }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'dispatch-show') {
+        const tid = args[args.indexOf('--task') + 1]
+        if (tid === 'task_a1') {
+          return { ok: true, result: { dispatch: { id: 'ctx_a1', task_id: 'task_a1', run_id: 'run_a', assignee_orca_session_id: agyOrcaId, dispatched_at: new Date(t0).toISOString(), completed_at: new Date(t0 + 90_000).toISOString() } } }
+        }
+        return { ok: true, result: { dispatch: { id: 'ctx_b1', task_id: 'task_b1', run_id: 'run_b', dispatched_at: new Date(t1).toISOString(), completed_at: new Date(t1 + 90_000).toISOString() } } }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'gate-list') {
+        return { ok: true, result: { gates: [] } }
+      }
+      return { ok: true, result: {} }
+    }
+
+    const makeSvc = (unavailable = false) =>
+      new InsighterService({
+        roots: { codexDir, piDir, agyOrcaDir, agyGeminiDir: agyGemDir },
+        cli: new OrcaCliCollector(makeMockRunner(unavailable)),
+        worktreeSpace: new WorktreeSpaceCollector(async () => ({ ok: false, stdout: '', stderr: 'not git' })),
+        defaultWorkspacePath: ws,
+        globalDataDir: null,
+      })
+
+    // 1) Cold-start direct scope retro & sessions (WITHOUT calling getRunGraph first!)
+    const svcCold = makeSvc()
+    const coldRetro = await svcCold.getRetro({ subjectType: 'scope', scope: 'all', dateRange: 'all' })
+    const coldSessions = await svcCold.getSessions({ scope: 'all', dateRange: 'all' })
+
+    // 2) Warm after getRunGraph(run_a) then getRunGraph(run_b)
+    const svcWarmAB = makeSvc()
+    await svcWarmAB.getRunGraph({ runId: 'run_a' })
+    await svcWarmAB.getRunGraph({ runId: 'run_b' })
+    const warmABRetro = await svcWarmAB.getRetro({ subjectType: 'scope', scope: 'all', dateRange: 'all' })
+    const warmABSessions = await svcWarmAB.getSessions({ scope: 'all', dateRange: 'all' })
+
+    // 3) Reverse order: getRunGraph(run_b) then getRunGraph(run_a)
+    const svcWarmBA = makeSvc()
+    await svcWarmBA.getRunGraph({ runId: 'run_b' })
+    await svcWarmBA.getRunGraph({ runId: 'run_a' })
+    const warmBARetro = await svcWarmBA.getRetro({ subjectType: 'scope', scope: 'all', dateRange: 'all' })
+
+    // 4) Restart (fresh process / service instance)
+    const svcRestart = makeSvc()
+    const restartRetro = await svcRestart.getRetro({ subjectType: 'scope', scope: 'all', dateRange: 'all' })
+
+    // 5) Same MCP process call-order invariance (retro before insight_run vs after insight_run in reverse order)
+    const mcpSvc = makeSvc()
+    const mcp = createMcpDispatcher(mcpSvc)
+    const mcpBeforeRes = await mcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'insight_retro', arguments: { subjectType: 'scope', scope: 'all', dateRange: 'all' } },
+    })
+    const mcpBefore = JSON.parse((mcpBeforeRes?.result as { content: Array<{ text: string }> }).content[0].text)
+    await mcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'insight_run', arguments: { runId: 'run_b', detail: 'compact' } },
+    })
+    await mcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'insight_run', arguments: { runId: 'run_a', detail: 'compact' } },
+    })
+    const mcpAfterRes = await mcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'insight_retro', arguments: { subjectType: 'scope', scope: 'all', dateRange: 'all' } },
+    })
+    const mcpAfter = JSON.parse((mcpAfterRes?.result as { content: Array<{ text: string }> }).content[0].text)
+
+    // All 6 sequences must match identically: exact=1, inferred=1, unlinked=1
+    for (const rep of [coldRetro, warmABRetro, warmBARetro, restartRetro, mcpBefore, mcpAfter]) {
+      assert.deepEqual(rep.subject.linkCounts, { exact: 1, inferred: 1, unlinked: 1 })
+      assert.equal(rep.subject.linkUnit, 'session')
+      assert.equal(rep.subject.linkCoverage?.orcaSourceStatus, 'available')
+      assert.equal(rep.subject.linkCoverage?.runsChecked, 2)
+    }
+
+    const simplify = (list: typeof coldSessions) =>
+      list.items
+        .map((s) => ({ id: s.sessionId, conf: s.confidence, state: s.linkState, runId: s.runId }))
+        .sort((a, b) => a.id.localeCompare(b.id))
+    assert.deepEqual(simplify(coldSessions), simplify(warmABSessions))
+    assert.equal(coldSessions.items.find((s) => s.sessionId === 'sess_standalone')?.linkState, 'standalone_session')
+
+    // Confidence filter on cold start
+    const onlyExact = await makeSvc().getRetro({ subjectType: 'scope', scope: 'all', dateRange: 'all', confidences: ['exact'] })
+    assert.deepEqual(onlyExact.subject.linkCounts, { exact: 1, inferred: 0, unlinked: 0 })
+
+    // Orca source unavailable -> explicit coverage warning & unresolved_source_unavailable state
+    const svcDown = makeSvc(true)
+    const downRetro = await svcDown.getRetro({ subjectType: 'scope', scope: 'all', dateRange: 'all', locale: 'en' })
+    const downSessions = await svcDown.getSessions({ scope: 'all', dateRange: 'all' })
+    assert.equal(downRetro.subject.linkCoverage?.orcaSourceStatus, 'unavailable')
+    assert.ok(downRetro.warnings.some((w) => w.includes('unavailable')))
+    assert.ok(downSessions.items.every((s) => s.linkState === 'unresolved_source_unavailable'))
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+
+  // >1,000 sessions stress test (no 1000-entry eviction & order-independent multi-run history)
+  const base = 1_700_000_000_000
+  const manyFiles: ParsedSessionFile[] = []
+  const manyTasks: RunSnapshot['tasks'] = []
+  const manyWorkers: RunSnapshot['workers'] = []
+  const manyDispatches = new Map<string, NonNullable<ReturnType<RunSnapshot['dispatchesByTask']['get']>>>()
+  for (let i = 0; i < 1_050; i++) {
+    const sid = `sess_bulk_${String(i).padStart(4, '0')}`
+    manyFiles.push(makeSessionFile({ sessionId: sid, provider: 'codex', startMs: base + i * 1000, endMs: base + i * 1000 + 500 }))
+    manyTasks.push({ id: `t_${i}`, run_id: 'run_bulk', task_title: `Task ${i}`, status: 'completed', created_at: base + i * 1000 })
+    manyWorkers.push({ dispatchId: `ctx_${i}`, taskId: `t_${i}`, runId: 'run_bulk', projection: { provider: { id: 'codex' }, workspace: { id: 'p::/workspace/proj' } } })
+    manyDispatches.set(`t_${i}`, { id: `ctx_${i}`, task_id: `t_${i}`, run_id: 'run_bulk', assignee_orca_session_id: sid, dispatched_at: base + i * 1000 })
+  }
+  const bulkSnap: RunSnapshot = {
+    run: { id: 'run_bulk', objective: 'Bulk', created_at: base, updated_at: base + 2_000_000 },
+    tasks: manyTasks,
+    workers: manyWorkers,
+    dispatchesByTask: manyDispatches,
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+  // Live-only binding test alongside bulk
+  const tracker = new RuntimeTracker()
+  tracker.recordPrompt({
+    terminalId: 'term_live_1',
+    agent: 'codex',
+    inputKind: 'orchestration',
+    prompt: 'run_live123 task_live123 ctx_live1234',
+  })
+  tracker.recordStatusChanged({
+    terminalId: 'term_live_1',
+    paneKey: 'pane_live_1',
+    sessionId: 'sess_live_only',
+    state: 'working',
+    receivedAt: base + 1000,
+  })
+  const liveFile = makeSessionFile({ sessionId: 'sess_live_only', provider: 'codex', startMs: base, endMs: base + 1000 })
+
+  const resolved = resolveSessionLinks({
+    snapshots: [bulkSnap],
+    files: [...manyFiles, liveFile],
+    bindings: tracker.snapshot(),
+    orcaSourceStatus: 'available',
+    checkedScope: 'all_runs',
+    nowMs: base + 3_000_000,
+  })
+  assert.equal(resolved.links.size, 1_051)
+  assert.equal(resolved.links.get('sess_bulk_0000')?.confidence, 'exact')
+  assert.equal(resolved.links.get('sess_bulk_1049')?.confidence, 'exact')
+  assert.equal(resolved.coverage.liveBindingsIncluded, true)
+  assert.equal(resolved.coverage.liveOnlyCount, 1)
+})
+
+// ============================================================================
+// I-02: Codex Implementer / AGY Reviewer cross-samples, concurrent ambiguity,
+//       Coordinator root binding (never false exact), and handover history
+// ============================================================================
+
+test('I-02: distinguishes run/role/identity evidence, flags concurrent worker conflicts, and tracks coordinator status & handover', () => {
+  const base = 1_700_100_000_000
+  const agyRevOrcaId = 'orca_agy_rev_1'
+  const coord1OrcaId = 'orca_coord_1'
+  const coord2OrcaId = 'orca_coord_2'
+
+  // Cross-samples: Codex Implementer (no native orcaSessionId -> heuristic) + AGY Reviewer (exact via agy_sha256)
+  // Plus a second concurrent Codex session in the exact same directory & time window -> conflict ambiguity!
+  const codexImplA = makeSessionFile({
+    sessionId: 'sess_codex_impl_a',
+    provider: 'codex',
+    cwd: '/workspace/cross',
+    startMs: base + 10_000,
+    endMs: base + 60_000,
+  })
+  const codexImplB = makeSessionFile({
+    sessionId: 'sess_codex_impl_b',
+    provider: 'codex',
+    cwd: '/workspace/cross',
+    startMs: base + 12_000, // within 15s concurrent conflict window!
+    endMs: base + 65_000,
+  })
+  const agyReviewer = makeSessionFile({
+    sessionId: 'conv_agy_rev',
+    provider: 'agy',
+    cwd: '/workspace/cross',
+    orcaSessionId: `sha256_32:${sha32(agyRevOrcaId)}`,
+    startMs: base + 70_000,
+    endMs: base + 120_000,
+  })
+  const coord1File = makeSessionFile({
+    sessionId: 'conv_coord_1',
+    provider: 'agy',
+    cwd: '/workspace/cross',
+    orcaSessionId: `sha256_32:${sha32(coord1OrcaId)}`,
+    startMs: base,
+    endMs: base + 80_000,
+  })
+  const coord2File = makeSessionFile({
+    sessionId: 'conv_coord_2',
+    provider: 'agy',
+    cwd: '/workspace/cross',
+    orcaSessionId: `sha256_32:${sha32(coord2OrcaId)}`,
+    startMs: base + 80_000,
+    endMs: base + 150_000,
+  })
+
+  // Case A: Run WITHOUT bound coordinator -> root confidence MUST be 'unlinked' & status 'missing' (never 'exact'!)
+  const snapNoCoord: RunSnapshot = {
+    run: { id: 'run_no_coord', objective: 'Unbound coord test', coordinator_handle: 'codex-term-expired', created_at: base, updated_at: base + 150_000 },
+    tasks: [
+      { id: 't_ci1', run_id: 'run_no_coord', task_title: '[W0][Implementer] Codex Impl 1', spec: '<!-- meta: {"role":"implementer"} -->', status: 'completed', created_at: base + 10_000, completed_at: base + 60_000 },
+      { id: 't_ci2', run_id: 'run_no_coord', task_title: '[W0][Implementer] Codex Impl 2', status: 'completed', created_at: base + 12_000, completed_at: base + 65_000 },
+      { id: 't_ar1', run_id: 'run_no_coord', task_title: '[W0][Reviewer] AGY Review', status: 'completed', created_at: base + 70_000, completed_at: base + 120_000 },
+    ],
+    workers: [
+      { dispatchId: 'ctx_ci1', taskId: 't_ci1', runId: 'run_no_coord', projection: { provider: { id: 'codex', model: 'gpt-5' }, workspace: { id: 'p::/workspace/cross' } } },
+      { dispatchId: 'ctx_ci2', taskId: 't_ci2', runId: 'run_no_coord', projection: { provider: { id: 'codex', model: 'gpt-5' }, workspace: { id: 'p::/workspace/cross' } } },
+      { dispatchId: 'ctx_ar1', taskId: 't_ar1', runId: 'run_no_coord', projection: { provider: { id: 'agy', model: 'gemini-2.5-pro' }, workspace: { id: 'p::/workspace/cross' } } },
+    ],
+    dispatchesByTask: new Map([
+      ['t_ci1', { id: 'ctx_ci1', task_id: 't_ci1', run_id: 'run_no_coord', dispatched_at: base + 10_000, completed_at: base + 60_000 }],
+      ['t_ci2', { id: 'ctx_ci2', task_id: 't_ci2', run_id: 'run_no_coord', dispatched_at: base + 12_000, completed_at: base + 65_000 }],
+      ['t_ar1', { id: 'ctx_ar1', task_id: 't_ar1', run_id: 'run_no_coord', assignee_orca_session_id: agyRevOrcaId, dispatched_at: base + 70_000, completed_at: base + 120_000 }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+
+  const gNoCoord = buildRunGraph(snapNoCoord, [codexImplA, codexImplB, agyReviewer], new RuntimeTracker().snapshot(), 'all', base + 200_000)
+  // Root MUST NOT claim exact when sessionId is null!
+  assert.equal(gNoCoord.tree.sessionId, null)
+  assert.equal(gNoCoord.tree.confidence, 'unlinked')
+  assert.equal(gNoCoord.run.coordinatorLink?.status, 'missing')
+  assert.ok(gNoCoord.run.coordinatorLink?.missingReason?.includes('codex'))
+
+  // Concurrent Codex Implementer should surface ambiguity + candidateCount=2
+  const allDispNodes = gNoCoord.tree.children.flatMap((t) => t.children)
+  const ci1 = allDispNodes.find((d) => d.id === 'disp:ctx_ci1')!
+  const ar1 = allDispNodes.find((d) => d.id === 'disp:ctx_ar1')!
+  assert.equal(ci1.linkEvidence?.identityEvidence.status, 'ambiguous')
+  assert.equal(ci1.linkEvidence?.identityEvidence.candidateCount, 2)
+  assert.equal(ci1.linkEvidence?.identityEvidence.conflictCandidates?.length, 2)
+  assert.ok(gNoCoord.warnings.some((w) => w.includes('ambiguous')))
+  // AGY Reviewer is exact via agy_sha256 regardless of role
+  assert.equal(ar1.meta?.role, 'reviewer')
+  assert.equal(ar1.linkEvidence?.identityEvidence.status, 'bound_exact')
+  assert.equal(ar1.linkSource, 'agy_sha256')
+
+  // Case B: Coordinator handover (2 coordinators before & after handover)
+  const snapHandover: RunSnapshot = {
+    run: { id: 'run_handover', objective: 'Handover test', created_at: base, updated_at: base + 150_000 },
+    tasks: [
+      { id: 't_h1', run_id: 'run_handover', task_title: 'Part 1', status: 'completed', created_at: base + 10_000, completed_at: base + 60_000 },
+      { id: 't_h2', run_id: 'run_handover', task_title: 'Part 2', status: 'completed', created_at: base + 90_000, completed_at: base + 140_000 },
+    ],
+    workers: [
+      { dispatchId: 'ctx_h1', taskId: 't_h1', runId: 'run_handover', projection: { provider: { id: 'agy' }, workspace: { id: 'p::/workspace/cross' } } },
+      { dispatchId: 'ctx_h2', taskId: 't_h2', runId: 'run_handover', projection: { provider: { id: 'agy' }, workspace: { id: 'p::/workspace/cross' } } },
+    ],
+    dispatchesByTask: new Map([
+      ['t_h1', { id: 'ctx_h1', task_id: 't_h1', run_id: 'run_handover', creator_orca_session_id: coord1OrcaId, assignee_orca_session_id: agyRevOrcaId, dispatched_at: base + 10_000, completed_at: base + 60_000 }],
+      ['t_h2', { id: 'ctx_h2', task_id: 't_h2', run_id: 'run_handover', creator_orca_session_id: coord2OrcaId, assignee_orca_session_id: agyRevOrcaId, dispatched_at: base + 90_000, completed_at: base + 140_000 }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+  const gHandover = buildRunGraph(
+    snapHandover,
+    [coord1File, coord2File, agyReviewer],
+    new RuntimeTracker().snapshot(),
+    'all',
+    base + 200_000
+  )
+  assert.equal(gHandover.run.coordinatorLink?.status, 'bound_exact')
+  assert.equal(gHandover.tree.confidence, 'exact')
+
+  // Bound coordinator session MUST be recorded in resolveSessionLinks (nodeKind='run')
+  const resolvedHandover = resolveSessionLinks({
+    snapshots: [snapHandover],
+    files: [coord1File, coord2File, agyReviewer],
+    bindings: new RuntimeTracker().snapshot(),
+    orcaSourceStatus: 'available',
+    checkedScope: 'all_runs',
+    nowMs: base + 200_000,
+  })
+  assert.equal(resolvedHandover.links.get(gHandover.tree.sessionId!)?.runId, 'run_handover')
+  assert.equal(resolvedHandover.links.get(gHandover.tree.sessionId!)?.confidence, 'exact')
+})
+
+// ============================================================================
+// I-03: Shared session roll-up pointer, order invariance, real zero vs unknown price
+// ============================================================================
+
+test('I-03: distinguishes shared_session_rolled_up, zero_requests, unlinked, and pricing_unavailable with order-invariant totals', () => {
+  const base = 1_700_200_000_000
+  const sharedFile = makeSessionFile({
+    sessionId: 'sess_shared_i03',
+    provider: 'codex',
+    startMs: base,
+    endMs: base + 120_000,
+    requests: [makeReq({ id: 'r1', provider: 'codex', sessionId: 'sess_shared_i03', ts: base + 5_000, inputTokens: 8000, outputTokens: 2000 })],
+  })
+  const zeroFile = makeSessionFile({
+    sessionId: 'sess_zero_i03',
+    provider: 'codex',
+    startMs: base + 10_000,
+    endMs: base + 20_000,
+    requests: [],
+  })
+  const unknownPriceFile = makeSessionFile({
+    sessionId: 'sess_unpriced_i03',
+    provider: 'codex',
+    startMs: base + 30_000,
+    endMs: base + 40_000,
+    requests: [makeReq({ id: 'ru1', provider: 'codex', sessionId: 'sess_unpriced_i03', ts: base + 35_000, model: 'custom-unpriced-model-xyz', inputTokens: 4000, outputTokens: 1000 })],
+  })
+
+  const tasksOrdered: RunSnapshot['tasks'] = [
+    { id: 't_init', run_id: 'run_i03', task_title: 'Init', status: 'completed', created_at: base, completed_at: base + 30_000 },
+    { id: 't_fu1', run_id: 'run_i03', task_title: 'FU 1', status: 'completed', created_at: base + 30_000, completed_at: base + 60_000 },
+    { id: 't_fu2', run_id: 'run_i03', task_title: 'FU 2', status: 'completed', created_at: base + 60_000, completed_at: base + 90_000 },
+    { id: 't_rt1', run_id: 'run_i03', task_title: 'Retry 1', status: 'completed', created_at: base + 90_000, completed_at: base + 120_000 },
+    { id: 't_zero', run_id: 'run_i03', task_title: 'Zero Req', status: 'completed', created_at: base + 10_000, completed_at: base + 20_000 },
+    { id: 't_unpriced', run_id: 'run_i03', task_title: 'Unpriced', status: 'completed', created_at: base + 30_000, completed_at: base + 40_000 },
+  ]
+  const dispatches = new Map<string, NonNullable<ReturnType<RunSnapshot['dispatchesByTask']['get']>>>([
+    ['t_init', { id: 'ctx_init', task_id: 't_init', run_id: 'run_i03', assignee_orca_session_id: 'sess_shared_i03', dispatched_at: base, completed_at: base + 30_000 }],
+    ['t_fu1', { id: 'ctx_fu1', task_id: 't_fu1', run_id: 'run_i03', assignee_orca_session_id: 'sess_shared_i03', follow_up_of_dispatch_id: 'ctx_init', dispatched_at: base + 30_000, completed_at: base + 60_000 }],
+    ['t_fu2', { id: 'ctx_fu2', task_id: 't_fu2', run_id: 'run_i03', assignee_orca_session_id: 'sess_shared_i03', follow_up_of_dispatch_id: 'ctx_fu1', dispatched_at: base + 60_000, completed_at: base + 90_000 }],
+    ['t_rt1', { id: 'ctx_rt1', task_id: 't_rt1', run_id: 'run_i03', assignee_orca_session_id: 'sess_shared_i03', retry_of_dispatch_id: 'ctx_fu2', dispatched_at: base + 90_000, completed_at: base + 120_000 }],
+    ['t_zero', { id: 'ctx_zero', task_id: 't_zero', run_id: 'run_i03', assignee_orca_session_id: 'sess_zero_i03', dispatched_at: base + 10_000, completed_at: base + 20_000 }],
+    ['t_unpriced', { id: 'ctx_unpriced', task_id: 't_unpriced', run_id: 'run_i03', assignee_orca_session_id: 'sess_unpriced_i03', dispatched_at: base + 30_000, completed_at: base + 40_000 }],
+  ])
+
+  const makeSnap = (tasks: RunSnapshot['tasks']): RunSnapshot => ({
+    run: { id: 'run_i03', objective: 'Attribution test', created_at: base, updated_at: base + 120_000 },
+    tasks,
+    workers: [],
+    dispatchesByTask: dispatches,
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  })
+
+  const g1 = buildRunGraph(makeSnap(tasksOrdered), [sharedFile, zeroFile, unknownPriceFile], new RuntimeTracker().snapshot(), 'all', base + 200_000)
+  const g2 = buildRunGraph(makeSnap([...tasksOrdered].reverse()), [sharedFile, zeroFile, unknownPriceFile], new RuntimeTracker().snapshot(), 'all', base + 200_000)
+
+  // Total counted once & identical after reversing node order!
+  assert.equal(g1.summary.tokens, 15_000)
+  assert.equal(g2.summary.tokens, 15_000)
+
+  const getDisp = (g: typeof g1, id: string) => g.tree.children.flatMap((t) => t.children).find((d) => d.id === id)!
+  assert.equal(getDisp(g1, 'disp:ctx_init').tokens, 10_000)
+  assert.equal(getDisp(g1, 'disp:ctx_init').usageAttribution?.status, 'attributed')
+  for (const rolledId of ['disp:ctx_fu1', 'disp:ctx_fu2', 'disp:ctx_rt1']) {
+    for (const g of [g1, g2]) {
+      const n = getDisp(g, rolledId)
+      assert.equal(n.tokens, 0)
+      assert.equal(n.usageAttribution?.status, 'shared_session_rolled_up')
+      assert.equal(n.usageAttribution?.attributedToNodeId, 'disp:ctx_init')
+      assert.equal(n.usageAttribution?.sessionTotalTokens, 10_000)
+    }
+  }
+  assert.equal(getDisp(g1, 'disp:ctx_zero').usageAttribution?.status, 'zero_requests')
+  assert.equal(getDisp(g1, 'disp:ctx_unpriced').usageAttribution?.status, 'pricing_unavailable')
+
+  const unpricedRetro = buildRetroReport({
+    subjectType: 'session',
+    subjectId: 'sess_unpriced_i03',
+    subjectLabel: 'Unpriced',
+    files: [unknownPriceFile],
+    includeMarkdown: true,
+    locale: 'en',
+  })
+  assert.equal(unpricedRetro.facts.estimatedCostUsd, null)
+  assert.equal(unpricedRetro.facts.pricingStatus, 'unavailable')
+  assert.ok(unpricedRetro.markdown?.includes('Price unknown'))
+})
+
+// ============================================================================
+// I-04: Request-level allocation across overlapping Runs with exact reconciliation
+// ============================================================================
+
+test('I-04: allocates 5 requests (10,20,30,40,50) across overlapping Runs A & B with exact token/cost reconciliation and boundary safety', () => {
+  const t0 = 1_700_300_000_000
+  const sid = 'sess_coord_multi_wave'
+  // Run A: [t0, t0+100), Run B: [t0+50, t0+150) -> overlap is [t0+50, t0+100)
+  const r1 = makeReq({ id: 'req_1', provider: 'codex', sessionId: sid, ts: t0 + 10, inputTokens: 10, outputTokens: 0 }) // only A
+  const r2 = makeReq({ id: 'req_2', provider: 'codex', sessionId: sid, ts: t0 + 60, inputTokens: 20, outputTokens: 0 }) // overlap + explicit B
+  const r3 = makeReq({ id: 'req_3', provider: 'codex', sessionId: sid, ts: t0 + 70, inputTokens: 30, outputTokens: 0 }) // overlap + unbound -> unallocated
+  const r4 = makeReq({ id: 'req_4', provider: 'codex', sessionId: sid, ts: t0 + 120, inputTokens: 40, outputTokens: 0 }) // only B
+  const r5 = makeReq({ id: 'req_5', provider: 'codex', sessionId: sid, ts: t0 + 200, inputTokens: 50, outputTokens: 0 }) // outside both -> otherActivity
+
+  const file = makeSessionFile({
+    sessionId: sid,
+    provider: 'codex',
+    startMs: t0,
+    endMs: t0 + 250,
+    requests: [r1, r2, r3, r4, r5],
+  })
+  // Duplicate file copy to simulate duplicate collection/replay
+  const dupFile = { ...file, filePath: '/tmp/dup/copy.jsonl', requests: [r2, r3] }
+
+  const res = allocateRequestsAcrossRuns({
+    files: [file, dupFile],
+    runs: [
+      { runId: 'run_A', startedAt: t0, endedAt: t0 + 100, sessionIds: new Set([sid]) },
+      { runId: 'run_B', startedAt: t0 + 50, endedAt: t0 + 150, sessionIds: new Set([sid]) },
+    ],
+  })
+
+  assert.equal(res.byRun.run_A.totalTokens, 10)
+  assert.equal(res.byRun.run_B.totalTokens, 40)
+  assert.equal(res.unallocated.totalTokens, 50) // r2 (20) + r3 (30) both overlap A & B
+  assert.equal(res.otherActivity.totalTokens, 50)
+  assert.equal(res.projectTotal.totalTokens, 150)
+
+  // Request count & cost reconciliation
+  assert.equal(
+    res.byRun.run_A.requestCount + res.byRun.run_B.requestCount + res.unallocated.requestCount + res.otherActivity.requestCount,
+    res.projectTotal.requestCount
+  )
+  assert.equal(res.projectTotal.requestCount, 5) // duplicates eliminated!
+  const sumCost =
+    (res.byRun.run_A.estimatedCostUsd ?? 0) +
+    (res.byRun.run_B.estimatedCostUsd ?? 0) +
+    (res.unallocated.estimatedCostUsd ?? 0) +
+    (res.otherActivity.estimatedCostUsd ?? 0)
+  assert.ok(Math.abs(sumCost - (res.projectTotal.estimatedCostUsd ?? 0)) < 1e-6)
+  assert.equal(res.basisByRun.run_A, 'time_window_estimated')
+  assert.equal(res.basisByRun.run_B, 'time_window_estimated')
+
+  // Adjacent windows [t0, t0+100) and [t0+100, t0+200) at exact boundary t0+100 -> belongs ONLY to second window!
+  const boundaryReq = makeReq({ id: 'req_b', provider: 'codex', sessionId: sid, ts: t0 + 100, inputTokens: 100, outputTokens: 0 })
+  const adjRes = allocateRequestsAcrossRuns({
+    files: [makeSessionFile({ sessionId: sid, provider: 'codex', startMs: t0, endMs: t0 + 200, requests: [boundaryReq] })],
+    runs: [
+      { runId: 'run_1', startedAt: t0, endedAt: t0 + 100, sessionIds: new Set([sid]) },
+      { runId: 'run_2', startedAt: t0 + 100, endedAt: t0 + 200, sessionIds: new Set([sid]) },
+    ],
+  })
+  assert.equal(adjRes.byRun.run_1.totalTokens, 0)
+  assert.equal(adjRes.byRun.run_2.totalTokens, 100)
+  assert.equal(adjRes.unallocated.totalTokens, 0)
+  assert.equal(adjRes.basisByRun.run_1, 'none')
+
+  // Final Run's request at ts === endedAt (no adjacent Run starting at endedAt) stays inside that Run!
+  const finalEndRes = allocateRequestsAcrossRuns({
+    files: [makeSessionFile({ sessionId: sid, provider: 'codex', startMs: t0, endMs: t0 + 100, requests: [boundaryReq] })],
+    runs: [{ runId: 'run_only', startedAt: t0, endedAt: t0 + 100, sessionIds: new Set([sid]) }],
+  })
+  assert.equal(finalEndRes.byRun.run_only.totalTokens, 100)
+  assert.equal(finalEndRes.otherActivity.totalTokens, 0)
+})
+
+test('I-04: executeRetroQuery splits shared Coordinator session across two Runs without double-counting', async () => {
+  const t0 = 1_700_350_000_000
+  const coordOrcaId = 'orca_coord_shared'
+  const coordFile = makeSessionFile({
+    sessionId: 'conv_coord_shared',
+    provider: 'agy',
+    orcaSessionId: `sha256_32:${sha32(coordOrcaId)}`,
+    startMs: t0,
+    endMs: t0 + 300_000,
+    requests: [
+      makeReq({ id: 'c1', provider: 'agy', sessionId: 'conv_coord_shared', ts: t0 + 20_000, inputTokens: 5000, outputTokens: 1000 }),
+      makeReq({ id: 'c2', provider: 'agy', sessionId: 'conv_coord_shared', ts: t0 + 150_000, inputTokens: 7000, outputTokens: 2000 }),
+    ],
+  })
+  const makeSnap = (runId: string, start: number, end: number): RunSnapshot => ({
+    run: { id: runId, objective: runId, created_at: start, updated_at: end },
+    tasks: [{ id: `t_${runId}`, run_id: runId, task_title: 'Task', status: 'completed', created_at: start, completed_at: end }],
+    workers: [],
+    dispatchesByTask: new Map([
+      [`t_${runId}`, { id: `ctx_${runId}`, task_id: `t_${runId}`, run_id: runId, creator_orca_session_id: coordOrcaId, dispatched_at: start, completed_at: end }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  })
+  const snapA = makeSnap('run_w0', t0, t0 + 100_000)
+  const snapB = makeSnap('run_w1', t0 + 100_000, t0 + 200_000)
+  const trackerSnap = new RuntimeTracker().snapshot()
+  const graphA = buildRunGraph(snapA, [coordFile], trackerSnap, 'all', t0 + 400_000)
+  const graphB = buildRunGraph(snapB, [coordFile], trackerSnap, 'all', t0 + 400_000)
+  const siblingRunGraphs = new Map([['run_w0', graphA], ['run_w1', graphB]])
+
+  const retroA = await executeRetroQuery(
+    { subjectType: 'run', runId: 'run_w0', locale: 'en' },
+    {
+      allFiles: [coordFile],
+      pricing: {},
+      sessionLinks: new Map(),
+      siblingRunGraphs,
+      trackerSnapshot: trackerSnap,
+      worktreeSpace: new WorktreeSpaceCollector(async () => ({ ok: false, stdout: '', stderr: '' })),
+      defaultWorkspacePath: '/workspace/proj',
+      defaultHistoryDays: 14,
+      indexedDays: 14,
+      defaultLocale: 'en',
+      getRunGraph: async () => graphA,
+      resolveScopeMeta: () => ({ scope: 'all', selectedProjectId: null, selectedWorkspacePath: null, childWorktrees: [], projectRootPaths: [], excludeRootPaths: [] }),
+      sampleContexts: async () => [],
+      shortWorkspaceLabel: (p) => p,
+    }
+  )
+  assert.equal(retroA.facts.totalTokens, 6_000) // Only c1 (5000+1000), NOT c2!
+  assert.equal(retroA.facts.allocation?.sharedSessionsCount, 1)
+  assert.equal(retroA.facts.allocation?.overlappingRunsCount, 1)
+})
+
+// ============================================================================
+// I-05: Unified follow-up, retry, chain depth, branching, and rework reasons
+// ============================================================================
+
+test('I-05: chain A -> followUp B -> retry C -> retry D reports followUp=1, retry=2, maxChainDepth=3 consistently across graph, sessions, and retro', () => {
+  const base = 1_700_400_000_000
+  const sessFile = makeSessionFile({ sessionId: 'sess_chain', provider: 'codex', startMs: base, endMs: base + 120_000 })
+  const crossRetryFile = makeSessionFile({ sessionId: 'sess_cross_retry', provider: 'codex', startMs: base + 90_000, endMs: base + 120_000 })
+
+  const snap: RunSnapshot = {
+    run: { id: 'run_chain', objective: 'Chain test', created_at: base, updated_at: base + 120_000 },
+    tasks: [
+      { id: 'tA', run_id: 'run_chain', task_title: 'A', status: 'completed', created_at: base, completed_at: base + 30_000 },
+      { id: 'tB', run_id: 'run_chain', task_title: 'B', status: 'completed', created_at: base + 30_000, completed_at: base + 60_000 },
+      { id: 'tC', run_id: 'run_chain', task_title: 'C', status: 'completed', created_at: base + 60_000, completed_at: base + 90_000 },
+      { id: 'tD', run_id: 'run_chain', task_title: 'D', status: 'completed', created_at: base + 90_000, completed_at: base + 120_000 },
+    ],
+    workers: [
+      { dispatchId: 'ctx_A', taskId: 'tA', runId: 'run_chain' },
+      { dispatchId: 'ctx_B', taskId: 'tB', runId: 'run_chain' },
+      { dispatchId: 'ctx_C', taskId: 'tC', runId: 'run_chain' },
+      { dispatchId: 'ctx_D', taskId: 'tD', runId: 'run_chain' },
+      // Duplicate replay of ctx_D must NOT inflate retry count!
+      { dispatchId: 'ctx_D', taskId: 'tD', runId: 'run_chain' },
+    ],
+    dispatchesByTask: new Map([
+      ['tA', { id: 'ctx_A', task_id: 'tA', run_id: 'run_chain', assignee_orca_session_id: 'sess_chain', dispatched_at: base, completed_at: base + 30_000 }],
+      ['tB', { id: 'ctx_B', task_id: 'tB', run_id: 'run_chain', assignee_orca_session_id: 'sess_chain', follow_up_of_dispatch_id: 'ctx_A', dispatched_at: base + 30_000, completed_at: base + 60_000 }],
+      ['tC', { id: 'ctx_C', task_id: 'tC', run_id: 'run_chain', assignee_orca_session_id: 'sess_chain', retry_of_dispatch_id: 'ctx_B', dispatched_at: base + 60_000, completed_at: base + 90_000 }],
+      ['tD', { id: 'ctx_D', task_id: 'tD', run_id: 'run_chain', assignee_orca_session_id: 'sess_chain', retry_of_dispatch_id: 'ctx_C', dispatched_at: base + 90_000, completed_at: base + 120_000 }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+
+  const graph = buildRunGraph(snap, [sessFile, crossRetryFile], new RuntimeTracker().snapshot(), 'all', base + 200_000)
+  assert.equal(graph.summary.followUpCount, 1)
+  assert.equal(graph.summary.retryCount, 2)
+  assert.equal(graph.summary.maxChainDepth, 3)
+
+  // Edges distinguish follow_up vs retry
+  assert.equal(graph.edges.filter((e) => e.type === 'follow_up').length, 1)
+  assert.equal(graph.edges.filter((e) => e.type === 'retry').length, 2)
+
+  // Session summary via shared resolveSessionLinks matches graph counts (NOT double-counted & NOT capped at 1!)
+  const resolved = resolveSessionLinks({
+    snapshots: [snap],
+    files: [sessFile],
+    bindings: new RuntimeTracker().snapshot(),
+    orcaSourceStatus: 'available',
+    checkedScope: 'all_runs',
+    nowMs: base + 200_000,
+  })
+  const sessionsRes = querySessions([sessFile], { scope: 'all', dateRange: 'all' }, {
+    historyDays: 365,
+    activeWorkspacePath: null,
+    sessionLinks: resolved.links,
+    linkCoverage: resolved.coverage,
+  }, base + 200_000)
+  assert.equal(sessionsRes.items[0].followUpCount, 1)
+  assert.equal(sessionsRes.items[0].retryCount, 2)
+  assert.equal(sessionsRes.items[0].maxChainDepth, 3)
+
+  // Retro reports exact follow-up/retry/chainDepth counts without caller-specific reason heuristics
+  const retroChain = buildRetroReport({
+    subjectType: 'run',
+    subjectId: 'run_chain',
+    subjectLabel: 'Chain',
+    files: [sessFile],
+    graph,
+    locale: 'en',
+  })
+  assert.equal(retroChain.facts.followUpCount, 1)
+  assert.equal(retroChain.facts.retryCount, 2)
+  assert.equal(retroChain.facts.maxChainDepth, 3)
+
+  // Generic semantic meta tags are preserved without caller-specific schema keys
+  const snapWithMeta: RunSnapshot = {
+    ...snap,
+    tasks: [
+      snap.tasks[0],
+      {
+        ...snap.tasks[1],
+        spec: '<!-- meta: {"role":"reviewer","round":4,"tags":["independent","fast"]} -->',
+      },
+      snap.tasks[2],
+      snap.tasks[3],
+    ],
+  }
+  const graphWithMeta = buildRunGraph(snapWithMeta, [sessFile], new RuntimeTracker().snapshot(), 'all', base + 200_000)
+  const nodeB = graphWithMeta.tree.children.flatMap((t) => t.children).find((d) => d.id === 'disp:ctx_B')!
+  assert.equal(nodeB.meta?.role, 'reviewer')
+  assert.equal(nodeB.meta?.round, 4)
+  assert.deepEqual(nodeB.meta?.tags, ['independent', 'fast'])
+
+  // Regression: recentFlowEvents returns the LATEST 10 events, not the oldest 10
+  const flowEvents = Array.from({ length: 15 }, (_, idx) => ({
+    id: `ev_${idx}`,
+    ts: base + idx * 1000,
+    fromNodeId: 'disp:ctx_A',
+    toNodeId: 'disp:ctx_B',
+    fromLabel: 'A',
+    toLabel: 'B',
+    kind: 'handoff' as const,
+    summary: `step ${idx}`,
+  }))
+  const detailRes = buildRunDetailResponse({ ...graph, flowEvents }, { detail: 'compact' })
+  assert.equal(detailRes.recentFlowEvents?.length, 10)
+  assert.equal(detailRes.recentFlowEvents?.[0].id, 'ev_5')
+  assert.equal(detailRes.recentFlowEvents?.[9].id, 'ev_14')
+
+  // Regression: two-pass linking ensures a heuristic dispatch starting earlier never steals an exact dispatch's session
+  const targetAgyOrca = 'orca_exact_target'
+  const exactAgyFile = makeSessionFile({
+    sessionId: 'conv_exact_agy',
+    provider: 'agy',
+    cwd: '/workspace/two-pass',
+    orcaSessionId: `sha256_32:${sha32(targetAgyOrca)}`,
+    startMs: base + 10_000,
+    endMs: base + 60_000,
+  })
+  const twoPassSnap: RunSnapshot = {
+    run: { id: 'run_twopass', objective: 'Two-pass', created_at: base, updated_at: base + 120_000 },
+    tasks: [
+      { id: 't_early_h', run_id: 'run_twopass', task_title: 'Heuristic Early', status: 'completed', created_at: base + 10_000 },
+      { id: 't_late_e', run_id: 'run_twopass', task_title: 'Exact Late', status: 'completed', created_at: base + 15_000 },
+    ],
+    workers: [
+      { dispatchId: 'ctx_early_h', taskId: 't_early_h', runId: 'run_twopass', projection: { provider: { id: 'agy' }, workspace: { id: 'p::/workspace/two-pass' } } },
+      { dispatchId: 'ctx_late_e', taskId: 't_late_e', runId: 'run_twopass', projection: { provider: { id: 'agy' }, workspace: { id: 'p::/workspace/two-pass' } } },
+    ],
+    dispatchesByTask: new Map([
+      ['t_early_h', { id: 'ctx_early_h', task_id: 't_early_h', run_id: 'run_twopass', dispatched_at: base + 10_000, completed_at: base + 50_000 }],
+      ['t_late_e', { id: 'ctx_late_e', task_id: 't_late_e', run_id: 'run_twopass', assignee_orca_session_id: targetAgyOrca, dispatched_at: base + 15_000, completed_at: base + 60_000 }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+  const twoPassGraph = buildRunGraph(twoPassSnap, [exactAgyFile], new RuntimeTracker().snapshot(), 'all', base + 120_000)
+  const tpNodes = twoPassGraph.tree.children.flatMap((t) => t.children)
+  const earlyH = tpNodes.find((d) => d.id === 'disp:ctx_early_h')!
+  const lateE = tpNodes.find((d) => d.id === 'disp:ctx_late_e')!
+  assert.equal(lateE.confidence, 'exact')
+  assert.equal(lateE.usageAttribution?.status, 'attributed')
+  assert.equal(earlyH.confidence, 'unlinked')
+})
+
+// ============================================================================
+// I-06: Prompt & Skill examples pass strict MCP tool schemas; no legacy target/100% Exact
+// ============================================================================
+
+test('I-06: BEST_PRACTICE_PROMPT and standalone SKILL.md stay schema-valid against MCP_TOOLS', () => {
+  assert.ok(!BEST_PRACTICE_PROMPT.includes('100% Exact'), 'Should not overpromise 100% Exact linkage')
+  assert.ok(!BEST_PRACTICE_PROMPT.includes('target: "session:'), 'Should not use invalid target parameter for insight_retro')
+
+  const skillPath = path.resolve(process.cwd(), 'skills/orca-insighter/SKILL.md')
+  assert.ok(fs.existsSync(skillPath), 'Expected standalone skills/orca-insighter/SKILL.md to exist')
+  const skillText = fs.readFileSync(skillPath, 'utf8')
+  assert.ok(skillText.includes('name: orca-insighter'))
+  assert.ok(skillText.includes('insight_run'))
+  assert.ok(skillText.includes('insight_retro'))
+
+  // Validate JSON insight_retro examples in SKILL.md against insight_retro inputSchema
+  const retroTool = MCP_TOOLS.find((t) => t.name === 'insight_retro')!
+  const schemaProps = (retroTool.inputSchema as { properties: Record<string, { enum?: string[] }> }).properties
+  const jsonBlocks = [...skillText.matchAll(/```json\n([\s\S]*?)\n[ \t]*```/g)].map(
+    (m) => JSON.parse(m[1]) as Record<string, unknown>
+  )
+  const retroExamples = jsonBlocks.filter((b) => 'subjectType' in b)
+  assert.ok(retroExamples.length >= 2, 'Expected at least 2 insight_retro JSON examples in SKILL.md')
+  for (const ex of retroExamples) {
+    for (const [k, v] of Object.entries(ex)) {
+      assert.ok(k in schemaProps, `Invalid insight_retro property in SKILL.md example: ${k}`)
+      if (schemaProps[k].enum) {
+        assert.ok(schemaProps[k].enum!.includes(String(v)), `Invalid enum value for ${k}: ${v}`)
+      }
+    }
+  }
+})
+
+// ============================================================================
+// I-07, I-08, I-09 (P2): Context fields, open gate wait union, Git commit SHA dedup
+// ============================================================================
+
+test('I-07/I-08/I-09: exposes context compaction/truncation/coverage, open-gate wait union, and multi-worktree commit SHA deduplication', async () => {
+  // I-08: Open gate duration & overlapping wait union
+  const base = 1_700_500_000_000
+  const nowMs = base + 120_000
+  const snapGate: RunSnapshot = {
+    run: { id: 'run_gate', objective: 'Gate wait union', created_at: base, updated_at: nowMs },
+    tasks: [{ id: 'tg1', run_id: 'run_gate', task_title: 'Blocked', status: 'in_progress', created_at: base, completed_at: base + 60_000 }],
+    workers: [],
+    dispatchesByTask: new Map([
+      ['tg1', { id: 'ctx_g1', task_id: 'tg1', run_id: 'run_gate', dispatched_at: base, completed_at: base + 60_000 }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [
+      { id: 'gate_open', task_id: 'tg1', status: 'open', title: 'Approve deploy', created_at: base + 30_000, resolved_at: null },
+    ],
+    warnings: [],
+  }
+  const gGate = buildRunGraph(snapGate, [], new RuntimeTracker().snapshot(), 'all', nowMs)
+  assert.equal(gGate.gates[0].isOpen, true)
+  assert.equal(gGate.gates[0].openDurationMs, 90_000)
+  assert.equal(gGate.summary.waitBreakdown?.openGateCount, 1)
+  assert.equal(gGate.summary.waitBreakdown?.humanGateMs, 90_000)
+  assert.equal(gGate.summary.waitBreakdown?.workerWaitMs, 60_000)
+  // [0, 60s] U [30s, 120s] = [0, 120s] -> union=120s, overlap=30s
+  assert.equal(gGate.summary.waitBreakdown?.unionWaitMs, 120_000)
+  assert.equal(gGate.summary.waitBreakdown?.overlappingWaitMs, 30_000)
+  assert.equal(gGate.summary.waitBreakdown?.criticalPathKnown, false) // unlinked dispatch -> indeterminate critical path
+
+  // I-09: Multi-worktree shared commit SHA deduplication + committed/uncommitted split
+  const collector = new WorktreeSpaceCollector(async (_cmd, args) => {
+    const joined = args.join(' ')
+    if (joined.includes('rev-parse')) return { ok: true, stdout: 'true\n', stderr: '' }
+    if (joined.includes('log')) {
+      return {
+        ok: true,
+        stdout: 'COMMIT:abc123shared\n10\t2\tsrc/app.ts\n',
+        stderr: '',
+      }
+    }
+    if (joined.includes('diff --numstat')) {
+      return { ok: true, stdout: '4\t1\tsrc/wip.ts\n', stderr: '' }
+    }
+    if (joined.includes('diff --cached')) return { ok: true, stdout: '', stderr: '' }
+    if (joined.includes('status --porcelain')) return { ok: true, stdout: '', stderr: '' }
+    return { ok: true, stdout: '', stderr: '' }
+  })
+  const gitRes = await collector.measureWindowChanges(['/repo/wt1', '/repo/wt2'], {
+    sinceMs: base,
+    untilMs: nowMs,
+    includeUncommitted: true,
+    attributionHint: 'worktree_window',
+    force: true,
+  })
+  assert.equal(gitRes.commitsCount, 1)
+  assert.equal(gitRes.deduplicatedCommits, 1)
+  assert.equal(gitRes.committed?.insertions, 10)
+  assert.equal(gitRes.committed?.deletions, 2)
+  assert.equal(gitRes.uncommitted?.insertions, 8) // 4 in wt1 + 4 in wt2
+  assert.equal(gitRes.diffMode, 'cumulative_commits_plus_working_tree')
+
+  // I-07: Context breakdown distinguishes current vs peak vs cumulative input, compaction pre/post, Top-N truncation
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-i07-'))
+  try {
+    const filePath = path.join(tmp, 'codex-ctx.jsonl')
+    const toolEvents: string[] = []
+    for (let i = 1; i <= 8; i++) {
+      toolEvents.push(
+        JSON.stringify({
+          timestamp: new Date(base + i * 1000).toISOString(),
+          type: 'response_item',
+          payload: { type: 'function_call', call_id: `c${i}`, name: `tool_${i}`, arguments: '{"q":"hello"}' },
+        }),
+        JSON.stringify({
+          timestamp: new Date(base + i * 1000 + 200).toISOString(),
+          type: 'response_item',
+          payload: { type: 'function_call_output', call_id: `c${i}`, output: 'x'.repeat(200 * i) },
+        })
+      )
+    }
+    fs.writeFileSync(filePath, toolEvents.join('\n') + '\n', 'utf8')
+    const ctxFile = makeSessionFile({
+      sessionId: 'sess_i07_ctx',
+      provider: 'codex',
+      startMs: base,
+      endMs: base + 20_000,
+      requests: [
+        makeReq({ id: 'r1', provider: 'codex', sessionId: 'sess_i07_ctx', ts: base + 1000, inputTokens: 20_000, cacheReadTokens: 20_000, contextUsed: 80_000 }),
+        makeReq({ id: 'r2', provider: 'codex', sessionId: 'sess_i07_ctx', ts: base + 5000, inputTokens: 10_000, cacheReadTokens: 15_000, contextUsed: 35_000 }), // compaction drop!
+      ],
+    })
+    ctxFile.filePath = filePath
+    const breakdown = await analyzeSessionContext(ctxFile)
+    assert.ok(typeof breakdown.sampledAt === 'number')
+    assert.equal(breakdown.currentContextUsed, 35_000)
+    assert.equal(breakdown.peakContextUsed, 80_000)
+    assert.equal(breakdown.cumulativeInputTokens, 65_000)
+    assert.equal(breakdown.preCompactionPeak, 80_000)
+    assert.equal(breakdown.postCompactionLatest, 35_000)
+    assert.equal(breakdown.topToolsTruncated, true)
+    assert.equal(breakdown.totalToolsObserved, 8)
+    assert.equal(breakdown.signalCoverage?.toolErrorsSupported, false)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})

@@ -31,8 +31,13 @@ import { resolveSessionSignals } from './retro-signals'
 import { normalizeSemanticRole } from './semantic-meta'
 import { computeParallelism, type TimeInterval } from './time-utils'
 import type {
+  CoordinatorLinkDto,
+  CostAllocationBasis,
   DateRangePreset,
+  LinkCoverageDto,
   OverviewScope,
+  PricingCoverageStatus,
+  RetroAllocationSummaryDto,
   RetroBreakdownKey,
   RetroBreakdownRowDto,
   RetroBreakdownsDto,
@@ -82,9 +87,14 @@ export interface BuildRetroInput {
   files: readonly ParsedSessionFile[]
   graph?: RunGraphResponse | null
   linkCounts?: { exact: number; inferred: number; unlinked: number }
+  linkUnit?: 'session' | 'dispatch'
+  linkCoverage?: LinkCoverageDto
+  allocation?: RetroAllocationSummaryDto
+  allocationBasis?: CostAllocationBasis
+  coordinatorLink?: CoordinatorLinkDto
   sessionMetaById?: ReadonlyMap<string, SemanticMeta>
   sessionLiveStatuses?: ReadonlyMap<string, { state: string; updatedAt: number }>
-  extraRework?: { followUpCount: number; retryCount: number; gateCount: number; taskCount?: number; dispatchCount?: number; subagentCount?: number }
+  extraRework?: { followUpCount: number; retryCount: number; gateCount: number; taskCount?: number; dispatchCount?: number; subagentCount?: number; maxChainDepth?: number }
   pricing?: PricingEvalContext
   codeOutput?: RetroCodeOutputDto | null
   contextAnalyses?: readonly SessionContextBreakdownResponse[]
@@ -584,22 +594,23 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
 
   const para = computeParallelism(turnIntervals)
   const graphSummary = input.graph?.summary
+  const useAllocatedTiming = Boolean(input.allocation)
   const sumTurnActive = llmMs + toolMs
   const sumSessionWall = sessionEvals.reduce((a, s) => a + s.wallMs, 0)
-  const wallMs = graphSummary && graphSummary.wallMs > 0
+  const wallMs = !useAllocatedTiming && graphSummary && graphSummary.wallMs > 0
     ? graphSummary.wallMs
     : para.effectiveWallMs > 0
       ? Math.max(para.effectiveWallMs, sumTurnActive)
       : sumSessionWall
-  const activeMs = graphSummary && graphSummary.activeMs > 0
+  const activeMs = !useAllocatedTiming && graphSummary && graphSummary.activeMs > 0
     ? Math.min(wallMs, graphSummary.activeMs)
     : sumTurnActive > 0
       ? Math.min(wallMs, sumTurnActive)
       : Math.min(wallMs, sessionEvals.reduce((a, s) => a + s.activeMs, 0))
-  const waitMs = graphSummary && typeof graphSummary.waitMs === 'number'
+  const waitMs = !useAllocatedTiming && graphSummary && typeof graphSummary.waitMs === 'number'
     ? Math.max(0, graphSummary.waitMs)
     : Math.max(0, wallMs - activeMs)
-  const effectiveIdleMs = graphSummary && typeof graphSummary.idleMs === 'number'
+  const effectiveIdleMs = !useAllocatedTiming && graphSummary && typeof graphSummary.idleMs === 'number'
     ? Math.max(0, graphSummary.idleMs)
     : idleMs
   const waitRatioPct = wallMs > 0 ? round1((waitMs / wallMs) * 100) : null
@@ -607,6 +618,15 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
   const followUpCount = (graphSummary?.followUpCount ?? 0) + (input.extraRework?.followUpCount ?? 0)
   const retryCount = (graphSummary?.retryCount ?? 0) + (input.extraRework?.retryCount ?? 0)
   const reworkTotal = followUpCount + retryCount
+  const maxChainDepth = Math.max(graphSummary?.maxChainDepth ?? 0, input.extraRework?.maxChainDepth ?? 0)
+  const pricingStatus: PricingCoverageStatus =
+    requestCount === 0
+      ? 'not_applicable'
+      : matchedCostRequests === requestCount
+        ? 'full'
+        : matchedCostRequests > 0
+          ? 'partial'
+          : 'unavailable'
   const gateCount = (graphSummary?.gateCount ?? 0) + (input.extraRework?.gateCount ?? 0)
   const taskCount = graphSummary?.taskCount ?? input.extraRework?.taskCount ?? 0
   const dispatchCount = graphSummary?.dispatchCount ?? input.extraRework?.dispatchCount ?? 0
@@ -647,6 +667,10 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
     followUpCount,
     retryCount,
     reworkTotal,
+    maxChainDepth,
+    pricingStatus,
+    ...(graphSummary?.waitBreakdown ? { waitBreakdown: graphSummary.waitBreakdown } : {}),
+    ...(input.allocation ? { allocation: input.allocation } : {}),
     errorSessionCount,
     abortedCount,
     toolErrorCount,
@@ -776,39 +800,56 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
     const nonRunLanes = input.graph.timeline.lanes.filter((l) => l.kind !== 'run')
     const laneSource =
       primaryLanes.length > 0 ? primaryLanes : nonRunLanes.length > 0 ? nonRunLanes : input.graph.timeline.lanes
+    const sidByNodeId = new Map<string, string>()
+    for (const [sid, nid] of graphInfo.nodeIdBySessionId.entries()) {
+      if (!sidByNodeId.has(nid)) sidByNodeId.set(nid, sid)
+    }
+    const allocBilledLanes = new Set<string>()
     for (const lane of laneSource) {
+      const laneSid = sidByNodeId.get(lane.nodeId) ?? null
+      const allocEv = useAllocatedTiming && laneSid ? evalBySid.get(laneSid) : undefined
+      const useAllocForLane = Boolean(allocEv && laneSid && !allocBilledLanes.has(laneSid))
+      if (useAllocForLane && laneSid) allocBilledLanes.add(laneSid)
       const bAcc = makeAcc(lane.nodeId, lane.title, {
         sublabel: lane.meta?.role ?? (lane.model || lane.groupAgent),
         provider: lane.provider ?? null,
         nodeId: lane.nodeId,
-        sessionId: null,
+        sessionId: laneSid,
       })
       bAcc.count = 1
       bAcc.dispatches = lane.kind === 'dispatch' ? 1 : 0
       bAcc.reworkCount = lane.reworkCount
-      bAcc.tokens = lane.tokens
-      bAcc.activeMs = lane.activeMs
-      bAcc.wallMs = lane.wallMs
-      bAcc.waitMs = lane.waitMs
+      bAcc.tokens = useAllocForLane ? allocEv!.tokens : lane.tokens
+      bAcc.activeMs = useAllocForLane ? allocEv!.activeMs : lane.activeMs
+      bAcc.wallMs = useAllocForLane ? allocEv!.wallMs : lane.wallMs
+      bAcc.waitMs = useAllocForLane ? allocEv!.waitMs : lane.waitMs
+      if (useAllocForLane && allocEv!.costUsd !== null) {
+        bAcc.costUsd = allocEv!.costUsd
+        bAcc.hasMatchedCost = true
+      }
       bottleneckMap.set(lane.nodeId, bAcc)
     }
 
     const billedSids = new Set<string>()
     for (const d of graphInfo.dispatches) {
       const ev = d.sessionId ? evalBySid.get(d.sessionId) : undefined
+      const canBill = Boolean(d.sessionId && ev && !billedSids.has(d.sessionId))
+      const useAllocForDisp = Boolean(useAllocatedTiming && canBill && ev)
       let attrCost: number | null = null
-      if (d.sessionId && ev && ev.costUsd !== null && d.tokens > 0 && !billedSids.has(d.sessionId)) {
+      if (canBill && ev && ev.costUsd !== null && (useAllocatedTiming ? ev.tokens > 0 : d.tokens > 0)) {
         attrCost = ev.costUsd
+        billedSids.add(d.sessionId!)
+      } else if (useAllocForDisp && d.sessionId) {
         billedSids.add(d.sessionId)
       }
       addSemanticItem(d.meta ?? ev?.meta ?? null, {
         provider: d.provider ?? ev?.file.provider ?? null,
         model: d.model ?? (ev?.file.session.models[ev.file.session.models.length - 1] ?? null),
-        tokens: d.tokens,
+        tokens: useAllocForDisp ? ev!.tokens : d.tokens,
         costUsd: attrCost,
-        activeMs: d.activeMs,
-        wallMs: d.wallMs,
-        waitMs: d.waitMs,
+        activeMs: useAllocForDisp ? ev!.activeMs : d.activeMs,
+        wallMs: useAllocForDisp ? ev!.wallMs : d.wallMs,
+        waitMs: useAllocForDisp ? ev!.waitMs : d.waitMs,
         reworkCount: d.isFollowUp || d.isRetry ? 1 : 0,
         isDispatch: true,
         nodeId: d.id,
@@ -1325,16 +1366,16 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
       id: 'rework_errors.rework',
       dimension: 'rework_errors',
       severity: crit ? 'critical' : 'warn',
-      title: isZh ? '返修与重试次数偏高' : 'Elevated rework and retry count',
+      title: isZh ? '续派与重试次数偏高' : 'Elevated follow-up and retry count',
       detail: isZh
-        ? `累计返修 followUp ${followUpCount} 次 + 重试 retry ${retryCount} 次（共 ${reworkTotal} 次，参考门槛 <${thr} 次）。`
-        : `${followUpCount} follow-up(s) and ${retryCount} retry/retries (${reworkTotal} total rework events, threshold <${thr}).`,
+        ? `续派 followUp ${followUpCount} 次 + 重试 retry ${retryCount} 次（共 ${reworkTotal} 次，最大链深 ${maxChainDepth}，参考门槛 <${thr} 次）。`
+        : `${followUpCount} follow-up(s) and ${retryCount} retry/retries (${reworkTotal} total events, max chain depth ${maxChainDepth}, threshold <${thr}).`,
       impactText: `${reworkTotal}x`,
       metricValue: reworkTotal,
       thresholdValue: thr,
       suggestion: isZh
-        ? '在派工 spec 中前置明确验收标准与回归测试命令，减少审查后的反复返修。'
-        : 'Include explicit acceptance criteria and targeted verification commands in task specs to cut rework loops.',
+        ? '前置验收标准与审查清单，检查高频追问或重试节点是否因需求模糊、工具失败或上下文截断导致。'
+        : 'Clarify acceptance criteria upfront and inspect high-follow-up or retry nodes for unclear specs, tool failures, or context limits.',
       evidence: reworkLanes,
     })
   }
@@ -1456,6 +1497,11 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
       DIM_ORDER[a.dimension] - DIM_ORDER[b.dimension]
   )
 
+  const resolvedLinkUnit: 'session' | 'dispatch' =
+    input.linkUnit ?? (input.subjectType === 'run' && input.graph ? 'dispatch' : 'session')
+  const resolvedCoordLink = input.coordinatorLink ?? input.graph?.run.coordinatorLink
+  const resolvedAllocBasis = input.allocationBasis ?? input.allocation?.basis
+
   const subject: RetroSubjectDto = {
     type: input.subjectType,
     id: input.subjectId,
@@ -1471,6 +1517,10 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
       inferred: linkCounts.inferred,
       unlinked: linkCounts.unlinked,
     },
+    linkUnit: resolvedLinkUnit,
+    ...(input.linkCoverage ? { linkCoverage: input.linkCoverage } : {}),
+    ...(resolvedAllocBasis ? { allocationBasis: resolvedAllocBasis } : {}),
+    ...(resolvedCoordLink ? { coordinatorLink: resolvedCoordLink } : {}),
     confidenceNote,
   }
 

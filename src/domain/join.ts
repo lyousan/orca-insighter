@@ -11,7 +11,8 @@
  * Ensures zero `undefined` own keys on every DTO returned to Orca IPC.
  */
 import crypto from 'node:crypto'
-import { deriveTurnsFromRequests, normalizeWorktreePath, resolveSessionStatus, STEP_DELTA_CAP_MS } from './metrics'
+import { deriveTurnsFromRequests, normalizeWorktreePath, resolveSessionStatus, STEP_DELTA_CAP_MS, type PricingEvalContext } from './metrics'
+import { getBuiltinPricingIndex, matchModelPricing, type PricingMatchResult } from './pricing'
 import type {
   AgentProvider,
   DispatchNode,
@@ -30,22 +31,37 @@ import {
   type TimeInterval,
 } from './time-utils'
 import type {
+  CoordinatorLinkDto,
   GateDto,
+  IdentityLinkStatus,
+  LinkEvidenceDto,
+  NodeLiveState,
+  PricingCoverageStatus,
+  RunFlowEventDto,
   RunGraphResponse,
   RunSource,
   RunSummary,
   TimelineLane,
   TimelineSegment,
   TreeNodeDto,
+  UsageAttributionDto,
+  WaitBreakdownDto,
 } from '../protocol'
 import type { RawRun, RawWorker, RunSnapshot } from '../worker/collectors/orca-cli'
+import { formatFriendlyAction } from '../worker/collectors/parsers/invocations'
 import { parseTimestampMs } from '../worker/collectors/parsers/jsonl-stream'
 import { normalizePiParentSessionId } from '../worker/collectors/parsers/pi'
 import type { RuntimeBindingsSnapshot, StatusInterval } from '../worker/store/runtime-tracker'
 
 const WINDOW_PAD_MS = 300_000 // ±5 min overlap slack for heuristic matching
+const HEURISTIC_CONFLICT_DELTA_MS = 15_000 // Concurrent candidates starting within 15s are flagged ambiguous
 const MAX_SEGMENTS_PER_LANE = 40
 const SAME_KIND_TOUCH_MERGE_MS = 2_000
+const MAX_RUN_FLOW_EVENTS = 40
+const LIVE_WORKING_OPEN_TURN_WINDOW_MS = 120_000
+const LIVE_STATUS_FRESH_MS = 300_000
+const LIVE_PARKED_WINDOW_MS = 24 * 3_600_000
+const ACTIVE_HANDOFF_RECENCY_MS = 90_000
 export const SESSION_RUN_PREFIX = 'session:'
 
 export function isSessionRunId(runId: string): boolean {
@@ -411,6 +427,8 @@ function collectTimelineLanes(
       if (node.provider) lane.provider = node.provider
       if (node.model) lane.model = node.model
       if (node.meta) lane.meta = node.meta
+      if (typeof node.chainDepth === 'number') lane.chainDepth = node.chainDepth
+      if (node.usageAttribution) lane.usageAttribution = node.usageAttribution
       lanes.push(lane)
 
       nextEnclosing = node.id
@@ -662,10 +680,27 @@ function worstOrBestConfidence(children: readonly TreeNodeDto[]): LinkConfidence
 
 interface SessionLookup {
   bySessionId: Map<string, ParsedSessionFile>
+  byOrcaSessionId: Map<string, ParsedSessionFile>
   byAgyHash: Map<string, ParsedSessionFile[]>
   childrenByParentId: Map<string, ParsedSessionFile[]>
   parentIdBySessionId: Map<string, string>
   allFiles: readonly ParsedSessionFile[]
+}
+
+function evaluateFilePricingStatus(
+  file: ParsedSessionFile,
+  pricing: PricingEvalContext | undefined,
+  getMatch: (model: string | null) => PricingMatchResult
+): PricingCoverageStatus {
+  if (file.requests.length === 0) return 'not_applicable'
+  void pricing
+  let matched = 0
+  for (const r of file.requests) {
+    if (getMatch(r.model).entry) matched++
+  }
+  if (matched === file.requests.length) return 'full'
+  if (matched > 0) return 'partial'
+  return 'unavailable'
 }
 
 export function resolveNormalizedParentId(
@@ -678,8 +713,11 @@ export function resolveNormalizedParentId(
   return resolved && resolved !== file.session.sessionId ? resolved : null
 }
 
-function buildSessionLookup(files: readonly ParsedSessionFile[]): SessionLookup {
+export type { SessionLookup }
+
+export function buildSessionLookup(files: readonly ParsedSessionFile[]): SessionLookup {
   const bySessionId = new Map<string, ParsedSessionFile>()
+  const byOrcaSessionId = new Map<string, ParsedSessionFile>()
   const byFilePath = new Map<string, ParsedSessionFile>()
   const byAgyHash = new Map<string, ParsedSessionFile[]>()
   const childrenByParentId = new Map<string, ParsedSessionFile[]>()
@@ -690,6 +728,12 @@ function buildSessionLookup(files: readonly ParsedSessionFile[]): SessionLookup 
     const existing = bySessionId.get(f.session.sessionId)
     if (!existing || f.requests.length > existing.requests.length) {
       bySessionId.set(f.session.sessionId, f)
+    }
+    if (f.session.orcaSessionId && !f.session.orcaSessionId.startsWith('sha256_32:')) {
+      const prevOrca = byOrcaSessionId.get(f.session.orcaSessionId)
+      if (!prevOrca || f.requests.length > prevOrca.requests.length) {
+        byOrcaSessionId.set(f.session.orcaSessionId, f)
+      }
     }
     if (f.provider === 'agy' && f.session.orcaSessionId?.startsWith('sha256_32:')) {
       const hash = f.session.orcaSessionId.slice('sha256_32:'.length)
@@ -713,7 +757,7 @@ function buildSessionLookup(files: readonly ParsedSessionFile[]): SessionLookup 
     }
     arr.push(f)
   }
-  return { bySessionId, byAgyHash, childrenByParentId, parentIdBySessionId, allFiles: files }
+  return { bySessionId, byOrcaSessionId, byAgyHash, childrenByParentId, parentIdBySessionId, allFiles: files }
 }
 
 function pickPrimaryAgyFile(
@@ -941,14 +985,32 @@ export function mergeRunSummaries(
     .map((entry) => entry.run)
 }
 
+export interface BuildRunGraphOptions {
+  pricing?: PricingEvalContext
+  lookup?: SessionLookup
+}
+
 export function buildRunGraph(
   snapshot: RunSnapshot,
   files: readonly ParsedSessionFile[],
   bindings: RuntimeBindingsSnapshot,
   confidenceFilter: LinkConfidence | 'all' | readonly LinkConfidence[] = 'all',
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  opts?: BuildRunGraphOptions
 ): RunGraphResponse {
-  const lookup = buildSessionLookup(files)
+  const lookup = opts?.lookup ?? buildSessionLookup(files)
+  const pricingIndex = opts?.pricing?.index ?? getBuiltinPricingIndex()
+  const pricingOverrides = opts?.pricing?.overrides ?? []
+  const pricingMatchCache = new Map<string, PricingMatchResult>()
+  const getPricingMatch = (model: string | null): PricingMatchResult => {
+    const key = model ?? ''
+    let m = pricingMatchCache.get(key)
+    if (!m) {
+      m = matchModelPricing(model, pricingIndex, pricingOverrides)
+      pricingMatchCache.set(key, m)
+    }
+    return m
+  }
   const edges: RelationEdge[] = []
   const warnings = [...snapshot.warnings]
 
@@ -964,18 +1026,92 @@ export function buildRunGraph(
     arr.push(w)
   }
 
-  // Build chain map for rework counts & anti-double-count chain grouping
-  const chainLinks = new Map<string, { followUpOf: string | null; retryOf: string | null }>()
+  // Collect all unique dispatch records across tasks and workers (deduped by dispatchId)
+  // so multi-dispatch tasks (e.g. retries) are all included in chainLinks and never duplicated on replay.
+  interface NormalizedDispatchSpec {
+    taskId: string
+    dispatchId: string
+    worker: RawWorker | null
+    detail: import('../worker/collectors/orca-cli').RawDispatchDetail | null
+    workerDetail: import('../worker/collectors/orca-cli').RawWorkerDetail | null
+    followUpOf: string | null
+    retryOf: string | null
+    startedAt: number | null
+    endedAt: number | null
+    wsPath: string | null
+    providerHint: AgentProvider | null
+  }
+
+  const dispatchesByTaskId = new Map<string, NormalizedDispatchSpec[]>()
+  const seenDispatchIds = new Set<string>()
+  const allDispatchSpecs: NormalizedDispatchSpec[] = []
+
   for (const task of snapshot.tasks) {
-    const d = snapshot.dispatchesByTask.get(task.id)
+    const dDetail = snapshot.dispatchesByTask.get(task.id) ?? null
     const tWorkers = workersByTask.get(task.id) ?? []
-    const primaryW = tWorkers[0]
-    const did = d?.id ?? primaryW?.dispatchId
-    if (!did) continue
-    const wd = snapshot.workerDetailsByDispatch.get(did)
-    chainLinks.set(did, {
-      followUpOf: d?.follow_up_of_dispatch_id ?? wd?.followUpOf ?? null,
-      retryOf: d?.retry_of_dispatch_id ?? null,
+    const taskCreatedMs = parseTimestampMs(task.created_at)
+    const taskCompletedMs = parseTimestampMs(task.completed_at)
+    const rawEntries: Array<{
+      dispatchId: string
+      worker: RawWorker | null
+      detail: import('../worker/collectors/orca-cli').RawDispatchDetail | null
+    }> = []
+    if (dDetail) {
+      rawEntries.push({
+        dispatchId: dDetail.id,
+        worker: workerByDispatch.get(dDetail.id) ?? tWorkers[0] ?? null,
+        detail: dDetail,
+      })
+      for (const w of tWorkers) {
+        if (w.dispatchId !== dDetail.id) {
+          rawEntries.push({ dispatchId: w.dispatchId, worker: w, detail: null })
+        }
+      }
+    } else {
+      for (const w of tWorkers) {
+        rawEntries.push({ dispatchId: w.dispatchId, worker: w, detail: null })
+      }
+    }
+
+    const specs: NormalizedDispatchSpec[] = []
+    for (const entry of rawEntries) {
+      if (seenDispatchIds.has(entry.dispatchId)) continue
+      seenDispatchIds.add(entry.dispatchId)
+      const wd = snapshot.workerDetailsByDispatch.get(entry.dispatchId) ?? null
+      const followUpOf = entry.detail?.follow_up_of_dispatch_id ?? wd?.followUpOf ?? null
+      const retryOf = entry.detail?.retry_of_dispatch_id ?? null
+      const wsPath =
+        workspacePathFromProjection(entry.worker?.projection?.workspace?.id) ??
+        normalizeWorktreePath(wd?.workspace) ??
+        null
+      const providerHint = normalizeProvider(entry.worker?.projection?.provider?.id)
+      const dStart = parseTimestampMs(entry.detail?.dispatched_at ?? entry.detail?.created_at) ?? taskCreatedMs
+      const dEnd = parseTimestampMs(entry.detail?.completed_at) ?? taskCompletedMs ?? null
+      const spec: NormalizedDispatchSpec = {
+        taskId: task.id,
+        dispatchId: entry.dispatchId,
+        worker: entry.worker,
+        detail: entry.detail,
+        workerDetail: wd,
+        followUpOf,
+        retryOf,
+        startedAt: dStart,
+        endedAt: dEnd,
+        wsPath,
+        providerHint,
+      }
+      specs.push(spec)
+      allDispatchSpecs.push(spec)
+    }
+    dispatchesByTaskId.set(task.id, specs)
+  }
+
+  // Build chain map across ALL unique dispatches
+  const chainLinks = new Map<string, { followUpOf: string | null; retryOf: string | null }>()
+  for (const spec of allDispatchSpecs) {
+    chainLinks.set(spec.dispatchId, {
+      followUpOf: spec.followUpOf,
+      retryOf: spec.retryOf,
     })
   }
   const reworkCounts = buildReworkChainMap(chainLinks)
@@ -988,9 +1124,10 @@ export function buildRunGraph(
 
   // Anti-double-count claim registries:
   // - claimedSessions: sessionFilePath -> rootChainId (for heuristic ownership)
-  // - attributedSessionFiles: Run-wide set so a session reused across follow-up tasks is only summed once
+  // - primaryNodeBySessionFile: canonical primary node ID per session filePath (order-independent!)
   const claimedSessions = new Map<string, string>()
   const attributedSessionFiles = new Set<string>()
+  const primaryNodeBySessionFile = new Map<string, string>()
   const metricsCache = new Map<string, SessionMetrics>()
   const getMetrics = (f: ParsedSessionFile): SessionMetrics => {
     let m = metricsCache.get(f.filePath)
@@ -1001,18 +1138,32 @@ export function buildRunGraph(
     return m
   }
 
-  const gateDtos: GateDto[] = snapshot.gates.map((g, i) => ({
-    id: g.id ?? g.gate_id ?? `gate_${i}`,
-    taskId: g.task_id ?? g.taskId ?? null,
-    status: g.status ?? 'unknown',
-    title: g.title ?? g.question ?? 'Decision Gate',
-    createdAt: parseTimestampMs(g.created_at),
-    resolvedAt: parseTimestampMs(g.resolved_at),
-  }))
+  const gateDtos: GateDto[] = snapshot.gates.map((g, i) => {
+    const status = g.status ?? 'unknown'
+    const createdAt = parseTimestampMs(g.created_at)
+    const resolvedAt = parseTimestampMs(g.resolved_at)
+    const isOpen =
+      resolvedAt === null && !/resolved|closed|approved|rejected|cancelled|done/i.test(status)
+    const openDurationMs =
+      createdAt !== null
+        ? Math.max(0, Math.round((resolvedAt ?? nowMs) - createdAt))
+        : null
+    return {
+      id: g.id ?? g.gate_id ?? `gate_${i}`,
+      taskId: g.task_id ?? g.taskId ?? null,
+      status,
+      title: g.title ?? g.question ?? 'Decision Gate',
+      createdAt,
+      resolvedAt,
+      openDurationMs,
+      isOpen,
+    }
+  })
 
   let subagentCount = 0
   let followUpCount = 0
   let retryCount = 0
+  let maxChainDepth = 0
   const dispatchCounts = { exact: 0, inferred: 0, unlinked: 0 }
   const laneOwnData = new Map<string, LaneOwnData>()
   const nodeIntervals = new Map<string, NodeIntervals>()
@@ -1029,6 +1180,18 @@ export function buildRunGraph(
     },
   }
 
+  interface LinkedSessionResult {
+    file: ParsedSessionFile | null
+    confidence: LinkConfidence
+    linkSource: DispatchNode['linkSource']
+    linkedSessionId: string | null
+    status: IdentityLinkStatus
+    reason: string
+    missingReason: string | null
+    candidateCount: number
+    conflictCandidates?: string[]
+  }
+
   function linkDispatchSession(
     dispatchId: string,
     terminalHandle: string | null,
@@ -1037,69 +1200,97 @@ export function buildRunGraph(
     wsPath: string | null,
     providerHint: AgentProvider | null,
     startedAt: number | null,
-    endedAt: number | null
-  ): {
-    file: ParsedSessionFile | null
-    confidence: LinkConfidence
-    linkSource: DispatchNode['linkSource']
-    linkedSessionId: string | null
-  } {
+    endedAt: number | null,
+    mode: 'exact' | 'heuristic'
+  ): LinkedSessionResult | null {
     const chainRoot = rootChainId(dispatchId, chainLinks)
     const canClaim = (f: ParsedSessionFile) => {
       const owner = claimedSessions.get(f.filePath)
       return !owner || owner === chainRoot
     }
 
-    // Layer 1: hook_prompt binding (dispatchId -> sessionId, then terminal/pane -> sessionId)
-    const exactBinding = bindings.dispatchToSession.get(dispatchId)
-    if (exactBinding) {
-      const f = lookup.bySessionId.get(exactBinding.sessionId) ?? null
-      if (f) claimedSessions.set(f.filePath, chainRoot)
-      return { file: f, confidence: 'exact', linkSource: 'hook_prompt', linkedSessionId: exactBinding.sessionId }
-    }
-    const termSid =
-      (terminalHandle ? bindings.terminalToSession.get(terminalHandle) : undefined) ??
-      (paneKey ? bindings.paneToSession.get(paneKey) : undefined)
-    if (termSid) {
-      const f = lookup.bySessionId.get(termSid) ?? null
-      if (f) claimedSessions.set(f.filePath, chainRoot)
-      return { file: f, confidence: 'exact', linkSource: 'hook_prompt', linkedSessionId: termSid }
-    }
+    if (mode === 'exact') {
+      // Layer 1: hook_prompt binding (dispatchId -> sessionId, then terminal/pane -> sessionId)
+      const exactBinding = bindings.dispatchToSession.get(dispatchId)
+      if (exactBinding) {
+        const f = lookup.bySessionId.get(exactBinding.sessionId) ?? null
+        if (f) claimedSessions.set(f.filePath, chainRoot)
+        return {
+          file: f,
+          confidence: 'exact',
+          linkSource: 'hook_prompt',
+          linkedSessionId: exactBinding.sessionId,
+          status: 'bound_exact',
+          reason: 'live_hook_dispatch_binding',
+          missingReason: f ? null : 'bound_session_log_not_indexed',
+          candidateCount: 1,
+        }
+      }
+      const termSid =
+        (terminalHandle ? bindings.terminalToSession.get(terminalHandle) : undefined) ??
+        (paneKey ? bindings.paneToSession.get(paneKey) : undefined)
+      if (termSid) {
+        const f = lookup.bySessionId.get(termSid) ?? null
+        if (f) claimedSessions.set(f.filePath, chainRoot)
+        return {
+          file: f,
+          confidence: 'exact',
+          linkSource: 'hook_prompt',
+          linkedSessionId: termSid,
+          status: 'bound_exact',
+          reason: terminalHandle && bindings.terminalToSession.has(terminalHandle)
+            ? 'live_hook_terminal_binding'
+            : 'live_hook_pane_binding',
+          missingReason: f ? null : 'bound_session_log_not_indexed',
+          candidateCount: 1,
+        }
+      }
 
-    // Layer 1b (Phase 0 discovery): Agy directory hash === sha256(assignee_orca_session_id).slice(0, 32)
-    if (assigneeOrcaSessionId) {
-      const hash = sha256Prefix32(assigneeOrcaSessionId)
-      const agyCands = lookup.byAgyHash.get(hash)
-      if (agyCands && agyCands.length > 0) {
-        const picked = pickPrimaryAgyFile(agyCands, { startedAt, endedAt })
-        claimedSessions.set(picked.filePath, chainRoot)
-        return {
-          file: picked,
-          confidence: 'exact',
-          linkSource: 'agy_sha256',
-          linkedSessionId: picked.session.sessionId,
+      // Layer 1b (Phase 0 discovery): Agy directory hash === sha256(assignee_orca_session_id).slice(0, 32)
+      if (assigneeOrcaSessionId) {
+        const hash = sha256Prefix32(assigneeOrcaSessionId)
+        const agyCands = lookup.byAgyHash.get(hash)
+        if (agyCands && agyCands.length > 0) {
+          const picked = pickPrimaryAgyFile(agyCands, { startedAt, endedAt })
+          claimedSessions.set(picked.filePath, chainRoot)
+          return {
+            file: picked,
+            confidence: 'exact',
+            linkSource: 'agy_sha256',
+            linkedSessionId: picked.session.sessionId,
+            status: 'bound_exact',
+            reason: 'agy_sha256_assignee_session_hash',
+            missingReason: null,
+            candidateCount: agyCands.length,
+          }
+        }
+        // Layer 1c: Direct sessionId or recorded orcaSessionId match (works for Codex/Pi/Agy when native log carries Orca ID)
+        const direct = lookup.bySessionId.get(assigneeOrcaSessionId) ?? lookup.byOrcaSessionId.get(assigneeOrcaSessionId)
+        if (direct) {
+          claimedSessions.set(direct.filePath, chainRoot)
+          return {
+            file: direct,
+            confidence: 'exact',
+            linkSource: 'env_or_meta',
+            linkedSessionId: direct.session.sessionId,
+            status: 'bound_exact',
+            reason: lookup.bySessionId.has(assigneeOrcaSessionId)
+              ? 'direct_assignee_session_id'
+              : 'recorded_orca_session_id',
+            missingReason: null,
+            candidateCount: 1,
+          }
         }
       }
-      // Layer 1c: Direct sessionId match
-      const direct = lookup.bySessionId.get(assigneeOrcaSessionId)
-      if (direct) {
-        claimedSessions.set(direct.filePath, chainRoot)
-        return {
-          file: direct,
-          confidence: 'exact',
-          linkSource: 'env_or_meta',
-          linkedSessionId: direct.session.sessionId,
-        }
-      }
+      return null
     }
 
     // Layer 3 fallback (historical): workspace + provider (if known) + time window overlap
+    // Note: title & semantic meta are NEVER used to bind identity; they only supply roleEvidence.
     if (wsPath) {
       const wStart = startedAt ?? null
       const wEnd = endedAt ?? (wStart !== null ? wStart + 3_600_000 : null)
-      let bestFile: ParsedSessionFile | null = null
-      let bestIsRoot = false
-      let bestDist = Infinity
+      const candidates: Array<{ file: ParsedSessionFile; isRoot: boolean; dist: number }> = []
       for (const f of lookup.allFiles) {
         if (providerHint && f.provider !== providerHint) continue
         if (!canClaim(f)) continue
@@ -1111,32 +1302,121 @@ export function buildRunGraph(
         if (wStart !== null && wEnd !== null) {
           if (sEnd < wStart - WINDOW_PAD_MS || sStart > wEnd + WINDOW_PAD_MS) continue
           const dist = Math.abs(sStart - wStart)
-          if (
-            bestFile === null ||
-            (isRoot && !bestIsRoot) ||
-            (isRoot === bestIsRoot && dist < bestDist)
-          ) {
-            bestFile = f
-            bestIsRoot = isRoot
-            bestDist = dist
-          }
-        } else if (bestFile === null || (isRoot && !bestIsRoot)) {
-          bestFile = f
-          bestIsRoot = isRoot
+          candidates.push({ file: f, isRoot, dist })
+        } else {
+          candidates.push({ file: f, isRoot, dist: 0 })
         }
       }
-      if (bestFile) {
-        claimedSessions.set(bestFile.filePath, chainRoot)
+      if (candidates.length > 0) {
+        candidates.sort(
+          (a, b) =>
+            (b.isRoot ? 1 : 0) - (a.isRoot ? 1 : 0) ||
+            a.dist - b.dist ||
+            a.file.session.sessionId.localeCompare(b.file.session.sessionId)
+        )
+        const best = candidates[0]
+        const competing = candidates.filter(
+          (c) =>
+            c.file.session.sessionId !== best.file.session.sessionId &&
+            c.isRoot === best.isRoot &&
+            Math.abs(c.dist - best.dist) <= HEURISTIC_CONFLICT_DELTA_MS
+        )
+        const isAmbiguous = competing.length > 0
+        claimedSessions.set(best.file.filePath, chainRoot)
+        const conflictIds = isAmbiguous
+          ? [best.file.session.sessionId, ...competing.map((c) => c.file.session.sessionId)].slice(0, 6)
+          : undefined
+        if (isAmbiguous) {
+          warnings.push(
+            `Dispatch ${dispatchId}: ${competing.length + 1} concurrent ${providerHint ?? best.file.provider} session candidates matched in ${shortWorkspaceLabel(wsPath)}; identity remains ambiguous (${conflictIds!.join(', ')}).`
+          )
+        }
         return {
-          file: bestFile,
+          file: best.file,
           confidence: 'inferred',
           linkSource: 'heuristic',
-          linkedSessionId: bestFile.session.sessionId,
+          linkedSessionId: best.file.session.sessionId,
+          status: isAmbiguous ? 'ambiguous' : 'inferred',
+          reason: isAmbiguous
+            ? 'heuristic_multiple_concurrent_candidates'
+            : 'heuristic_workspace_provider_time_window',
+          missingReason:
+            providerHint === 'codex'
+              ? 'codex_historical_lacks_native_orca_session_id_binding'
+              : 'no_live_hook_or_native_session_id_binding',
+          candidateCount: candidates.length,
+          ...(conflictIds ? { conflictCandidates: conflictIds } : {}),
         }
       }
     }
 
-    return { file: null, confidence: 'unlinked', linkSource: 'none', linkedSessionId: null }
+    const missingReason = !wsPath
+      ? 'missing_workspace_and_session_binding'
+      : providerHint === 'codex'
+        ? 'codex_historical_no_matching_session_in_window'
+        : 'no_matching_session_in_workspace_window'
+    return {
+      file: null,
+      confidence: 'unlinked',
+      linkSource: 'none',
+      linkedSessionId: null,
+      status: 'unlinked',
+      reason: 'unlinked',
+      missingReason,
+      candidateCount: 0,
+    }
+  }
+
+  // Deterministic pre-pass: sort all unique dispatches chronologically (startedAt asc, primary before follow-up/retry, dispatchId asc)
+  // so session claiming and shared-session primary attribution NEVER depend on snapshot.tasks ordering!
+  const chronologicalSpecs = [...allDispatchSpecs].sort((a, b) => {
+    const aStart = a.startedAt ?? Number.MAX_SAFE_INTEGER
+    const bStart = b.startedAt ?? Number.MAX_SAFE_INTEGER
+    if (aStart !== bStart) return aStart - bStart
+    const aIsFollow = a.followUpOf || a.retryOf ? 1 : 0
+    const bIsFollow = b.followUpOf || b.retryOf ? 1 : 0
+    if (aIsFollow !== bIsFollow) return aIsFollow - bIsFollow
+    return a.dispatchId.localeCompare(b.dispatchId)
+  })
+
+  const linkedByDispatchId = new Map<string, LinkedSessionResult>()
+  // Pass 1: Bind all exact matches first so a heuristic dispatch can never steal an exact dispatch's session.
+  for (const spec of chronologicalSpecs) {
+    const exact = linkDispatchSession(
+      spec.dispatchId,
+      spec.worker?.agentTerminalHandle ?? null,
+      spec.detail?.assignee_pane_key ?? null,
+      spec.detail?.assignee_orca_session_id ?? null,
+      spec.wsPath,
+      spec.providerHint,
+      spec.startedAt,
+      spec.endedAt,
+      'exact'
+    )
+    if (!exact) continue
+    linkedByDispatchId.set(spec.dispatchId, exact)
+    if (exact.file && !primaryNodeBySessionFile.has(exact.file.filePath)) {
+      primaryNodeBySessionFile.set(exact.file.filePath, `disp:${spec.dispatchId}`)
+    }
+  }
+  // Pass 2: Fall back to heuristic matching only for remaining dispatches.
+  for (const spec of chronologicalSpecs) {
+    if (linkedByDispatchId.has(spec.dispatchId)) continue
+    const linked = linkDispatchSession(
+      spec.dispatchId,
+      spec.worker?.agentTerminalHandle ?? null,
+      spec.detail?.assignee_pane_key ?? null,
+      spec.detail?.assignee_orca_session_id ?? null,
+      spec.wsPath,
+      spec.providerHint,
+      spec.startedAt,
+      spec.endedAt,
+      'heuristic'
+    )!
+    linkedByDispatchId.set(spec.dispatchId, linked)
+    if (linked.file && !primaryNodeBySessionFile.has(linked.file.filePath)) {
+      primaryNodeBySessionFile.set(linked.file.filePath, `disp:${spec.dispatchId}`)
+    }
   }
 
   // Build Task -> Dispatch nodes
@@ -1159,33 +1439,24 @@ export function buildRunGraph(
       edges.push({ from: `task:${depId}`, to: `task:${taskId}`, type: 'dep', confidence: 'exact' })
     }
 
-    const dDetail = snapshot.dispatchesByTask.get(taskId)
-    const tWorkers = workersByTask.get(taskId) ?? []
-    const dispatchEntries: Array<{ dispatchId: string; worker: RawWorker | null }> = []
-    if (dDetail) {
-      dispatchEntries.push({ dispatchId: dDetail.id, worker: workerByDispatch.get(dDetail.id) ?? tWorkers[0] ?? null })
-      for (const w of tWorkers) {
-        if (w.dispatchId !== dDetail.id) dispatchEntries.push({ dispatchId: w.dispatchId, worker: w })
-      }
-    } else {
-      for (const w of tWorkers) dispatchEntries.push({ dispatchId: w.dispatchId, worker: w })
-    }
-
+    const dispatchSpecs = dispatchesByTaskId.get(taskId) ?? []
     const dispatchNodes: TreeNodeDto[] = []
-    for (const entry of dispatchEntries) {
-      const did = entry.dispatchId
-      const w = entry.worker
-      const wd = snapshot.workerDetailsByDispatch.get(did)
-      const followUpOf = dDetail?.follow_up_of_dispatch_id ?? wd?.followUpOf ?? null
-      const retryOf = dDetail?.retry_of_dispatch_id ?? null
-      const reworkCount = reworkCounts.get(did) ?? 0
+    for (const spec of dispatchSpecs) {
+      const did = spec.dispatchId
+      const w = spec.worker
+      const dDetail = spec.detail
+      const wd = spec.workerDetail
+      const followUpOf = spec.followUpOf
+      const retryOf = spec.retryOf
+      const chainDepth = reworkCounts.get(did) ?? 0
+      if (chainDepth > maxChainDepth) maxChainDepth = chainDepth
       if (followUpOf) {
         followUpCount++
         edges.push({ from: `disp:${followUpOf}`, to: `disp:${did}`, type: 'follow_up', confidence: 'exact' })
       }
       if (retryOf) {
         retryCount++
-        edges.push({ from: `disp:${retryOf}`, to: `disp:${did}`, type: 'follow_up', confidence: 'exact' })
+        edges.push({ from: `disp:${retryOf}`, to: `disp:${did}`, type: 'retry', confidence: 'exact' })
       }
       if (dDetail?.creator_orca_session_id) {
         const parentDid = dispatchByAssigneeOrca.get(dDetail.creator_orca_session_id)
@@ -1194,23 +1465,11 @@ export function buildRunGraph(
         }
       }
 
-      const wsPath =
-        workspacePathFromProjection(w?.projection?.workspace?.id) ??
-        normalizeWorktreePath(wd?.workspace) ??
-        null
-      const providerHint = normalizeProvider(w?.projection?.provider?.id)
-      const dStart = parseTimestampMs(dDetail?.dispatched_at ?? dDetail?.created_at) ?? taskCreatedMs
-      const dEnd = parseTimestampMs(dDetail?.completed_at) ?? taskCompletedMs ?? null
-      const linked = linkDispatchSession(
-        did,
-        w?.agentTerminalHandle ?? null,
-        dDetail?.assignee_pane_key ?? null,
-        dDetail?.assignee_orca_session_id ?? null,
-        wsPath,
-        providerHint,
-        dStart,
-        dEnd
-      )
+      const wsPath = spec.wsPath
+      const providerHint = spec.providerHint
+      const dStart = spec.startedAt
+      const dEnd = spec.endedAt
+      const linked = linkedByDispatchId.get(did)!
       dispatchCounts[linked.confidence]++
 
       const nodeId = `disp:${did}`
@@ -1223,12 +1482,14 @@ export function buildRunGraph(
         })
       }
 
-      const isSharedFollowUp = Boolean(linked.file && attributedSessionFiles.has(linked.file.filePath))
+      const canonicalPrimaryId = linked.file ? (primaryNodeBySessionFile.get(linked.file.filePath) ?? nodeId) : null
+      const isSharedFollowUp = Boolean(linked.file && canonicalPrimaryId !== nodeId)
       if (linked.file && !isSharedFollowUp) {
         attributedSessionFiles.add(linked.file.filePath)
       }
 
-      const m = linked.file && !isSharedFollowUp ? getMetrics(linked.file) : null
+      const fullMetrics = linked.file ? getMetrics(linked.file) : null
+      const m = linked.file && !isSharedFollowUp ? fullMetrics : null
       const subagents =
         linked.file && !isSharedFollowUp
           ? buildSubagentSubtree(linked.file.session.sessionId, nodeId, new Set([linked.file.session.sessionId]), 1, subagentCtx)
@@ -1237,6 +1498,54 @@ export function buildRunGraph(
       const effStart = dStart ?? m?.startedAt ?? null
       const effEnd = dEnd ?? m?.endedAt ?? null
       const ownTokens = m?.tokens ?? 0
+
+      const pricingStatus: PricingCoverageStatus = linked.file
+        ? evaluateFilePricingStatus(linked.file, opts?.pricing, getPricingMatch)
+        : 'not_applicable'
+      const usageAttribution: UsageAttributionDto = !linked.file
+        ? {
+            status: 'unlinked_no_session',
+            attributedToNodeId: null,
+            scope: 'none',
+            sessionTotalTokens: null,
+            sessionRequestCount: null,
+            pricingStatus: 'not_applicable',
+          }
+        : isSharedFollowUp
+          ? {
+              status: 'shared_session_rolled_up',
+              attributedToNodeId: canonicalPrimaryId,
+              scope: 'whole_session',
+              sessionTotalTokens: fullMetrics?.tokens ?? 0,
+              sessionRequestCount: fullMetrics?.requestCount ?? 0,
+              pricingStatus,
+            }
+          : (fullMetrics?.requestCount ?? 0) === 0 && (fullMetrics?.tokens ?? 0) === 0
+            ? {
+                status: 'zero_requests',
+                attributedToNodeId: nodeId,
+                scope: 'whole_session',
+                sessionTotalTokens: 0,
+                sessionRequestCount: 0,
+                pricingStatus: 'not_applicable',
+              }
+            : pricingStatus === 'unavailable'
+              ? {
+                  status: 'pricing_unavailable',
+                  attributedToNodeId: nodeId,
+                  scope: 'whole_session',
+                  sessionTotalTokens: fullMetrics?.tokens ?? 0,
+                  sessionRequestCount: fullMetrics?.requestCount ?? 0,
+                  pricingStatus,
+                }
+              : {
+                  status: 'attributed',
+                  attributedToNodeId: nodeId,
+                  scope: 'whole_session',
+                  sessionTotalTokens: fullMetrics?.tokens ?? 0,
+                  sessionRequestCount: fullMetrics?.requestCount ?? 0,
+                  pricingStatus,
+                }
 
       // Prefer real runtime status intervals when plausibly aligned with dispatch/session timestamps
       const rtIntervals =
@@ -1321,10 +1630,29 @@ export function buildRunGraph(
 
       const tokens = ownTokens + subagents.reduce((a, c) => a + c.tokens, 0)
       const requestCount = (m?.requestCount ?? 0) + subagents.reduce((a, c) => a + c.requestCount, 0)
-      const resolvedModel = (m?.primaryModel ?? w?.projection?.provider?.model ?? null) as string | null
+      const resolvedModel = (fullMetrics?.primaryModel ?? w?.projection?.provider?.model ?? null) as string | null
       const dTitle = resolvedProvider
         ? `${friendlyProviderLabel(resolvedProvider)}${resolvedModel ? ` · ${resolvedModel}` : ''}`
         : `执行 ${did.slice(4, 10)}`
+
+      const dispMeta = resolveSemanticMeta({
+        spec: task.spec ?? null,
+        title: task.task_title ?? task.display_name ?? null,
+        nativeRole: linked.file?.session.agentRole ?? w?.projection?.role ?? null,
+      })
+
+      const linkEvidence: LinkEvidenceDto = {
+        identityEvidence: {
+          status: linked.status,
+          confidence: linked.confidence,
+          linkSource: linked.linkSource,
+          reason: linked.reason,
+          missingReason: linked.missingReason,
+          candidateCount: linked.candidateCount,
+          ...(linked.conflictCandidates ? { conflictCandidates: linked.conflictCandidates } : {}),
+        },
+      }
+
       const dNode: TreeNodeDto = {
         id: nodeId,
         parentId: `task:${taskId}`,
@@ -1333,7 +1661,8 @@ export function buildRunGraph(
         status: wd?.state ?? w?.dispatchStatus ?? dDetail?.status ?? w?.workerState ?? 'unknown',
         confidence: linked.confidence,
         linkSource: linked.linkSource,
-        reworkCount,
+        reworkCount: chainDepth,
+        chainDepth,
         isFollowUp: Boolean(followUpOf),
         isRetry: Boolean(retryOf),
         followUpOf: followUpOf ? `disp:${followUpOf}` : null,
@@ -1351,18 +1680,17 @@ export function buildRunGraph(
         sessionId: linked.linkedSessionId,
         workspacePath: wsPath ?? normalizeWorktreePath(linked.file?.session.cwd),
         waitingOnHuman: wd?.waitingOnHuman ?? null,
+        linkEvidence,
+        usageAttribution,
         children: subagents,
       }
-      if (isSharedFollowUp) dNode.subtitle = '复用同一会话（Tokens 已计入首次执行，避免重复统计）'
+      if (isSharedFollowUp) {
+        dNode.subtitle = `已计入共享会话 ${canonicalPrimaryId}（Tokens 已合计至首次执行，避免重复统计）`
+      }
       if (resolvedProvider) dNode.provider = resolvedProvider
       if (resolvedModel) {
         dNode.model = resolvedModel
       }
-      const dispMeta = resolveSemanticMeta({
-        spec: task.spec ?? null,
-        title: task.task_title ?? task.display_name ?? null,
-        nativeRole: linked.file?.session.agentRole ?? w?.projection?.role ?? null,
-      })
       if (dispMeta) dNode.meta = dispMeta
       dispatchNodes.push(dNode)
       edges.push({ from: `task:${taskId}`, to: nodeId, type: 'contains', confidence: 'exact' })
@@ -1457,7 +1785,9 @@ export function buildRunGraph(
         node.wallMs = timing.wallMs
         node.idleMs = timing.idleMs
         node.rawSpanMs = timing.rawSpanMs
-        node.confidence = worstOrBestConfidence(ch)
+        if (node.kind === 'task') {
+          node.confidence = worstOrBestConfidence(ch)
+        }
       } else if (node.startedAt !== null && node.endedAt !== null) {
         const rawSpan = Math.max(0, Math.round(node.endedAt - node.startedAt))
         nodeIntervals.set(node.id, { active: [], wait: [] })
@@ -1481,9 +1811,10 @@ export function buildRunGraph(
     kind: 'run',
     title: snapshot.run.objective || snapshot.run.id,
     status: 'active',
-    confidence: 'exact',
-    linkSource: 'derived',
+    confidence: 'unlinked',
+    linkSource: 'none',
     reworkCount: rootChildren.reduce((a, c) => Math.max(a, c.reworkCount), 0),
+    chainDepth: maxChainDepth,
     isFollowUp: false,
     isRetry: false,
     followUpOf: null,
@@ -1503,13 +1834,79 @@ export function buildRunGraph(
   }
   if (runMeta) runNode.meta = runMeta
   rollup(runNode)
+  const runWindowStart = runNode.startedAt
+  const runWindowEnd = runNode.endedAt
 
-  // Resolve coordinator session / provider for root run node so Tree/Graph/Feed/Gantt show agent info
-  let coordFile: ParsedSessionFile | null = null
+  // Resolve coordinator session(s) and handover history for root run node (I-02)
+  function resolveCreatorSession(creatorId: string, winStart: number | null, winEnd: number | null): {
+    file: ParsedSessionFile | null
+    linkSource: DispatchNode['linkSource']
+    reason: string
+    candidateCount: number
+  } {
+    const hash = sha256Prefix32(creatorId)
+    const agyCands = lookup.byAgyHash.get(hash)
+    if (agyCands && agyCands.length > 0) {
+      return {
+        file: pickPrimaryAgyFile(agyCands, { startedAt: winStart, endedAt: winEnd }),
+        linkSource: 'agy_sha256',
+        reason: 'coordinator_creator_agy_sha256',
+        candidateCount: agyCands.length,
+      }
+    }
+    const direct = lookup.bySessionId.get(creatorId) ?? lookup.byOrcaSessionId.get(creatorId) ?? null
+    if (direct) {
+      return {
+        file: direct,
+        linkSource: 'env_or_meta',
+        reason: lookup.bySessionId.has(creatorId)
+          ? 'coordinator_creator_session_id'
+          : 'coordinator_creator_orca_session_id',
+        candidateCount: 1,
+      }
+    }
+    return {
+      file: null,
+      linkSource: 'none',
+      reason: 'coordinator_creator_unresolved',
+      candidateCount: 0,
+    }
+  }
+
+  function inferProviderFromHandle(handle: string | null): AgentProvider | null {
+    if (!handle) return null
+    if (/codex/i.test(handle)) return 'codex'
+    if (/\bagy\b|antigravity/i.test(handle)) return 'agy'
+    if (/\bpi\b/i.test(handle)) return 'pi'
+    return null
+  }
+
   const coordHandle = snapshot.run.coordinator_handle ?? null
+  const hasAnyCoordSignal =
+    Boolean(coordHandle) ||
+    allDispatchSpecs.some((s) =>
+      Boolean(
+        (s.detail?.creator_orca_session_id && !dispatchByAssigneeOrca.has(s.detail.creator_orca_session_id)) ||
+          s.worker?.coordinatedFrom
+      )
+    )
+
+  // Primary coordinator resolution (explicit handle -> creator_orca_session_id -> coordinatedFrom handle)
+  let coordFile: ParsedSessionFile | null = null
+  let coordLinkSource: DispatchNode['linkSource'] = 'none'
+  let coordReason = 'coordinator_unresolved'
+  let coordMissingReason: string | null = null
+  let coordCandidateCount = 0
+
   if (coordHandle) {
     const boundSid = bindings.terminalToSession.get(coordHandle)
-    if (boundSid) coordFile = lookup.bySessionId.get(boundSid) ?? null
+    if (boundSid) {
+      coordFile = lookup.bySessionId.get(boundSid) ?? null
+      coordLinkSource = 'hook_prompt'
+      coordReason = 'coordinator_terminal_hook_binding'
+      coordCandidateCount = 1
+      if (!coordFile) coordMissingReason = 'coordinator_bound_session_not_indexed'
+    }
   }
   if (!coordFile) {
     const creatorCounts = new Map<string, number>()
@@ -1519,14 +1916,14 @@ export function buildRunGraph(
         creatorCounts.set(cid, (creatorCounts.get(cid) ?? 0) + 1)
       }
     }
-    const topCreator = [...creatorCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null
+    const topCreator = [...creatorCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null
     if (topCreator) {
-      const hash = sha256Prefix32(topCreator)
-      const agyCands = lookup.byAgyHash.get(hash)
-      if (agyCands && agyCands.length > 0) {
-        coordFile = pickPrimaryAgyFile(agyCands, { startedAt: runNode.startedAt, endedAt: runNode.endedAt })
-      } else {
-        coordFile = lookup.bySessionId.get(topCreator) ?? null
+      const res = resolveCreatorSession(topCreator, runNode.startedAt, runNode.endedAt)
+      if (res.file) {
+        coordFile = res.file
+        coordLinkSource = res.linkSource
+        coordReason = res.reason
+        coordCandidateCount = res.candidateCount
       }
     }
   }
@@ -1538,31 +1935,21 @@ export function buildRunGraph(
         const f = lookup.bySessionId.get(boundSid) ?? null
         if (f) {
           coordFile = f
+          coordLinkSource = 'hook_prompt'
+          coordReason = 'coordinator_from_terminal_hook_binding'
+          coordCandidateCount = 1
           break
         }
       }
     }
   }
 
-  let resolvedRunProvider: AgentProvider | null = coordFile?.provider ?? null
-  if (!resolvedRunProvider && coordHandle) {
-    if (/codex/i.test(coordHandle)) resolvedRunProvider = 'codex'
-    else if (/\bagy\b|antigravity/i.test(coordHandle)) resolvedRunProvider = 'agy'
-    else if (/\bpi\b/i.test(coordHandle)) resolvedRunProvider = 'pi'
-  }
+  let resolvedRunProvider: AgentProvider | null = coordFile?.provider ?? inferProviderFromHandle(coordHandle)
   if (!resolvedRunProvider) {
     for (const w of snapshot.workers) {
-      if (!w.coordinatedFrom) continue
-      if (/codex/i.test(w.coordinatedFrom)) {
-        resolvedRunProvider = 'codex'
-        break
-      }
-      if (/\bagy\b|antigravity/i.test(w.coordinatedFrom)) {
-        resolvedRunProvider = 'agy'
-        break
-      }
-      if (/\bpi\b/i.test(w.coordinatedFrom)) {
-        resolvedRunProvider = 'pi'
+      const p = inferProviderFromHandle(w.coordinatedFrom ?? null)
+      if (p) {
+        resolvedRunProvider = p
         break
       }
     }
@@ -1588,11 +1975,48 @@ export function buildRunGraph(
     if (firstChildProv) resolvedRunProvider = firstChildProv
   }
 
+  if (!coordFile && !coordMissingReason) {
+    if (!hasAnyCoordSignal) {
+      coordMissingReason = 'no_coordinator_handle_or_creator_session'
+    } else if (resolvedRunProvider === 'codex') {
+      coordMissingReason = 'codex_coordinator_historical_no_terminal_binding'
+    } else {
+      coordMissingReason = 'coordinator_session_not_resolved_in_historical_replay'
+    }
+  }
+
+  const coordinatorLink: CoordinatorLinkDto = {
+    status: coordFile ? 'bound_exact' : 'missing',
+    confidence: coordFile ? 'exact' : 'unlinked',
+    linkSource: coordFile ? coordLinkSource : 'none',
+    sessionId: coordFile?.session.sessionId ?? null,
+    handle: coordHandle,
+    provider: coordFile?.provider ?? resolvedRunProvider,
+    reason: coordFile ? coordReason : 'coordinator_unresolved',
+    missingReason: coordFile ? null : coordMissingReason,
+    candidateCount: coordCandidateCount,
+  }
+
+  runNode.confidence = coordinatorLink.confidence
+  runNode.linkSource = coordinatorLink.linkSource
+  runNode.linkEvidence = {
+    identityEvidence: {
+      status: coordinatorLink.status,
+      confidence: coordinatorLink.confidence,
+      linkSource: coordinatorLink.linkSource,
+      reason: coordinatorLink.reason,
+      missingReason: coordinatorLink.missingReason,
+      candidateCount: coordinatorLink.candidateCount,
+    },
+  }
+
   if (coordFile) {
     runNode.provider = coordFile.provider
     runNode.sessionId = coordFile.session.sessionId
+    const coordPricing = evaluateFilePricingStatus(coordFile, opts?.pricing, getPricingMatch)
+    const coordFullMetrics = getMetrics(coordFile)
     if (!attributedSessionFiles.has(coordFile.filePath)) {
-      const coordMetrics = getMetrics(coordFile)
+      const coordMetrics = coordFullMetrics
       if (coordMetrics.primaryModel) runNode.model = coordMetrics.primaryModel
       const cStart =
         coordMetrics.startedAt !== null && runNode.startedAt !== null
@@ -1617,6 +2041,19 @@ export function buildRunGraph(
         tokens: coordMetrics.tokens,
       })
       attributedSessionFiles.add(coordFile.filePath)
+      runNode.usageAttribution = {
+        status:
+          coordMetrics.requestCount === 0 && coordMetrics.tokens === 0
+            ? 'zero_requests'
+            : coordPricing === 'unavailable'
+              ? 'pricing_unavailable'
+              : 'attributed',
+        attributedToNodeId: runNode.id,
+        scope: 'whole_session',
+        sessionTotalTokens: coordMetrics.tokens,
+        sessionRequestCount: coordMetrics.requestCount,
+        pricingStatus: coordPricing,
+      }
       const coordSubagents = buildSubagentSubtree(
         coordFile.session.sessionId,
         runNode.id,
@@ -1661,9 +2098,26 @@ export function buildRunGraph(
       runNode.wallMs = runTiming.wallMs
       runNode.idleMs = runTiming.idleMs
       runNode.rawSpanMs = runTiming.rawSpanMs
+    } else {
+      runNode.usageAttribution = {
+        status: 'shared_session_rolled_up',
+        attributedToNodeId: primaryNodeBySessionFile.get(coordFile.filePath) ?? null,
+        scope: 'whole_session',
+        sessionTotalTokens: coordFullMetrics.tokens,
+        sessionRequestCount: coordFullMetrics.requestCount,
+        pricingStatus: coordPricing,
+      }
     }
-  } else if (resolvedRunProvider) {
-    runNode.provider = resolvedRunProvider
+  } else {
+    if (resolvedRunProvider) runNode.provider = resolvedRunProvider
+    runNode.usageAttribution = {
+      status: 'unlinked_no_session',
+      attributedToNodeId: null,
+      scope: 'none',
+      sessionTotalTokens: null,
+      sessionRequestCount: null,
+      pricingStatus: 'not_applicable',
+    }
   }
 
   // Assign coordinator role to root Run node when coordinator session specifies a role or descendants carry semantic roles
@@ -1724,12 +2178,41 @@ export function buildRunGraph(
     runId: snapshot.run.id,
     source: 'orca',
     objective: snapshot.run.objective || snapshot.run.id,
-    startedAt: runNode.startedAt,
-    endedAt: runNode.endedAt,
+    startedAt: runWindowStart ?? runNode.startedAt,
+    endedAt: runWindowEnd ?? runNode.endedAt,
     coordinatorHandle: snapshot.run.coordinator_handle ?? null,
+    coordinatorLink,
   }
   if (runNode.provider) runOut.provider = runNode.provider
   if (runNode.meta) runOut.meta = runNode.meta
+
+  const liveEnrich = enrichGraphLiveAndFlow(filteredTree, edges, lookup, bindings, nowMs)
+
+  // I-08: Wait union breakdown distinguishing human gates vs worker wait intervals
+  const gateIntervals: TimeInterval[] = []
+  let openGateCount = 0
+  for (const g of gateDtos) {
+    if (g.isOpen) openGateCount++
+    if (g.createdAt !== null) {
+      const gEnd = g.resolvedAt ?? nowMs
+      if (gEnd > g.createdAt) gateIntervals.push({ startMs: g.createdAt, endMs: gEnd })
+    }
+  }
+  const workerWaitIntervals = nodeIntervals.get(runNode.id)?.wait ?? []
+  const humanGateMerged = mergeIntervals(gateIntervals)
+  const workerWaitMerged = mergeIntervals(workerWaitIntervals)
+  const unionWaitMerged = mergeIntervals([...humanGateMerged, ...workerWaitMerged])
+  const humanGateMs = Math.round(sumIntervalsMs(humanGateMerged))
+  const workerWaitMs = Math.round(sumIntervalsMs(workerWaitMerged))
+  const unionWaitMs = Math.round(sumIntervalsMs(unionWaitMerged))
+  const waitBreakdown: WaitBreakdownDto = {
+    humanGateMs,
+    workerWaitMs,
+    unionWaitMs,
+    overlappingWaitMs: Math.max(0, humanGateMs + workerWaitMs - unionWaitMs),
+    openGateCount,
+    criticalPathKnown: dispatchCounts.unlinked === 0 && (dispatchCounts.exact + dispatchCounts.inferred > 0),
+  }
 
   return {
     generatedAt: nowMs,
@@ -1743,6 +2226,7 @@ export function buildRunGraph(
       unlinkedCount: dispatchCounts.unlinked,
       followUpCount,
       retryCount,
+      maxChainDepth,
       gateCount: gateDtos.length,
       tokens: runNode.tokens,
       wallMs: runNode.wallMs,
@@ -1750,12 +2234,15 @@ export function buildRunGraph(
       waitMs: runNode.waitMs,
       idleMs: runNode.idleMs ?? 0,
       rawSpanMs: runNode.rawSpanMs ?? runNode.wallMs,
+      waitBreakdown,
     },
     tree: filteredTree,
     timeline,
     edges,
     gates: gateDtos,
     warnings,
+    flowEvents: liveEnrich.flowEvents,
+    liveSummary: liveEnrich.liveSummary,
   }
 }
 
@@ -1910,6 +2397,9 @@ export function buildSessionSubagentGraph(
   }
   if (runNode.meta) runOut.meta = runNode.meta
 
+  const finalEdges = keepTree ? edges : []
+  const liveEnrich = enrichGraphLiveAndFlow(filteredTree, finalEdges, lookup, bindings, nowMs)
+
   return {
     generatedAt: nowMs,
     run: runOut,
@@ -1932,8 +2422,336 @@ export function buildSessionSubagentGraph(
     },
     tree: filteredTree,
     timeline,
-    edges: keepTree ? edges : [],
+    edges: finalEdges,
     gates: [],
     warnings: [],
+    flowEvents: liveEnrich.flowEvents,
+    liveSummary: liveEnrich.liveSummary,
   }
+}
+
+function isErrorNodeStatus(status: string | null | undefined): boolean {
+  if (!status) return false
+  return /\b(error|failed|fail|aborted|cancelled|canceled)\b/i.test(status)
+}
+
+function isWorkingNodeStatus(status: string | null | undefined): boolean {
+  if (!status) return false
+  return /^(active|working|running|in_progress|dispatched)$/i.test(status.trim())
+}
+
+function isWaitingNodeStatus(status: string | null | undefined): boolean {
+  if (!status) return false
+  return /^(waiting|blocked|waiting_on_human|pending_gate)$/i.test(status.trim())
+}
+
+function resolveOwnLiveState(
+  node: TreeNodeDto,
+  file: ParsedSessionFile | null,
+  bindings: RuntimeBindingsSnapshot,
+  nowMs: number
+): NodeLiveState {
+  const live = node.sessionId ? bindings.latestStatusBySession.get(node.sessionId) : undefined
+  const liveFresh = Boolean(live && nowMs - live.updatedAt <= LIVE_STATUS_FRESH_MS)
+  const fileActivityTs = file ? (file.session.endedAt ?? file.mtimeMs) : null
+  const isRecentlyActiveFile = fileActivityTs !== null && nowMs - fileActivityTs <= LIVE_WORKING_OPEN_TURN_WINDOW_MS
+  const isParkedFile =
+    Boolean(file?.session.isParked) && fileActivityTs !== null && nowMs - fileActivityTs <= LIVE_PARKED_WINDOW_MS
+
+  if (liveFresh && live) {
+    if (live.state === 'working') return 'working'
+    if (live.state === 'waiting' || live.state === 'blocked') return 'waiting'
+    if (live.state === 'done') return isParkedFile ? 'parked' : 'done'
+  }
+
+  if (isErrorNodeStatus(node.status) || file?.session.lastStatus === 'error') {
+    return 'error'
+  }
+  if (node.waitingOnHuman || isWaitingNodeStatus(node.status)) {
+    return 'waiting'
+  }
+  if (file?.session.hasOpenTurn && !file.session.isParked && isRecentlyActiveFile) {
+    return 'working'
+  }
+  if (isParkedFile) {
+    return 'parked'
+  }
+  if (
+    isWorkingNodeStatus(node.status) &&
+    !file?.session.isParked &&
+    file?.session.hasOpenTurn !== false &&
+    (fileActivityTs === null || nowMs - fileActivityTs <= LIVE_STATUS_FRESH_MS)
+  ) {
+    return 'working'
+  }
+  return 'done'
+}
+
+function nodeShortFlowLabel(node: TreeNodeDto): string {
+  const role = node.meta?.role?.trim()
+  if (role) return role
+  const title = node.title.trim()
+  return title.length <= 32 ? title : title.slice(0, 31).trimEnd() + '…'
+}
+
+function extractRosterCandidates(raw: string | null | undefined): string[] {
+  if (!raw) return []
+  const out: string[] = []
+  const trimmed = raw.trim().toLowerCase()
+  if (/^[a-z0-9][a-z0-9_-]{0,23}$/.test(trimmed)) {
+    out.push(trimmed)
+  }
+  const atMatch = trimmed.match(/@([a-z0-9][a-z0-9_-]{0,23})\b/)
+  if (atMatch) out.push(atMatch[1])
+  const parenMatch = trimmed.match(/\(([a-z0-9][a-z0-9_-]{0,23})\)/)
+  if (parenMatch) out.push(parenMatch[1])
+  return out
+}
+
+function enrichGraphLiveAndFlow(
+  tree: TreeNodeDto,
+  edges: RelationEdge[],
+  lookup: SessionLookup,
+  bindings: RuntimeBindingsSnapshot,
+  nowMs: number
+): {
+  flowEvents: RunFlowEventDto[]
+  liveSummary: { working: number; waiting: number; parked: number; done: number; error: number }
+} {
+  const nodeById = new Map<string, TreeNodeDto>()
+  const nodeBySessionId = new Map<string, TreeNodeDto>()
+  const fileByNodeId = new Map<string, ParsedSessionFile>()
+  const allNodes: TreeNodeDto[] = []
+
+  function collect(node: TreeNodeDto): void {
+    nodeById.set(node.id, node)
+    allNodes.push(node)
+    if (node.sessionId) {
+      if (!nodeBySessionId.has(node.sessionId) || node.kind === 'dispatch' || node.kind === 'subagent') {
+        nodeBySessionId.set(node.sessionId, node)
+      }
+      const f = lookup.bySessionId.get(node.sessionId)
+      if (f) fileByNodeId.set(node.id, f)
+    }
+    for (const ch of node.children) collect(ch)
+  }
+  collect(tree)
+
+  // Step 1: Resolve liveState, currentAction, lastActiveAt bottom-up
+  function annotate(node: TreeNodeDto): NodeLiveState {
+    const childStates = node.children.map((ch) => annotate(ch))
+    const file = fileByNodeId.get(node.id) ?? null
+    const live = node.sessionId ? bindings.latestStatusBySession.get(node.sessionId) : undefined
+
+    let state: NodeLiveState
+    const isContainerWithoutSession = (node.kind === 'task' || node.kind === 'run') && !node.sessionId && childStates.length > 0
+    if (isContainerWithoutSession) {
+      if (childStates.includes('working')) state = 'working'
+      else if (childStates.includes('waiting')) state = 'waiting'
+      else if (childStates.includes('parked')) state = 'parked'
+      else if (childStates.includes('error')) state = 'error'
+      else state = resolveOwnLiveState(node, file, bindings, nowMs)
+    } else {
+      state = resolveOwnLiveState(node, file, bindings, nowMs)
+    }
+
+    const tsCandidates: number[] = []
+    if (live && Number.isFinite(live.updatedAt)) tsCandidates.push(live.updatedAt)
+    if (file?.session.endedAt !== null && file?.session.endedAt !== undefined) tsCandidates.push(file.session.endedAt)
+    if (file && Number.isFinite(file.mtimeMs)) tsCandidates.push(file.mtimeMs)
+    if (node.endedAt !== null) tsCandidates.push(node.endedAt)
+    if (node.startedAt !== null) tsCandidates.push(node.startedAt)
+    const lastActiveAt = tsCandidates.length > 0 ? Math.max(...tsCandidates) : null
+
+    const lastFlowSummary =
+      file?.flowEvents && file.flowEvents.length > 0 ? file.flowEvents[file.flowEvents.length - 1].summary : null
+    const toolAction = formatFriendlyAction(file?.session.lastToolName)
+
+    let currentAction: string | null = null
+    if (node.waitingOnHuman) {
+      currentAction = node.waitingOnHuman.slice(0, 80)
+    } else if (state === 'working') {
+      currentAction = toolAction ?? 'Working'
+    } else if (state === 'waiting') {
+      currentAction = 'Waiting for input'
+    } else if (state === 'parked') {
+      currentAction = 'Waiting on board'
+    } else if (state === 'error') {
+      currentAction = toolAction ?? lastFlowSummary ?? 'Error'
+    } else {
+      currentAction = lastFlowSummary ?? toolAction ?? null
+    }
+
+    node.liveState = state
+    node.currentAction = currentAction
+    node.lastActiveAt = lastActiveAt
+    return state
+  }
+  annotate(tree)
+
+  // Step 2: Compute liveSummary across actual agent/execution nodes (avoid double-counting task wrappers)
+  const liveSummary = { working: 0, waiting: 0, parked: 0, done: 0, error: 0 }
+  for (const node of allNodes) {
+    const isAgentNode =
+      node.kind === 'dispatch' ||
+      node.kind === 'subagent' ||
+      (node.kind === 'run' && (Boolean(node.sessionId) || node.children.length === 0)) ||
+      (node.kind === 'task' && node.children.length === 0)
+    if (!isAgentNode) continue
+    const st = node.liveState ?? 'done'
+    liveSummary[st]++
+  }
+
+  // Step 3: Build roster-name -> nodeId lookup (prefer concrete agent nodes over task wrappers)
+  const nameToNodeId = new Map<string, string>()
+  const registerName = (name: string | null | undefined, nodeId: string, overwrite = false) => {
+    if (!name) return
+    const key = name.trim().toLowerCase()
+    if (!key) return
+    if (overwrite || !nameToNodeId.has(key)) nameToNodeId.set(key, nodeId)
+  }
+
+  // Root run node is the default coordinator target
+  registerName('coordinator', tree.id, false)
+
+  const orderedForLookup = [
+    ...allNodes.filter((n) => n.kind === 'run' || n.kind === 'dispatch' || n.kind === 'subagent'),
+    ...allNodes.filter((n) => n.kind === 'task'),
+  ]
+  for (const node of orderedForLookup) {
+    const file = fileByNodeId.get(node.id)
+    registerName(node.meta?.role, node.id, node.kind !== 'task')
+    registerName(file?.session.agentRole, node.id, node.kind !== 'task')
+    for (const cand of extractRosterCandidates(node.title)) {
+      registerName(cand, node.id, false)
+    }
+  }
+
+  // Step 4: Resolve inter-agent flow events across all attached sessions
+  const rawEvents: RunFlowEventDto[] = []
+  const seenEventKeys = new Set<string>()
+  let seq = 0
+
+  for (const node of orderedForLookup) {
+    const file = fileByNodeId.get(node.id)
+    if (!file?.flowEvents || file.flowEvents.length === 0) continue
+    for (const ev of file.flowEvents) {
+      let toNodeId: string | undefined
+      if (ev.targetSessionId) {
+        toNodeId = nodeBySessionId.get(ev.targetSessionId)?.id
+      }
+      if (!toNodeId && ev.targetName) {
+        toNodeId = nameToNodeId.get(ev.targetName.toLowerCase())
+      }
+      if (!toNodeId || toNodeId === node.id) continue
+      const targetNode = nodeById.get(toNodeId)
+      if (!targetNode) continue
+
+      const dedupKey = `${node.id}|${toNodeId}|${ev.ts}|${ev.kind}|${ev.summary}`
+      if (seenEventKeys.has(dedupKey)) continue
+      seenEventKeys.add(dedupKey)
+
+      const dto: RunFlowEventDto = {
+        id: `flow_${seq++}_${ev.ts}`,
+        ts: ev.ts,
+        fromNodeId: node.id,
+        toNodeId,
+        fromLabel: nodeShortFlowLabel(node),
+        toLabel: nodeShortFlowLabel(targetNode),
+        kind: ev.kind,
+        summary: ev.summary,
+      }
+      if (ev.isDone) dto.isDone = true
+      rawEvents.push(dto)
+    }
+  }
+
+  // Also include explicit retry/follow-up dispatches as flow events when timestamps exist
+  for (const node of allNodes) {
+    if (node.kind !== 'dispatch' || node.startedAt === null) continue
+    const sourceId = node.retryOf ?? node.followUpOf
+    if (!sourceId || sourceId === node.id) continue
+    const sourceNode = nodeById.get(sourceId)
+    if (!sourceNode) continue
+    const kind = node.isRetry ? 'retry' : 'rework'
+    const summary = node.isRetry ? `Retry ${nodeShortFlowLabel(node)}` : `Follow-up ${nodeShortFlowLabel(node)}`
+    const dedupKey = `${sourceId}|${node.id}|${node.startedAt}|${kind}|${summary}`
+    if (seenEventKeys.has(dedupKey)) continue
+    seenEventKeys.add(dedupKey)
+    rawEvents.push({
+      id: `flow_${seq++}_${node.startedAt}`,
+      ts: node.startedAt,
+      fromNodeId: sourceId,
+      toNodeId: node.id,
+      fromLabel: nodeShortFlowLabel(sourceNode),
+      toLabel: nodeShortFlowLabel(node),
+      kind,
+      summary,
+    })
+  }
+
+  rawEvents.sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id))
+  const flowEvents = rawEvents.length > MAX_RUN_FLOW_EVENTS ? rawEvents.slice(-MAX_RUN_FLOW_EVENTS) : rawEvents
+
+  // Step 5: Aggregate directed handoff/message pairs into RelationEdges
+  const pairAgg = new Map<
+    string,
+    {
+      from: string
+      to: string
+      type: 'handoff' | 'message'
+      count: number
+      latestAt: number
+      latestSummary: string
+      hasDone: boolean
+    }
+  >()
+  for (const ev of rawEvents) {
+    if (ev.kind !== 'handoff' && ev.kind !== 'message') continue
+    const key = `${ev.fromNodeId}=>${ev.toNodeId}`
+    const existing = pairAgg.get(key)
+    if (!existing) {
+      pairAgg.set(key, {
+        from: ev.fromNodeId,
+        to: ev.toNodeId,
+        type: ev.kind,
+        count: 1,
+        latestAt: ev.ts,
+        latestSummary: ev.summary,
+        hasDone: Boolean(ev.isDone),
+      })
+    } else {
+      existing.count++
+      if (ev.kind === 'handoff') existing.type = 'handoff'
+      if (ev.isDone) existing.hasDone = true
+      if (ev.ts >= existing.latestAt) {
+        existing.latestAt = ev.ts
+        existing.latestSummary = ev.summary
+      }
+    }
+  }
+
+  const aggList = [...pairAgg.values()].sort((a, b) => b.latestAt - a.latestAt)
+  const topRecentKeys = new Set(aggList.slice(0, 2).map((e) => `${e.from}=>${e.to}`))
+
+  for (const item of aggList) {
+    const targetNode = nodeById.get(item.to)
+    const isActive =
+      topRecentKeys.has(`${item.from}=>${item.to}`) ||
+      nowMs - item.latestAt <= ACTIVE_HANDOFF_RECENCY_MS ||
+      targetNode?.liveState === 'working'
+    edges.push({
+      from: item.from,
+      to: item.to,
+      type: item.type,
+      confidence: 'exact',
+      count: item.count,
+      latestAt: item.latestAt,
+      latestSummary: item.latestSummary,
+      active: isActive,
+      ...(item.hasDone ? { hasDone: true } : {}),
+    })
+  }
+
+  return { flowEvents, liveSummary }
 }

@@ -8,13 +8,14 @@
  */
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import type {
-  AgentSession,
-  CodexCarryState,
-  CodexOpenTurnCarry,
-  ParsedSessionFile,
-  RequestRecord,
-  TurnTimingRecord,
+import {
+  PARSER_SCHEMA_VERSION,
+  type AgentSession,
+  type CodexCarryState,
+  type CodexOpenTurnCarry,
+  type ParsedSessionFile,
+  type RequestRecord,
+  type TurnTimingRecord,
 } from '../../../domain/model'
 import { STEP_DELTA_CAP_MS } from '../../../domain/metrics'
 import { deriveCompactionCountFromRequests } from '../../../domain/retro-signals'
@@ -26,6 +27,11 @@ import {
   TOOL_STEP_CAP_MS,
   TURN_MAX_OPEN_GAP_MS,
 } from '../../../domain/time-utils'
+import {
+  extractSkillFromToolCall,
+  parseMcpInvocation,
+  SessionInvocationAccumulator,
+} from './invocations'
 import { parseTimestampMs, streamCompleteJsonlLines } from './jsonl-stream'
 import { getSqliteVersionKey, probeSqliteMode, querySqliteRows } from './sqlite-reader'
 import { sanitizeSessionTitle } from './title-utils'
@@ -219,7 +225,7 @@ const CUSTOM_TOOL_OUTPUT_TAG = Buffer.from('"custom_tool_call_output"')
 const FUNC_CALL_TAG = Buffer.from('"function_call"')
 const FUNC_OUTPUT_TAG = Buffer.from('"function_call_output"')
 const CODEX_TS_RE = /"timestamp":"([^"]+)"/
-const CODEX_CALL_ID_RE = /"call_id":"([^"]+)"/
+const CODEX_CALL_ID_RE = /"call_id"\s*:\s*"([^"]+)"/
 const CODEX_ERR_EXIT_RE = /(?:exit[_\s]+code["']?\s*[:=]\s*|process exited with code\s+)[1-9]\d*/i
 const CODEX_IS_ERROR_TAG = Buffer.from('"is_error":true')
 const CODEX_IS_ERROR_SP_TAG = Buffer.from('"is_error": true')
@@ -322,7 +328,17 @@ function inspectCodexToolTiming(
   }
 }
 
-function inspectCodexToolError(lineBuf: Buffer, carry: CodexCarryState): void {
+const CODEX_TOOL_NAME_RE = /"name"\s*:\s*"([^"]{1,96})"/
+const CODEX_SKILL_HINT = Buffer.from('SKILL.md')
+const CODEX_SKILL_TAG_HINT = Buffer.from('<skill')
+const CODEX_SKILL_TAG_HINT_UPPER = Buffer.from('<SKILL')
+
+function inspectCodexToolError(
+  lineBuf: Buffer,
+  carry: CodexCarryState,
+  invocations: SessionInvocationAccumulator,
+  fallbackTs: number
+): void {
   const isErr =
     lineBuf.includes(CODEX_IS_ERROR_TAG) ||
     lineBuf.includes(CODEX_IS_ERROR_SP_TAG) ||
@@ -335,6 +351,21 @@ function inspectCodexToolError(lineBuf: Buffer, carry: CodexCarryState): void {
     CODEX_ERR_EXIT_RE.test(lineBuf.subarray(0, Math.min(lineBuf.length, 640)).toString('utf8')) ||
     (lineBuf.length > 640 &&
       CODEX_ERR_EXIT_RE.test(lineBuf.subarray(Math.max(0, lineBuf.length - 480)).toString('utf8')))
+
+  const head = lineBuf.subarray(0, Math.min(lineBuf.length, 640)).toString('utf8')
+  const tail = lineBuf.length > 640 ? lineBuf.subarray(Math.max(0, lineBuf.length - 640)).toString('utf8') : ''
+  const callMatch = CODEX_CALL_ID_RE.exec(head) ?? (tail ? CODEX_CALL_ID_RE.exec(tail) : null)
+  if (callMatch && carry.pendingMcpByCallId?.[callMatch[1]]) {
+    const pending = carry.pendingMcpByCallId[callMatch[1]]
+    delete carry.pendingMcpByCallId[callMatch[1]]
+    const mcpIsErr = isErr || /"output"\s*:\s*"(?:Error:|MCP error|Failed to|Tool call failed)/i.test(head)
+    if (mcpIsErr) {
+      const tsMatch = CODEX_TS_RE.exec(head) ?? (tail ? CODEX_TS_RE.exec(tail) : null)
+      const ts = tsMatch ? (parseTimestampMs(tsMatch[1]) ?? carry.lastTimestampMs ?? fallbackTs) : (carry.lastTimestampMs ?? fallbackTs)
+      invocations.recordMcpError(pending.server, pending.tool, ts)
+    }
+  }
+
   if (isErr) {
     carry.toolErrorCount = (carry.toolErrorCount ?? 0) + 1
     const streak = (carry.curToolErrorStreak ?? 0) + 1
@@ -347,11 +378,65 @@ function inspectCodexToolError(lineBuf: Buffer, carry: CodexCarryState): void {
   }
 }
 
+function inspectCodexToolInvocation(
+  lineBuf: Buffer,
+  carry: CodexCarryState,
+  invocations: SessionInvocationAccumulator,
+  fallbackTs: number
+): void {
+  const head = lineBuf.subarray(0, Math.min(lineBuf.length, 640)).toString('utf8')
+  const tail = lineBuf.length > 640 ? lineBuf.subarray(Math.max(0, lineBuf.length - 640)).toString('utf8') : ''
+  const nameMatch = CODEX_TOOL_NAME_RE.exec(head) ?? (tail ? CODEX_TOOL_NAME_RE.exec(tail) : null)
+  const toolName = nameMatch?.[1] ?? ''
+  if (!toolName) return
+  carry.lastToolName = toolName
+
+  const tsMatch = CODEX_TS_RE.exec(head) ?? (tail ? CODEX_TS_RE.exec(tail) : null)
+  const ts = tsMatch ? (parseTimestampMs(tsMatch[1]) ?? carry.lastTimestampMs ?? fallbackTs) : (carry.lastTimestampMs ?? fallbackTs)
+  const mcp = parseMcpInvocation(toolName)
+  if (mcp) {
+    invocations.recordMcp(mcp.server, mcp.tool, ts)
+    const callMatch = CODEX_CALL_ID_RE.exec(head) ?? (tail ? CODEX_CALL_ID_RE.exec(tail) : null)
+    if (callMatch) {
+      if (!carry.pendingMcpByCallId) carry.pendingMcpByCallId = {}
+      const keys = Object.keys(carry.pendingMcpByCallId)
+      if (keys.length >= MAX_PENDING_CODEX_CALLS) delete carry.pendingMcpByCallId[keys[0]]
+      carry.pendingMcpByCallId[callMatch[1]] = mcp
+    }
+  }
+
+  const skillIdx = lineBuf.indexOf(CODEX_SKILL_HINT)
+  const tagIdx = lineBuf.indexOf(CODEX_SKILL_TAG_HINT)
+  const tagUpperIdx = lineBuf.indexOf(CODEX_SKILL_TAG_HINT_UPPER)
+  if (
+    skillIdx >= 0 ||
+    tagIdx >= 0 ||
+    tagUpperIdx >= 0 ||
+    toolName.toLowerCase().includes('skill')
+  ) {
+    const sampleStart =
+      lineBuf.length > 8192
+        ? Math.max(0, Math.min(...[skillIdx, tagIdx, tagUpperIdx].filter((i) => i >= 0)) - 256)
+        : 0
+    const sampleEnd = Math.min(lineBuf.length, sampleStart + 8192)
+    const sample = lineBuf.subarray(sampleStart, sampleEnd).toString('utf8')
+    const skillInput =
+      toolName.toLowerCase().includes('skill') && sampleStart > 0
+        ? lineBuf.subarray(0, Math.min(lineBuf.length, 4096)).toString('utf8') + '\n' + sample
+        : sample
+    for (const sk of extractSkillFromToolCall(toolName, skillInput)) {
+      invocations.recordSkill(sk, ts)
+    }
+  }
+}
+
 function shouldSkipCodexLine(
   lineBuf: Buffer,
   needUserFallback: boolean,
   carry: CodexCarryState,
-  completedTurns: TurnTimingRecord[]
+  completedTurns: TurnTimingRecord[],
+  invocations: SessionInvocationAccumulator,
+  fallbackTs: number
 ): boolean {
   let start = 0
   let end = lineBuf.length - 1
@@ -365,8 +450,11 @@ function shouldSkipCodexLine(
     if (isToolCall || isToolOutput) {
       inspectCodexToolTiming(lineBuf, isToolOutput, carry, completedTurns)
     }
+    if (isToolCall) {
+      inspectCodexToolInvocation(lineBuf, carry, invocations, fallbackTs)
+    }
     if (isToolOutput) {
-      inspectCodexToolError(lineBuf, carry)
+      inspectCodexToolError(lineBuf, carry, invocations, fallbackTs)
     }
   }
   if (needUserFallback && isResponseItem && lineBuf.includes(KEEP_ROLE_USER)) {
@@ -432,6 +520,9 @@ export async function parseCodexFile(
         ...prev!.codexCarry!,
         prevTotal: prev!.codexCarry!.prevTotal ? { ...prev!.codexCarry!.prevTotal } : null,
         openTurn: cloneCodexOpenTurn(prev!.codexCarry!.openTurn),
+        ...(prev!.codexCarry!.pendingMcpByCallId
+          ? { pendingMcpByCallId: { ...prev!.codexCarry!.pendingMcpByCallId } }
+          : {}),
       }
     : {
         currentModel: null,
@@ -443,6 +534,7 @@ export async function parseCodexFile(
         lastTaskOutcome: null,
         openTurn: null,
       }
+  const invocations = new SessionInvocationAccumulator(canAppend ? prev : undefined)
 
   const modelSet = new Set(session.models)
   let parseErrors = canAppend ? prev!.parseErrors : 0
@@ -647,8 +739,17 @@ export async function parseCodexFile(
           dCacheWrite = Math.max(0, cur.cacheWrite - prevT.cacheWrite)
           dOutput = cur.output - prevT.output
           dReasoning = Math.max(0, cur.reasoning - prevT.reasoning)
+        } else if (last) {
+          // First event or counter reset: use single-step `last_token_usage` so forked or
+          // continuation rollouts (which inherit cumulative `total_token_usage` from parent/prior
+          // files) do not attribute historical tokens to this session's first request.
+          dInput = num(last.input_tokens)
+          dCached = num(last.cached_input_tokens)
+          dCacheWrite = num(last.cache_write_input_tokens)
+          dOutput = num(last.output_tokens)
+          dReasoning = num(last.reasoning_output_tokens)
         } else {
-          // First event or counter reset: treat current cumulative snapshot as the new baseline delta
+          // Fallback only when `last_token_usage` is absent
           dInput = cur.input
           dCached = cur.cached
           dCacheWrite = cur.cacheWrite
@@ -715,7 +816,7 @@ export async function parseCodexFile(
         summary: 'codex:token_count',
       })
     }
-  }, { skipLine: (lineBuf) => shouldSkipCodexLine(lineBuf, !carry.fallbackTitle && !carry.explicitTitle, carry, completedTurns) })
+  }, { skipLine: (lineBuf) => shouldSkipCodexLine(lineBuf, !carry.fallbackTitle && !carry.explicitTitle, carry, completedTurns, invocations, stat.mtimeMs) })
 
   parseErrors += readRes.parseErrors
   session.models = [...modelSet]
@@ -766,6 +867,10 @@ export async function parseCodexFile(
     session.lastStatus = 'completed'
   }
 
+  session.lastToolName = carry.lastToolName ?? null
+  session.isParked = false
+  session.hasOpenTurn = Boolean(carry.openTurn)
+
   const outputTurns = [...completedTurns]
   if (carry.openTurn) {
     const snap = finalizeCodexOpenTurn(carry.openTurn)
@@ -773,6 +878,7 @@ export async function parseCodexFile(
   }
 
   return {
+    schemaVersion: PARSER_SCHEMA_VERSION,
     filePath,
     provider: 'codex',
     mtimeMs: stat.mtimeMs,
@@ -781,6 +887,7 @@ export async function parseCodexFile(
     session,
     requests,
     turns: outputTurns,
+    ...invocations.export(),
     parseErrors,
     codexCarry: carry,
   }
