@@ -6,7 +6,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-![Version](https://img.shields.io/badge/version-0.6.0-3b82f6?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.7.0-3b82f6?style=flat-square)
 ![Orca](https://img.shields.io/badge/Orca-%3E%3D1.4.300-14b8a6?style=flat-square)
 ![Agents](https://img.shields.io/badge/agents-Codex%20%7C%20Antigravity%20%7C%20Pi-8b5cf6?style=flat-square)
 ![Privacy](https://img.shields.io/badge/privacy-local--only-10b981?style=flat-square)
@@ -23,6 +23,12 @@
 Insighter for Orca turns raw local agent logs from **Codex**, **Antigravity (`agy`)**, and **Pi** into a unified, local-first observability sidebar inside **Orca** — plus a zero-dependency **MCP server** and standalone **CLI** so agents can inspect telemetry without re-parsing transcripts.
 
 ## Features at a Glance
+
+### Hardened Cross-Provider Orchestration & Telemetry (`v0.7.0`)
+
+- **Cross-Provider Coordinator & Role Resolution** — Recovers Codex/Pi coordinators via transcript `coordinatedRunIds` (from coordinator-only `orchestration` commands) and `orca agent show` enrichment, deduplicates dispatched workers on cold start via `RawWorker.resource.endpointIncarnation`, keeps live Run summary `endedAt`/`exactCount`/workspace accurate, and preserves worker dispatch roles (such as `implementer`) when workers spawn internal subagents; resolved roles propagate into `Sessions`.
+- **Deterministic Linkage, Cross-Run Allocation & Compact Summaries** — Adds order-invariant session-to-run link resolution, cross-run request allocation, compact `insight_run` / CLI `run` parity, and open-gate / multi-worktree commit SHA deduplication telemetry.
+- **Skill & MCP Telemetry, Live Flow Ticker & Codex Fork Baseline Fix** — Tracks Skill/MCP invocations (including error counts), adds a live branch flow ticker, ships standalone `skills/orca-insighter/SKILL.md`, and fixes Codex forked/continuation `token_count` baseline inflation (`PARSER_SCHEMA_VERSION = 4`).
 
 ### Standalone Widescreen Dashboard (`v0.6.0`)
 

@@ -6,7 +6,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-![Version](https://img.shields.io/badge/version-0.6.0-3b82f6?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.7.0-3b82f6?style=flat-square)
 ![Orca](https://img.shields.io/badge/Orca-%3E%3D1.4.300-14b8a6?style=flat-square)
 ![Agents](https://img.shields.io/badge/agents-Codex%20%7C%20Antigravity%20%7C%20Pi-8b5cf6?style=flat-square)
 ![Privacy](https://img.shields.io/badge/privacy-local--only-10b981?style=flat-square)
@@ -23,6 +23,12 @@
 **Insighter for Orca** 将本机 **Codex**、**Antigravity (`agy`)** 与 **Pi** 的会话日志汇总为 **Orca** 右侧边栏内的统一可观测面板，同时内置零依赖 **MCP 服务** 与独立 **CLI**，方便 Agent 直接查询遥测数据而无需反复解析原始日志。
 
 ## 核心功能详解
+
+### 跨 Provider 编排识别强化与遥测升级（`v0.7.0`）
+
+- **跨 Provider 协调者与角色精准识别**：通过协调者会话中专属 `orchestration` 命令提取 `coordinatedRunIds` 并结合 `orca agent show` 元数据还原 Codex/Pi 协调者；冷启动时基于 `RawWorker.resource.endpointIncarnation` 对已派发 worker 去重避免泄漏为独立 `session:*` Run；准确汇总活跃 Run 的 `endedAt`、`exactCount` 与协调者工作区；当 worker 内部派生子代理时保留原派发角色（如 `implementer`），并将解析角色透传至 `Sessions`。
+- **确定性关联、跨 Run 归因与紧凑摘要**：实现与查询顺序无关的 session-to-run 链接解析、跨 Run 请求级归因分摊、`insight_run` / CLI `run` 紧凑视图对齐，以及开放决策门与多工作树 Commit SHA 去重统计。
+- **Skill / MCP 调用追踪、实时流式动态与 Codex 分叉基线修复**：追踪 Skill/MCP 调用与错误次数，新增分支图实时动态条与独立 `skills/orca-insighter/SKILL.md`，并修复 Codex fork/续跑会话首次 `token_count` 继承父会话累计值导致的虚高问题（`PARSER_SCHEMA_VERSION = 4`）。
 
 ### 独立宽屏页面（`v0.6.0`）
 
