@@ -40,7 +40,7 @@ Commands:
   sessions                  Sessions list with title, status, cost, turn timing & peak Context
   context <sessionId>       SpaceSniffer/Magpie Context breakdown for one session
   runs                      Orchestration & standalone session subagent runs with link counts
-  run <runId>               Run summary & gates (use --full for full Tree/Timeline)
+  run <runId>               Run summary, dispatches & gates (compact by default; --full or --detail full for Tree/Timeline)
   retro [target]            Universal diagnostic retrospective (run_*/session:*/<sessionId>/scope)
   requests                  Paginated per-request usage metrics (cost, tokensPerSec, context delta)
   space                     Git diff stats, source/test/doc breakdown & optional 2-level disk breakdown
@@ -63,14 +63,15 @@ Common Options:
   --model <name>            Filter model name
   --worktree <path>         Filter child worktree path
   --session <id>            Filter single session ID
-  --sort <mode>             Sort key for sessions or requests
+  --sessions <csv>          Filter multiple session IDs for requests
+  --sort <mode>             Sort key (sessions: time_desc|tokens_desc|cost_desc|context_peak|requests_desc; requests: time_desc|tokens_desc|cost_desc|duration_desc|context_spike)
   --limit <n>               Max items to return
   --cursor <token>          Pagination cursor for requests
   --provider <p>            Hint provider for context command (codex|agy|pi)
   --type <t>                Retro subject type: run|session|scope
   --run <id>                Target run ID for retro command
   --format <fmt>            Retro output format: text|json|markdown
-  --detail <level>          Retro detail tier: compact|full
+  --detail <level>          Detail tier for run or retro: compact|full
   --agent-prompt            Prepend external Agent handoff prompt in retro markdown
   --lang <zh|en>            Retro output locale (default: zh)
   --full                    Include full Tree & Timeline for run command
@@ -553,8 +554,12 @@ export async function runCli(
           limit: getInt(parsed.flags, 'limit'),
         })
         return emit(res, () => {
+          const srcSuffix =
+            res.linkCoverage && res.linkCoverage.orcaSourceStatus !== 'available'
+              ? ` | source=${res.linkCoverage.orcaSourceStatus}`
+              : ''
           const lines = [
-            `Sessions (${res.totalMatched} matched | active=${res.statusCounts.active} waiting=${res.statusCounts.waiting} completed=${res.statusCounts.completed} error=${res.statusCounts.error})`,
+            `Sessions (${res.totalMatched} matched | active=${res.statusCounts.active} waiting=${res.statusCounts.waiting} completed=${res.statusCounts.completed} error=${res.statusCounts.error}${srcSuffix})`,
           ]
           for (const s of res.items.slice(0, 15)) {
             const ctx = s.peakContextUsed !== null ? `ctx=${formatTokensCompact(s.peakContextUsed)}` : 'ctx=—'
@@ -564,11 +569,14 @@ export async function runCli(
             if (s.toolErrorCount) healthParts.push(`err=${s.toolErrorCount}`)
             if (s.compactionCount) healthParts.push(`compact=${s.compactionCount}`)
             if (s.abortedCount) healthParts.push(`abort=${s.abortedCount}`)
-            if (s.reworkCount || s.retryCount) healthParts.push(`rework=${(s.reworkCount ?? 0) + (s.retryCount ?? 0)}`)
+            const followUp = s.followUpCount ?? s.reworkCount
+            if (followUp) healthParts.push(`followUp=${followUp}`)
+            if (s.retryCount) healthParts.push(`retry=${s.retryCount}`)
+            if (s.maxChainDepth) healthParts.push(`depth=${s.maxChainDepth}`)
             const healthSuffix = healthParts.length > 0 ? ` [${healthParts.join(' ')}]` : ''
             const titleSuffix = s.title ? ` "${s.title}"` : ''
             lines.push(
-              `  [${s.status}] ${s.provider} ${s.sessionId.slice(0, 8)} ${s.primaryModel ?? '—'} · ${formatTokensCompact(s.totalTokens)}${cost} · ${ctx} · ${s.requestCount}r/${s.turnCount}t · ${s.confidence}${healthSuffix}${titleSuffix}`
+              `  [${s.status}] ${s.provider} ${s.sessionId.slice(0, 8)} ${s.primaryModel ?? '—'} · ${formatTokensCompact(s.totalTokens)}${cost} · ${ctx} · ${s.requestCount}r/${s.turnCount}t · ${s.linkState ?? s.confidence}${healthSuffix}${titleSuffix}`
             )
           }
           return lines.join('\n')
@@ -585,14 +593,26 @@ export async function runCli(
         const res = await service.getSessionContext({ sessionId, provider, days })
         return emit(res, () => {
           const ref = res.referenceContextUsed !== null ? formatTokensCompact(res.referenceContextUsed) : formatTokensCompact(res.totalEstimatedTokens)
+          const extraCtx: string[] = []
+          if (res.peakContextUsed !== null && res.peakContextUsed !== res.referenceContextUsed) {
+            extraCtx.push(`peak=${formatTokensCompact(res.peakContextUsed)}`)
+          }
+          if (typeof res.cumulativeInputTokens === 'number' && res.cumulativeInputTokens > 0) {
+            extraCtx.push(`cumIn=${formatTokensCompact(res.cumulativeInputTokens)}`)
+          }
+          const extraCtxSuffix = extraCtx.length > 0 ? ` (${extraCtx.join(', ')})` : ''
           const lines = [
-            `Context (${res.provider} ${res.sessionId.slice(0, 8)}): ${ref}${res.contextWindow ? ` / ${formatTokensCompact(res.contextWindow)}` : ''} | compactions=${res.compactionCount}`,
+            `Context (${res.provider} ${res.sessionId.slice(0, 8)}): ${ref}${res.contextWindow ? ` / ${formatTokensCompact(res.contextWindow)}` : ''}${extraCtxSuffix} | compactions=${res.compactionCount}`,
           ]
           for (const c of res.categories) {
             lines.push(`  - ${c.label}: ${formatTokensCompact(c.tokens)} (${c.sharePct}%)`)
           }
           if (res.topTools.length > 0) {
-            lines.push(`  Tools: ${res.topTools.map((t) => `${t.name}(${t.sharePct}%)`).join(', ')}`)
+            const moreTools =
+              res.topToolsTruncated && typeof res.totalToolsObserved === 'number' && res.totalToolsObserved > res.topTools.length
+                ? ` (+${res.totalToolsObserved - res.topTools.length} more)`
+                : ''
+            lines.push(`  Tools: ${res.topTools.map((t) => `${t.name}(${t.sharePct}%)`).join(', ')}${moreTools}`)
           }
           if (res.loadedSkills.length > 0) {
             lines.push(`  Skills: ${res.loadedSkills.join(', ')}`)
@@ -631,7 +651,7 @@ export async function runCli(
         }
         const res = await service.getRunDetail({
           runId,
-          detail: parsed.flags.get('full') === true ? 'full' : 'compact',
+          detail: parsed.flags.get('full') === true || getStr(parsed.flags, 'detail') === 'full' ? 'full' : 'compact',
           confidences: getCsvEnum<LinkConfidence>(parsed.flags, 'confidences', VALID_CONFS),
           force: parsed.flags.get('force') === true,
           days,
@@ -652,6 +672,14 @@ export async function runCli(
             lines.push(
               `  coordinator: status=${cl.status} confidence=${cl.confidence} source=${cl.linkSource}${cl.sessionId ? ` session=${cl.sessionId.slice(0, 12)}` : ''}${cl.missingReason ? ` reason=${cl.missingReason}` : ''}`
             )
+          }
+          const openGates = (res.gates ?? []).filter((g) => g.isOpen)
+          if (openGates.length > 0) {
+            const gateSummary = openGates
+              .slice(0, 3)
+              .map((g) => `${g.title}(${g.openDurationMs != null ? fmtDur(g.openDurationMs) : '—'})`)
+              .join(', ')
+            lines.push(`  openGates (${openGates.length}): ${gateSummary}`)
           }
           if (res.liveSummary) {
             const lv = res.liveSummary
@@ -727,10 +755,23 @@ export async function runCli(
         const lines = [
           `Retro [${report.subject.type}] ${report.subject.label}`,
           `  tokens=${formatTokensCompact(f.totalTokens)} cost=${f.estimatedCostUsd !== null ? formatUsdCompact(f.estimatedCostUsd) : '—'} cache=${f.cacheHitRate !== null ? `${(f.cacheHitRate * 100).toFixed(1)}%` : '—'} wall=${fmtDur(f.wallMs)} wait=${f.waitRatioPct !== null ? `${f.waitRatioPct.toFixed(1)}%` : '—'}`,
-          `  links: exact=${report.subject.linkCounts.exact} inferred=${report.subject.linkCounts.inferred} unlinked=${report.subject.linkCounts.unlinked} | rework=${f.reworkTotal} toolErr=${f.toolErrorCount} compact=${f.compactionCount}`,
+          `  links(${report.subject.linkUnit ?? 'session'}): exact=${report.subject.linkCounts.exact} inferred=${report.subject.linkCounts.inferred} unlinked=${report.subject.linkCounts.unlinked} | followUp=${f.followUpCount} retry=${f.retryCount} depth=${f.maxChainDepth ?? 0} toolErr=${f.toolErrorCount} compact=${f.compactionCount}${report.subject.linkCoverage ? ` | source=${report.subject.linkCoverage.orcaSourceStatus}` : ''}`,
+        ]
+        if (report.subject.coordinatorLink) {
+          const cl = report.subject.coordinatorLink
+          lines.push(
+            `  coordinator: status=${cl.status} confidence=${cl.confidence} source=${cl.linkSource}${cl.sessionId ? ` session=${cl.sessionId.slice(0, 12)}` : ''}${cl.missingReason ? ` reason=${cl.missingReason}` : ''}`
+          )
+        }
+        if (f.allocation && (f.allocation.unallocatedRequests > 0 || f.allocation.otherActivityRequests > 0)) {
+          lines.push(
+            `  allocation: basis=${f.allocation.basis} unallocated=${formatTokensCompact(f.allocation.unallocatedTokens)} other=${formatTokensCompact(f.allocation.otherActivityTokens)}`
+          )
+        }
+        lines.push(
           `  code: files=${c.filesChanged} (+${c.insertions}/-${c.deletions}) commits=${c.commitsCount} [${c.attribution}]`,
           `  ${locale === 'en' ? 'notices' : '提醒'} (${report.findings.length}):`,
-        ]
+        )
         const noticeTag = locale === 'en' ? 'Notice' : '提醒'
         for (const item of report.findings.slice(0, 8)) {
           lines.push(`    - [${noticeTag}] ${item.title} (${item.impactText})`)
@@ -738,6 +779,13 @@ export async function runCli(
         return { exitCode: 0, stdout: lines.join('\n') + '\n', stderr: '' }
       }
       case 'requests': {
+        const sessionsRaw = getStr(parsed.flags, 'sessions')
+        const sessionIds = sessionsRaw
+          ? sessionsRaw
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : undefined
         const res = await service.getRequests({
           scope,
           projectId,
@@ -749,6 +797,7 @@ export async function runCli(
           model: getStr(parsed.flags, 'model') ?? null,
           worktree: getStr(parsed.flags, 'worktree') ?? null,
           sessionId: getStr(parsed.flags, 'session') ?? null,
+          sessionIds: sessionIds && sessionIds.length > 0 ? sessionIds : undefined,
           sort: getStr(parsed.flags, 'sort') as RequestsSort | undefined,
           limit: getInt(parsed.flags, 'limit'),
           cursor: getStr(parsed.flags, 'cursor') ?? null,

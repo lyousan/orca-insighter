@@ -114,7 +114,10 @@ export function buildSingleRunCoverage(
     for (const ch of node.children) walk(ch)
   }
   walk(graph.tree)
-  const hasRunData = graph.summary.taskCount > 0 || graph.summary.dispatchCount > 0 || Boolean(graph.run.sessionId)
+  const hasRunData =
+    graph.summary.taskCount > 0 ||
+    graph.summary.dispatchCount > 0 ||
+    Boolean(graph.run.coordinatorLink?.sessionId || graph.tree.sessionId)
   return {
     unit: 'dispatch',
     checkedScope: 'single_run',

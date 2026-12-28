@@ -575,8 +575,14 @@ export class InsighterService {
     await this.ensureIndexed(targetDays, false)
     const counts = this.store.getCounts()
     const files = this.getEffectiveFiles()
+    const uniqueSessions = new Set<string>()
     let totalRequests = 0
-    for (const f of files) totalRequests += f.requests.length
+    let effErrors = 0
+    for (const f of files) {
+      uniqueSessions.add(`${f.provider}:${f.session.sessionId}`)
+      totalRequests += f.requests.length
+      effErrors += f.parseErrors
+    }
     const wsPath = this.defaultWorkspacePath
     return {
       version: VERSION,
@@ -588,9 +594,9 @@ export class InsighterService {
       lastScanAt: this.store.lastScanAt,
       lastScanMs: this.store.lastScanMs,
       indexedFiles: files.length,
-      indexedSessions: files.length,
+      indexedSessions: uniqueSessions.size,
       indexedRequests: totalRequests,
-      parseErrors: counts.parseErrors,
+      parseErrors: Math.max(counts.parseErrors, effErrors),
       inProgress: this.store.inProgress,
       rssMb: Math.round((process.memoryUsage().rss / 1_048_576) * 10) / 10,
       pluginDir: PLUGIN_ROOT_DIR,

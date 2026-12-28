@@ -2681,7 +2681,7 @@
                       <span class="guide-block-title" data-i18n="guideSkillTitle">1. 安装独立 Skill（推荐）</span>
                       <button id="btn-copy-skill" class="btn-xs primary" type="button" data-i18n="btnCopySkill">复制安装命令</button>
                     </div>
-                    <div class="note" data-i18n-html="guideSkillHtml">将 <code>orca-insighter</code> Skill 链接到 <code>~/.agents/skills/</code>，提供只读查询顺序、口径边界与 CLI 降级指南。</div>
+                    <div class="note" data-i18n-html="guideSkillHtml">通过标准 <code>skills</code> CLI 安装 <code>orca-insighter</code> Skill（加 <code>-g</code> 可全局安装），提供只读查询顺序、口径边界与 CLI 降级指南。</div>
                     <pre id="guide-skill-pre" class="guide-code-pre"></pre>
                   </div>
 
@@ -2698,7 +2698,7 @@
                   </div>
 
                   <div class="guide-meta-list">
-                    <span data-i18n-html="guideCliHtml">CLI 降级命令：<code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;catalog|overview|activity|sessions|context|runs|run|retro|requests|space|storage&gt; --json</code></span>
+                    <span data-i18n-html="guideCliHtml">CLI 降级命令：<code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;status|catalog|overview|activity|sessions|context|runs|run|retro|requests|space|storage&gt; --json</code></span>
                   </div>
                   <div class="note" data-i18n="guideNote">核对版本与重复注册：检查客户端 MCP 列表应包含 11 个 insight_* 只读工具，或运行 status --json 查看当前版本。</div>
                 </div>
@@ -3194,14 +3194,14 @@
           sessTurnCount: '{count} 轮',
           guideTitle: '安装 Skill 与 MCP',
           guideSkillTitle: '1. 安装独立 Skill（推荐）',
-          guideSkillHtml: '将 <code>orca-insighter</code> Skill 软链接到 <code>~/.agents/skills/</code>，提供只读查询顺序、统计口径与 CLI 降级指南。',
+          guideSkillHtml: '通过标准 <code>skills</code> CLI 安装 <code>orca-insighter</code> Skill（加 <code>-g</code> 可全局安装），提供只读查询顺序、统计口径与 CLI 降级指南。',
           btnCopySkill: '复制安装命令',
           guideMcpTitle: '2. 配置只读 MCP Server',
           btnCopyMcp: '复制 MCP 配置',
           btnCopied: '已复制 ✓',
           guideMcpHtml: 'MCP 服务：<code style="font-size:9.5px;">orca-insighter</code>（11 个只读工具；Orca 插件内已自动挂载，无需重复注册）',
           guideMcpExternalDesc: '若在外部 Agent 客户端（Claude Code / Codex / Cursor 等）独立使用，可添加以下配置：',
-          guideCliHtml: 'CLI 降级命令：<code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;catalog|overview|activity|sessions|context|runs|run|retro|requests|space|storage&gt; --json</code>',
+          guideCliHtml: 'CLI 降级命令：<code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;status|catalog|overview|activity|sessions|context|runs|run|retro|requests|space|storage&gt; --json</code>',
           guideNote: '核对版本与重复注册：检查客户端 MCP 列表应包含 11 个 insight_* 只读工具，或运行 status --json 查看当前版本。',
           toastCopiedSkill: '已复制 Skill 安装命令',
           toastCopiedMcp: '已复制 MCP 配置 JSON',
@@ -3804,14 +3804,14 @@
           sessTurnCount: '{count} turns',
           guideTitle: 'Install Skill & MCP',
           guideSkillTitle: '1. Install Standalone Skill (Recommended)',
-          guideSkillHtml: 'Symlink the <code>orca-insighter</code> Skill into <code>~/.agents/skills/</code> for read-only query order, metric boundaries, and CLI fallback.',
+          guideSkillHtml: 'Install the <code>orca-insighter</code> Skill via the standard <code>skills</code> CLI (add <code>-g</code> for global install) for read-only query order, metric boundaries, and CLI fallback.',
           btnCopySkill: 'Copy Install Cmd',
           guideMcpTitle: '2. Configure Read-Only MCP Server',
           btnCopyMcp: 'Copy MCP Config',
           btnCopied: 'Copied ✓',
           guideMcpHtml: 'MCP server: <code style="font-size:9.5px;">orca-insighter</code> (11 read-only tools; auto-mounted inside Orca, do not register twice)',
           guideMcpExternalDesc: 'For standalone clients (Claude Code / Codex / Cursor, etc.), add this MCP entry:',
-          guideCliHtml: 'CLI fallback: <code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;catalog|overview|activity|sessions|context|runs|run|retro|requests|space|storage&gt; --json</code>',
+          guideCliHtml: 'CLI fallback: <code style="font-size:9.5px;">node bin/orca-insighter.mjs &lt;status|catalog|overview|activity|sessions|context|runs|run|retro|requests|space|storage&gt; --json</code>',
           guideNote: 'Verify version & duplicates: ensure tools/list exposes 11 insight_* read-only tools, or run status --json.',
           toastCopiedSkill: 'Skill install command copied',
           toastCopiedMcp: 'MCP config JSON copied',
@@ -12706,14 +12706,10 @@
       let copySkillTimer = null
       let copyMcpTimer = null
       let currentPluginDir = '<path-to-orca-insighter>'
+      const SKILL_INSTALL_COMMAND = 'npx skills add lyousan/orca-insighter'
 
-      function shellSingleQuote(s) {
-        return `'${String(s).replace(/'/g, "'\\''")}'`
-      }
-
-      function buildSkillInstallCommand(pluginDir) {
-        const cleanDir = String(pluginDir || '<path-to-orca-insighter>').replace(/\/+$/, '')
-        return `mkdir -p ~/.agents/skills && ln -sfn ${shellSingleQuote(`${cleanDir}/skills/orca-insighter`)} ~/.agents/skills/orca-insighter`
+      function buildSkillInstallCommand() {
+        return SKILL_INSTALL_COMMAND
       }
 
       function buildMcpConfigJson(pluginDir) {
@@ -12737,7 +12733,7 @@
           currentPluginDir = pluginDir.trim()
         }
         const skillPreEl = $('guide-skill-pre')
-        if (skillPreEl) skillPreEl.textContent = buildSkillInstallCommand(currentPluginDir)
+        if (skillPreEl) skillPreEl.textContent = buildSkillInstallCommand()
         const mcpPreEl = $('guide-mcp-pre')
         if (mcpPreEl) mcpPreEl.textContent = buildMcpConfigJson(currentPluginDir)
       }
@@ -12957,7 +12953,7 @@
       })
       $('btn-copy-skill').addEventListener('click', (e) => {
         e.stopPropagation()
-        void copyTextToClipboard(buildSkillInstallCommand(currentPluginDir)).then((ok) => {
+        void copyTextToClipboard(buildSkillInstallCommand()).then((ok) => {
           if (ok) {
             showToast(t('toastCopiedSkill'))
             const btn = $('btn-copy-skill')

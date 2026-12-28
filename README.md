@@ -73,7 +73,7 @@ Insighter for Orca turns raw local agent logs from **Codex**, **Antigravity (`ag
 
 - **Cursor-Paginated Requests Tab** sortable by Latest, Tokens, Duration, or Context Spike, with drill-down pills from Flow tasks or Sessions.
 - **Full Bilingual Localization (`English` / `简体中文`)** covering every view, tab bar (`Overview · Sessions · Flow · Requests · Settings` / `概览 · 会话 · 编排 · 请求 · 设置`), ranking dimension tab, tooltip, drawer, and status bar tooltip. Defaults to following Orca's UI locale (`auto`), or pin `zh` / `en` directly in Settings.
-- **Settings & Runtime Diagnostics** exposing history window (`1–365d`), workspace poll interval (`15–3600s`), live SQLite mode, indexed files/sessions/requests, scan latency, worker RSS, one-click index rebuild, redacted JSON snapshot export, and a copyable Agent Best-Practice Prompt.
+- **Settings & Runtime Diagnostics** exposing history window (`1–365d`), workspace poll interval (`15–3600s`), pricing sync & overrides, global archive retention, live SQLite mode, indexed files/sessions/requests, scan latency, worker RSS, one-click index rebuild, redacted JSON snapshot export, and an **Install Skill & MCP** guide card (`npx skills add lyousan/orca-insighter` + standalone MCP JSON).
 
 <p align="center">
   <img src="docs/images/feature-requests-i18n.png" alt="Per-request ledger in English beside Overview in Simplified Chinese with fully localized tab bar" width="100%" />
@@ -132,23 +132,40 @@ Status page: <https://onorca.dev/plugins/lyousan/orca-insighter>
 | `historyDays` | integer | `14` | `1–365` | Default history lookback window in days |
 | `spacePollIntervalSec` | integer | `60` | `15–3600` | Workspace Git diff & disk usage poll interval in seconds |
 | `language` | string | `"auto"` | `"auto"`, `"zh"`, `"en"` | Panel & status bar display language (`auto` follows Orca locale) |
+| `pricingAutoSync` | boolean | `true` | `true` / `false` | Auto-sync public API pricing (models.dev / OpenRouter) |
+| `pricingOverridesJson` | string | `"{}"` | JSON object | Per-model pricing overrides or alias mappings |
+| `globalStorageEnabled` | boolean | `true` | `true` / `false` | Enable global persistent archive storage (`~/.orca-insighter/`) |
+| `cleanupOnRemove` | boolean | `false` | `true` / `false` | Clean up archived data when a workspace or project is removed |
 
 ## MCP Server (`orca-insighter`)
 
-The bundled zero-dependency stdio JSON-RPC 2.0 MCP server (`node bin/orca-insighter-mcp.mjs`) supports both newline-delimited JSON and `Content-Length` framing, exposing 10 strictly read-only tools:
+The bundled zero-dependency stdio JSON-RPC 2.0 MCP server (`node bin/orca-insighter-mcp.mjs`) supports both newline-delimited JSON and `Content-Length` framing, exposing 11 strictly read-only tools (annotated with `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`):
 
 | Tool | Description | Key Parameters |
 | --- | --- | --- |
 | `insight_catalog` | Discover Orca projects & workspaces (registry + live + logs) | `days`, `force` |
-| `insight_overview` | Token/cache KPIs, est. API cost, turn timing, parallelism, rankings & activity | `scope`, `projectId`, `workspacePath`, `dateRange`, `tzOffsetMin`, `days`, `agents`, `model`, `worktree`, `sessionId` |
+| `insight_overview` | Token/cache KPIs, est. API cost, turn timing, parallelism, rankings, Skill & MCP `invocations` & activity | `scope`, `projectId`, `workspacePath`, `dateRange`, `tzOffsetMin`, `days`, `agents`, `model`, `worktree`, `sessionId` |
 | `insight_activity` | Token activity heatmap & stacked bar buckets | `scope`, `projectId`, `workspacePath`, `range`, `tzOffsetMin`, `days`, `agents`, `model`, `worktree`, `sessionId` |
-| `insight_sessions` | Sessions with title, status, confidence, est. cost, turn timing & peak Context | `scope`, `projectId`, `dateRange`, `tzOffsetMin`, `days`, `agents`, `statuses`, `confidences`, `sort`, `limit` |
-| `insight_session_context` | SpaceSniffer-style Context breakdown (no raw prose) | `sessionId` (required), `provider`, `days` |
+| `insight_sessions` | Sessions with title, status, `linkState`, `linkCoverage`, `agentRole`, health signals (`followUpCount`/`retryCount`/`maxChainDepth`), est. cost, turn timing & peak Context | `scope`, `projectId`, `workspacePath`, `dateRange`, `tzOffsetMin`, `days`, `agents`, `statuses`, `confidences`, `model`, `worktree`, `sort`, `limit` |
+| `insight_session_context` | SpaceSniffer-style Context breakdown (`currentContextUsed`/`peakContextUsed`/`cumulativeInputTokens`, compaction peaks, `topToolsTruncated`, `signalCoverage`, no raw prose) | `sessionId` (required), `provider`, `days` |
 | `insight_runs` | Orchestration & standalone session subagent runs (`source="session"`) | `scope`, `projectId`, `workspacePath`, `dateRange`, `tzOffsetMin`, `days`, `limit`, `force` |
-| `insight_retro` | Universal diagnostic retrospective across `run`, `session`, or `scope` (5 dimensions, Git ROI, Top-N context samples, JSON/Markdown) | `subjectType`, `runId`, `sessionId`, `scope`, `dateRange`, `confidences`, `format`, `detail`, `includeAgentPrompt`, `locale`, `force` |
-| `insight_requests` | Cursor-paginated per-request metrics, est. cost, `tokensPerSec` & context deltas | `scope`, `projectId`, `dateRange`, `tzOffsetMin`, `days`, `agents`, `sessionId`, `sessionIds`, `sort`, `cursor`, `limit` |
+| `insight_run` | Compact or full read-only Run detail (`coordinatorLink`, `coverage`, `summary.waitBreakdown`, per-dispatch `linkEvidence` & `usageAttribution`, open gates, `liveSummary`, `recentFlowEvents`) | `runId` (required), `detail`, `includeDispatches`, `includeGates`, `includeTree`, `includeTimeline`, `confidences`, `days`, `force` |
+| `insight_retro` | Universal diagnostic retrospective across `run`, `session`, or `scope` (5 dimensions, `linkCoverage`, `coordinatorLink`, `waitBreakdown`, cross-Run `allocation`, committed/uncommitted Git ROI with SHA dedup, JSON/Markdown) | `subjectType`, `runId`, `sessionId`, `scope`, `projectId`, `workspacePath`, `dateRange`, `tzOffsetMin`, `days`, `agents`, `confidences`, `format`, `detail`, `includeAgentPrompt`, `locale`, `force` |
+| `insight_requests` | Cursor-paginated per-request metrics, est. cost, `tokensPerSec` & context deltas | `scope`, `projectId`, `workspacePath`, `dateRange`, `tzOffsetMin`, `days`, `agents`, `model`, `worktree`, `sessionId`, `sessionIds`, `sort`, `cursor`, `limit` |
 | `insight_worktree_space` | Git diff stats, `source`/`test`/`doc` breakdown, directory-grouped `changeTree` & optional 2-level disk usage | `workspacePath`, `includeDisk`, `force` |
 | `insight_storage` | Read-only global archive size & missing-workspace diagnostics | `force` |
+
+## Agent Skill (`orca-insighter`)
+
+Install the standalone Agent Skill (`skills/orca-insighter/SKILL.md`) using the standard `skills` CLI:
+
+```bash
+npx skills add lyousan/orca-insighter
+# Global install across projects:
+npx skills add lyousan/orca-insighter -g
+```
+
+The Skill teaches agents the compact-first read-only query order, metric and evidence boundaries (dispatch vs session counts, `linkCoverage`, `coordinatorLink`, `allocation`, `signalCoverage`, `waitBreakdown`), CLI fallback commands, and MCP registration verification.
 
 ## CLI Reference
 
@@ -161,20 +178,20 @@ node bin/orca-insighter.mjs activity --range 30d --scope all
 node bin/orca-insighter.mjs sessions --sort cost_desc --limit 20
 node bin/orca-insighter.mjs context <sessionId> --provider codex
 node bin/orca-insighter.mjs runs --range 7d
-node bin/orca-insighter.mjs run <runId>                      # add --full for Tree & Timeline
+node bin/orca-insighter.mjs run <runId>                      # add --full or --detail full for Tree & Timeline
 node bin/orca-insighter.mjs retro [runId|sessionId] --format markdown --detail full --lang en
-node bin/orca-insighter.mjs requests --sort cost_desc --limit 20
+node bin/orca-insighter.mjs requests --sort cost_desc --limit 20   # filter multiple with --sessions id1,id2
 node bin/orca-insighter.mjs space --disk
 node bin/orca-insighter.mjs storage                          # CLI-only: add --clean <mode>
 node bin/orca-insighter.mjs web --orca                       # local 127.0.0.1 widescreen dashboard (--no-open, --port <n>)
 node bin/orca-insighter.mjs prompt                           # print coordinator best-practice prompt
 ```
 
-Common flags: `--json`, `--scope <workspace|project|all>`, `--project <id|name>`, `--workspace <path>`, `--range <today|24h|yesterday|7d|30d|all>`, `--tz-offset <min>`, `--days <n>`, `--agents <csv>`, `--statuses <csv>`, `--confidences <csv>`, `--model <name>`, `--worktree <path>`, `--session <id>`, `--sort <mode>`, `--limit <n>`, `--cursor <token>`, `--type <run|session|scope>`, `--run <id>`, `--format <text|json|markdown>`, `--detail <compact|full>`, `--agent-prompt`, `--lang <zh|en>`, `--clean <all|older_than_7d|older_than_30d|missing_workspaces>`, `--global-dir <path|none>`, `--force`.
+Common flags: `--json`, `--scope <workspace|project|all>`, `--project <id|name>`, `--workspace <path>`, `--range <today|24h|yesterday|7d|30d|all>`, `--tz-offset <min>`, `--days <n>`, `--agents <csv>`, `--statuses <csv>`, `--confidences <csv>`, `--model <name>`, `--worktree <path>`, `--session <id>`, `--sessions <csv>`, `--provider <codex|agy|pi>`, `--sort <mode>`, `--limit <n>`, `--cursor <token>`, `--type <run|session|scope>`, `--run <id>`, `--format <text|json|markdown>`, `--detail <compact|full>`, `--full`, `--disk`, `--agent-prompt`, `--lang <zh|en>`, `--clean <all|older_than_7d|older_than_30d|missing_workspaces>`, `--global-dir <path|none>`, `--port <n>`, `--no-open`, `--orca`, `--target <orca|external>`, `--host <addr>`, `--force`.
 
 ## Orchestration Best Practices
 
-To achieve 100% exact linkage and rich retrospectives when orchestrating agents in Orca:
+To achieve high-confidence exact linkage and rich retrospectives when orchestrating agents in Orca:
 
 - Create a run with `orca orchestration run-create --objective "[<group>][#<workItem>] ..."` and pass `--run <run_id>` on every task/worker.
 - Wire DAG & attribution flags: `--parent <task_id>`, `--deps '["task_a"]'`, `--from <handle>`, `--task-title`, `--display-name`.
@@ -185,7 +202,7 @@ To achieve 100% exact linkage and rich retrospectives when orchestrating agents 
   - Title: `[<group>][#<id>][<Role>(-R<round>)?] <short title>` (e.g. `Coordinator | Implementer | Reviewer | Fixer`)
   - First line of `--spec`: `<!-- meta: {"role":"implementer","stage":"verify","workItem":"#123","group":"sprint-4","round":1,"tags":["backend"]} -->`
 
-Run `node bin/orca-insighter.mjs prompt` (or click **Copy Prompt** in the **Settings** tab) to copy the full snippet into `AGENTS.md` / `CLAUDE.md`.
+Install the Skill via `npx skills add lyousan/orca-insighter` (or copy the Skill/MCP snippets from **Settings → Install Skill & MCP**), or run `node bin/orca-insighter.mjs prompt` to print the snippet for `AGENTS.md` / `CLAUDE.md`.
 
 ## Development
 

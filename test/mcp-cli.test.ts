@@ -8,8 +8,10 @@ import { InsighterService } from '../src/cli/runtime'
 import { startOfLocalDayUtc } from '../src/domain/activity'
 import type { ParsedSessionFile } from '../src/domain/model'
 import { createMcpDispatcher, MCP_TOOLS, startStdioMcpServer, type JsonRpcResponse } from '../src/mcp/server'
+import type { RunGraphResponse } from '../src/protocol'
 import { OrcaCliCollector } from '../src/worker/collectors/orca-cli'
 import { WorktreeSpaceCollector } from '../src/worker/collectors/worktree-space'
+import { buildSingleRunCoverage } from '../src/worker/link-resolver'
 import { GlobalArchiveStore } from '../src/worker/store/global-store'
 
 const FIXTURES = path.resolve(process.cwd(), 'test/fixtures')
@@ -163,6 +165,8 @@ test('MCP dispatcher serves initialize, tools/list, all 11 read-only tools, and 
       assert.equal(t.inputSchema.type, 'object')
       assert.ok(!/clean|delete|purge|remove/i.test(t.name), `MCP must stay strictly read-only, got ${t.name}`)
       assert.ok(!/bodapi|run_retro/i.test(t.name), `Legacy tool name must be removed, got ${t.name}`)
+      assert.equal(t.annotations?.readOnlyHint, true, `Expected readOnlyHint=true for ${t.name}`)
+      assert.equal(t.annotations?.destructiveHint, false, `Expected destructiveHint=false for ${t.name}`)
     }
 
     const callTool = async (name: string, args: Record<string, unknown> = {}) => {
@@ -400,6 +404,37 @@ test('runCli serves catalog, status, overview, activity, sessions, context, runs
     const runFullJson = JSON.parse(runFull.stdout)
     assert.equal(runFullJson.detail, 'full')
     assert.equal('tree' in runFullJson, true)
+
+    const runDetailFull = await runCli(['run', 'run_m1', '--detail', 'full', '--json'], { service: svc })
+    assert.equal(runDetailFull.exitCode, 0)
+    const runDetailFullJson = JSON.parse(runDetailFull.stdout)
+    assert.equal(runDetailFullJson.detail, 'full')
+    assert.equal('tree' in runDetailFullJson, true)
+
+    const sessIds = (JSON.parse(sess.stdout).items as Array<{ sessionId: string }>).slice(0, 2).map((s) => s.sessionId)
+    assert.equal(sessIds.length, 2)
+    const reqsMulti = await runCli(['requests', '--sessions', sessIds.join(','), '--scope', 'all', '--json'], { service: svc })
+    assert.equal(reqsMulti.exitCode, 0)
+    const reqsMultiJson = JSON.parse(reqsMulti.stdout) as { items: Array<{ sessionId: string }>; totalMatched: number }
+    assert.ok(reqsMultiJson.totalMatched >= 2)
+    assert.ok(reqsMultiJson.items.every((r) => sessIds.includes(r.sessionId)))
+
+    const sessTxt = await runCli(['sessions', '--scope', 'all'], { service: svc })
+    assert.equal(sessTxt.exitCode, 0)
+    assert.ok(sessTxt.stdout.includes('Sessions ('))
+
+    const ctxTxt = await runCli(['context', 'sess_codex_001', '--provider', 'codex'], { service: svc })
+    assert.equal(ctxTxt.exitCode, 0)
+    assert.ok(ctxTxt.stdout.includes('Context ('))
+
+    const runTxt = await runCli(['run', 'run_m1'], { service: svc })
+    assert.equal(runTxt.exitCode, 0)
+    assert.ok(runTxt.stdout.includes('links(dispatch):'))
+
+    const retroTxt = await runCli(['retro', 'run_m1', '--lang', 'en'], { service: svc })
+    assert.equal(retroTxt.exitCode, 0)
+    assert.ok(retroTxt.stdout.includes('links(dispatch):'))
+    assert.ok(retroTxt.stdout.includes('followUp='))
 
     const retroRunCli = await runCli(['retro', 'run_m1', '--json'], { service: svc })
     assert.equal(retroRunCli.exitCode, 0)
@@ -812,4 +847,104 @@ test('CLI overview prints Skills & MCP invocation lines and MCP insight_overview
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
+})
+
+test('buildSingleRunCoverage detects coordinator/tree session data and CLI run text prints open gates', async () => {
+  const synthGraph: RunGraphResponse = {
+    generatedAt: 1_700_000_120_000,
+    run: {
+      runId: 'run_coord_only',
+      objective: 'Coordinator only run',
+      startedAt: 1_700_000_000_000,
+      endedAt: 1_700_000_120_000,
+      coordinatorHandle: null,
+      coordinatorLink: {
+        status: 'bound_exact',
+        confidence: 'exact',
+        linkSource: 'hook_prompt',
+        sessionId: 'sess_coord_1',
+        handle: null,
+        provider: 'codex',
+        reason: 'coordinator_terminal_hook_binding',
+        missingReason: null,
+        candidateCount: 1,
+      },
+    },
+    summary: {
+      taskCount: 0,
+      dispatchCount: 0,
+      subagentCount: 0,
+      exactCount: 0,
+      inferredCount: 0,
+      unlinkedCount: 0,
+      followUpCount: 0,
+      retryCount: 0,
+      gateCount: 1,
+      tokens: 100,
+      wallMs: 120_000,
+      activeMs: 30_000,
+      waitMs: 90_000,
+    },
+    tree: {
+      id: 'run:run_coord_only',
+      parentId: null,
+      kind: 'run',
+      title: 'Coordinator only run',
+      status: 'active',
+      confidence: 'exact',
+      linkSource: 'hook_prompt',
+      reworkCount: 0,
+      isFollowUp: false,
+      isRetry: false,
+      followUpOf: null,
+      retryOf: null,
+      deps: [],
+      startedAt: 1_700_000_000_000,
+      endedAt: 1_700_000_120_000,
+      wallMs: 120_000,
+      activeMs: 30_000,
+      waitMs: 90_000,
+      tokens: 100,
+      requestCount: 1,
+      sessionId: 'sess_coord_1',
+      workspacePath: '/workspace/demo-repo',
+      waitingOnHuman: null,
+      children: [],
+    },
+    timeline: { minMs: 1_700_000_000_000, maxMs: 1_700_000_120_000, lanes: [] },
+    edges: [],
+    gates: [
+      {
+        id: 'gate_1',
+        taskId: null,
+        status: 'open',
+        title: 'Approve deploy',
+        createdAt: 1_700_000_030_000,
+        resolvedAt: null,
+        openDurationMs: 90_000,
+        isOpen: true,
+      },
+    ],
+    warnings: ['minor warning'],
+  }
+
+  const cov = buildSingleRunCoverage(synthGraph)
+  assert.equal(cov.orcaSourceStatus, 'available')
+
+  const mockSvc = {
+    getRunDetail: async () => ({
+      generatedAt: synthGraph.generatedAt,
+      sampledAt: synthGraph.generatedAt,
+      detail: 'compact' as const,
+      run: synthGraph.run,
+      summary: synthGraph.summary,
+      coverage: cov,
+      gates: synthGraph.gates,
+      warnings: synthGraph.warnings,
+    }),
+  } as unknown as InsighterService
+
+  const res = await runCli(['run', 'run_coord_only'], { service: mockSvc })
+  assert.equal(res.exitCode, 0)
+  assert.ok(res.stdout.includes('openGates (1): Approve deploy(1m30s)'), `unexpected stdout:\n${res.stdout}`)
 })

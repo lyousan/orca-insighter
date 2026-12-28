@@ -957,6 +957,14 @@ test('I-06: BEST_PRACTICE_PROMPT and standalone SKILL.md stay schema-valid again
   assert.ok(skillText.includes('name: orca-insighter'))
   assert.ok(skillText.includes('insight_run'))
   assert.ok(skillText.includes('insight_retro'))
+  for (const tool of MCP_TOOLS) {
+    assert.ok(skillText.includes(tool.name), `Expected ${tool.name} in SKILL.md`)
+  }
+  assert.ok(skillText.includes('recentFlowEvents'), 'Expected recentFlowEvents in SKILL.md')
+  assert.ok(!skillText.includes('`flowEvents`'), 'Expected stale `flowEvents` field name to be removed from SKILL.md')
+  assert.ok(skillText.includes('npx skills add lyousan/orca-insighter'), 'Expected standard npx skills add command in SKILL.md')
+  assert.ok(BEST_PRACTICE_PROMPT.includes('recentFlowEvents'), 'Expected recentFlowEvents in BEST_PRACTICE_PROMPT')
+  assert.ok(!BEST_PRACTICE_PROMPT.includes('`flowEvents`'), 'Expected stale `flowEvents` field name to be removed from BEST_PRACTICE_PROMPT')
 
   // Validate JSON insight_retro examples in SKILL.md against insight_retro inputSchema
   const retroTool = MCP_TOOLS.find((t) => t.name === 'insight_retro')!

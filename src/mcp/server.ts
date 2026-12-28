@@ -20,7 +20,20 @@ export interface McpToolDef {
   name: string
   description: string
   inputSchema: Record<string, unknown>
+  annotations?: {
+    readOnlyHint: boolean
+    destructiveHint: boolean
+    idempotentHint: boolean
+    openWorldHint: boolean
+  }
 }
+
+const READ_ONLY_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const
 
 export interface JsonRpcRequest {
   jsonrpc?: string
@@ -46,6 +59,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: 'insight_catalog',
     description: 'List Orca projects and workspaces (from global archive registry, live worktrees, and discovered session logs) to discover projectId and workspacePath values.',
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -58,6 +72,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: 'insight_overview',
     description: 'Read normalized token/cache KPIs, estimated API cost, idle-excluded turn timing (llmMs/toolMs/inTurnWaitMs), multi-agent parallelism, dimension rankings (agent/model/worktree/session), Skill & MCP invocation statistics, filter options, and embedded activity series.',
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -78,6 +93,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: 'insight_activity',
     description: 'Query token activity time-series buckets (GitHub-style heatmap and stacked bar buckets, peak, active buckets, estimated cost) for a date range and scope.',
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -97,7 +113,8 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_sessions',
-    description: 'List Codex/Agy/Pi sessions with title, lifecycle status, link confidence, agentRole, health signals (toolErrorCount/consecutiveToolErrorMax/compactionCount/abortedCount/reworkCount/retryCount), estimated API cost, idle-excluded turn timing, peak Context, curve, and filter counts.',
+    description: 'List Codex/Agy/Pi sessions with title, lifecycle status, link confidence, linkState, linkCoverage, agentRole, health signals (toolErrorCount/consecutiveToolErrorMax/compactionCount/abortedCount/followUpCount/retryCount/maxChainDepth), estimated API cost, idle-excluded turn timing, peak Context, curve, and filter counts.',
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -120,7 +137,8 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_session_context',
-    description: 'Analyze Magpie/SpaceSniffer-style read-only Context breakdown (prompts, tool defs, rules, skills, tool I/O, conversation, reasoning, top tools, compactions) for one session without returning raw prose.',
+    description: 'Analyze Magpie/SpaceSniffer-style read-only Context breakdown (currentContextUsed/peakContextUsed/cumulativeInputTokens, compaction pre/post peaks, prompts, tool defs, rules, skills, tool I/O, conversation, reasoning, top tools with topToolsTruncated, and signalCoverage) for one session without returning raw prose.',
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -135,6 +153,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: 'insight_runs',
     description: 'List Orca orchestration Runs and standalone session subagent runs (source="session", covering Codex, Pi, and Antigravity /swarm & invoke_subagent trees) with resolved semantic meta and exact/inferred/unlinked link counts.',
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -152,7 +171,8 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_run',
-    description: 'Inspect one Orca orchestration Run or standalone session run (read-only). Defaults to a compact summary with coordinator identity status, coverage, dispatches (including link evidence and shared-session usage attribution), gates (with open duration), liveSummary, and recent flowEvents; request detail="full" or includeTree/includeTimeline for full graph payloads.',
+    description: 'Inspect one Orca orchestration Run or standalone session run (read-only). Defaults to a compact summary with coordinator identity status, coverage, waitBreakdown, dispatches (including link evidence and shared-session usage attribution), gates (with open duration), liveSummary, and recentFlowEvents; request detail="full" or includeTree/includeTimeline for full graph payloads.',
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -172,7 +192,8 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_retro',
-    description: 'Run universal deterministic retrospective diagnostics across a run, session (with subagents), or scope/dateRange window. Covers cost/cache, timing/parallelism, context health, rework/errors, and Git output ROI. Supports format="json" (default) or "markdown" with compact/full detail and optional Agent handoff prompt.',
+    description: 'Run universal deterministic retrospective diagnostics across a run, session (with subagents), or scope/dateRange window. Covers cost/cache, timing/parallelism (waitBreakdown), context health, rework/errors, linkCoverage, coordinatorLink, cross-Run request allocation (facts.allocation), and Git output ROI (committed/uncommitted split with commit SHA deduplication). Supports format="json" (default) or "markdown" with compact/full detail and optional Agent handoff prompt.',
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -199,6 +220,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: 'insight_requests',
     description: 'Query cursor-paginated per-request metrics (tokens, estimated API cost, cache hit rate, duration, tokensPerSec output throughput, and context delta).',
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -223,6 +245,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: 'insight_worktree_space',
     description: 'Inspect Git diff stats, changeBreakdown (source/test/doc distribution), changeTree (directory/file change distribution), and optional 2-level workspace disk space distribution (du -d 2 -k).',
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -236,6 +259,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: 'insight_storage',
     description: 'Inspect global persistent archive (~/.orca-insighter/) storage size, archived session/request counts, registered projects/workspaces, and missing-workspace diagnostics. Strictly read-only.',
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
       additionalProperties: false,

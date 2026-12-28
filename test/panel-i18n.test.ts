@@ -464,11 +464,16 @@ test('BEST_PRACTICE_PROMPT and Settings Skill/MCP install guide stay in sync wit
     'id="guide-mcp-pre"',
     'id="btn-copy-skill"',
     'id="btn-copy-mcp"',
-    'skills/orca-insighter',
+    'npx skills add lyousan/orca-insighter',
     'bin/orca-insighter-mcp.mjs',
   ]) {
     assert.ok(html.includes(marker), `Expected ${marker} in Settings Skill/MCP install card`)
   }
+  assert.ok(!html.includes('ln -sfn'), 'Expected manual symlink install command to be removed')
+  assert.ok(!html.includes('mkdir -p ~/.agents/skills'), 'Expected manual skills mkdir command to be removed')
+  assert.ok(!html.includes('shellSingleQuote'), 'Expected unused shellSingleQuote helper to be removed')
+  assert.ok(zh.guideSkillHtml.includes('skills'), 'Expected zh.guideSkillHtml to reference skills CLI')
+  assert.ok(en.guideSkillHtml.includes('skills'), 'Expected en.guideSkillHtml to reference skills CLI')
   assert.ok(!html.includes('id="guide-prompt-pre"'), 'Expected legacy prompt preview to be replaced by Skill/MCP install snippets')
   assert.ok(zh.guideMcpHtml.includes(String(MCP_TOOLS.length)), `Expected zh.guideMcpHtml to include tool count ${MCP_TOOLS.length}`)
   assert.ok(en.guideMcpHtml.includes(String(MCP_TOOLS.length)), `Expected en.guideMcpHtml to include tool count ${MCP_TOOLS.length}`)

@@ -73,7 +73,7 @@
 
 - **游标分页请求账本**：支持按最新、高消耗、高耗时、Ctx 突增排序，并支持从编排任务或会话钻取筛选。
 - **完整中英文国际化（`跟随 Orca` / `简体中文` / `English`）**：覆盖顶部 Tab 栏（`概览 · 会话 · 编排 · 请求 · 设置` / `Overview · Sessions · Flow · Requests · Settings`）、排行维度 Tab（`Agent · 模型 · 工作区 · 会话`）、提示气泡、详情抽屉与状态栏 Tooltip。
-- **设置（Settings）与诊断**：支持配置历史回溯窗口（`1–365 天`）、工作区轮询间隔（`15–3600 秒`）、显示语言；查看 SQLite 模式、已索引文件/会话/请求、扫描耗时与 Worker 内存；支持重建索引、导出脱敏 JSON 快照以及一键复制 Agent 最佳实践 Prompt。
+- **设置（Settings）与诊断**：支持配置历史回溯窗口（`1–365 天`）、工作区轮询间隔（`15–3600 秒`）、显示语言、API 单价自动同步/覆盖与全局归档策略；查看 SQLite 模式、已索引文件/会话/请求、扫描耗时与 Worker 内存；支持重建索引、导出脱敏 JSON 快照，并提供「安装 Skill 与 MCP」引导卡（`npx skills add lyousan/orca-insighter` 与独立 MCP 配置 JSON）。
 
 <p align="center">
   <img src="docs/images/feature-requests-i18n.png" alt="英文请求明细账本与简体中文概览视图（含完整汉化 Tab 栏）" width="100%" />
@@ -132,23 +132,40 @@ orca plugin install https://github.com/lyousan/orca-insighter.git
 | `historyDays` | integer | `14` | `1–365` | 默认历史日志回溯窗口（天） |
 | `spacePollIntervalSec` | integer | `60` | `15–3600` | 工作区 Git diff 与磁盘体积轮询间隔（秒） |
 | `language` | string | `"auto"` | `"auto"`、`"zh"`、`"en"` | 面板与状态栏显示语言（`auto` 跟随 Orca 界面语言） |
+| `pricingAutoSync` | boolean | `true` | `true` / `false` | 自动同步公开 API 单价（models.dev / OpenRouter） |
+| `pricingOverridesJson` | string | `"{}"` | JSON 对象 | 单模型价格覆盖或别名映射 |
+| `globalStorageEnabled` | boolean | `true` | `true` / `false` | 启用全局持久化归档存储（`~/.orca-insighter/`） |
+| `cleanupOnRemove` | boolean | `false` | `true` / `false` | 移除工作区或项目时自动清理归档数据 |
 
 ## MCP 服务（`orca-insighter`）
 
-内置零依赖 stdio JSON-RPC 2.0 MCP 服务（`node bin/orca-insighter-mcp.mjs`），兼容换行分隔 JSON 与 `Content-Length` 两种帧协议，提供 10 个严格只读工具：
+内置零依赖 stdio JSON-RPC 2.0 MCP 服务（`node bin/orca-insighter-mcp.mjs`），兼容换行分隔 JSON 与 `Content-Length` 两种帧协议，提供 11 个严格只读工具（均声明 `readOnlyHint: true`、`destructiveHint: false`、`idempotentHint: true`、`openWorldHint: false`）：
 
 | 工具名 | 功能 | 主要参数 |
 | --- | --- | --- |
 | `insight_catalog` | 发现 Orca 项目与工作区目录（归档注册表 + 实时 + 日志） | `days`、`force` |
-| `insight_overview` | Token/缓存 KPI、估算成本、轮次耗时、并行度、维度排行与 activity 摘要 | `scope`、`projectId`、`workspacePath`、`dateRange`、`tzOffsetMin`、`days`、`agents`、`model`、`worktree`、`sessionId` |
+| `insight_overview` | Token/缓存 KPI、估算成本、轮次耗时、并行度、维度排行、Skill/MCP `invocations` 与 activity 摘要 | `scope`、`projectId`、`workspacePath`、`dateRange`、`tzOffsetMin`、`days`、`agents`、`model`、`worktree`、`sessionId` |
 | `insight_activity` | 近期 Token 热力图与柱状图分桶数据 | `scope`、`projectId`、`workspacePath`、`range`、`tzOffsetMin`、`days`、`agents`、`model`、`worktree`、`sessionId` |
-| `insight_sessions` | 会话列表（标题、状态、关联度、估算成本、轮次耗时与峰值 Context） | `scope`、`projectId`、`dateRange`、`tzOffsetMin`、`days`、`agents`、`statuses`、`confidences`、`sort`、`limit` |
-| `insight_session_context` | SpaceSniffer 风格 Context 组成分析（不含正文） | `sessionId`（必填）、`provider`、`days` |
+| `insight_sessions` | 会话列表（标题、状态、`linkState`、`linkCoverage`、`agentRole`、健康信号 `followUpCount`/`retryCount`/`maxChainDepth`、估算成本、轮次耗时与峰值 Context） | `scope`、`projectId`、`workspacePath`、`dateRange`、`tzOffsetMin`、`days`、`agents`、`statuses`、`confidences`、`model`、`worktree`、`sort`、`limit` |
+| `insight_session_context` | SpaceSniffer 风格 Context 组成分析（含 `currentContextUsed`/`peakContextUsed`/`cumulativeInputTokens`、压缩前后峰值、`topToolsTruncated` 与 `signalCoverage`，不含正文） | `sessionId`（必填）、`provider`、`days` |
 | `insight_runs` | 编排记录与独立会话子代理运行（`source="session"`） | `scope`、`projectId`、`workspacePath`、`dateRange`、`tzOffsetMin`、`days`、`limit`、`force` |
-| `insight_retro` | 跨 `run` / `session` / `scope` 的通用诊断复盘（五维诊断、Git ROI、Top-N Context 采样、JSON/Markdown） | `subjectType`、`runId`、`sessionId`、`scope`、`dateRange`、`confidences`、`format`、`detail`、`includeAgentPrompt`、`locale`、`force` |
-| `insight_requests` | 游标分页的逐请求指标、估算成本、`tokensPerSec` 与 Context 增量 | `scope`、`projectId`、`dateRange`、`tzOffsetMin`、`days`、`agents`、`sessionId`、`sessionIds`、`sort`、`cursor`、`limit` |
+| `insight_run` | 单次编排 Run 的紧凑/完整只读详情（`coordinatorLink`、`coverage`、`summary.waitBreakdown`、逐派工 `linkEvidence` 与 `usageAttribution`、开放 Gate、`liveSummary`、`recentFlowEvents`） | `runId`（必填）、`detail`、`includeDispatches`、`includeGates`、`includeTree`、`includeTimeline`、`confidences`、`days`、`force` |
+| `insight_retro` | 跨 `run` / `session` / `scope` 的通用诊断复盘（五维诊断、`linkCoverage`、`coordinatorLink`、`waitBreakdown`、跨 Run `allocation`、已提交/未提交 Git ROI 与 SHA 去重、JSON/Markdown） | `subjectType`、`runId`、`sessionId`、`scope`、`projectId`、`workspacePath`、`dateRange`、`tzOffsetMin`、`days`、`agents`、`confidences`、`format`、`detail`、`includeAgentPrompt`、`locale`、`force` |
+| `insight_requests` | 游标分页的逐请求指标、估算成本、`tokensPerSec` 与 Context 增量 | `scope`、`projectId`、`workspacePath`、`dateRange`、`tzOffsetMin`、`days`、`agents`、`model`、`worktree`、`sessionId`、`sessionIds`、`sort`、`cursor`、`limit` |
 | `insight_worktree_space` | Git diff 统计、`source`/`test`/`doc` 变更分布、目录分组 `changeTree` 与可选 2 级目录磁盘占用 | `workspacePath`、`includeDisk`、`force` |
 | `insight_storage` | 只读查看全局归档体积与缺失工作区诊断 | `force` |
+
+## Agent Skill（`orca-insighter`）
+
+通过标准 `skills` CLI 安装独立 Skill（`skills/orca-insighter/SKILL.md`）：
+
+```bash
+npx skills add lyousan/orca-insighter
+# 全局安装到所有项目：
+npx skills add lyousan/orca-insighter -g
+```
+
+该 Skill 约定只读查询顺序（优先紧凑视图）、口径与证据边界（`dispatch` 与 `session` 计数单位、`linkCoverage`、`coordinatorLink`、`allocation`、`signalCoverage`、`waitBreakdown`）、CLI 降级命令与 MCP 重复/版本核对方式。
 
 ## CLI 用法
 
@@ -161,20 +178,20 @@ node bin/orca-insighter.mjs activity --range 30d --scope all
 node bin/orca-insighter.mjs sessions --sort cost_desc --limit 20
 node bin/orca-insighter.mjs context <sessionId> --provider codex
 node bin/orca-insighter.mjs runs --range 7d
-node bin/orca-insighter.mjs run <runId>                      # 加 --full 输出完整 Tree/Timeline
+node bin/orca-insighter.mjs run <runId>                      # 加 --full 或 --detail full 输出完整 Tree/Timeline
 node bin/orca-insighter.mjs retro [runId|sessionId] --format markdown --detail full --lang zh
-node bin/orca-insighter.mjs requests --sort cost_desc --limit 20
+node bin/orca-insighter.mjs requests --sort cost_desc --limit 20   # 多个会话可用 --sessions id1,id2
 node bin/orca-insighter.mjs space --disk
 node bin/orca-insighter.mjs storage                          # 仅 CLI 支持 --clean <mode>
 node bin/orca-insighter.mjs web --orca                       # 本地 127.0.0.1 独立宽屏页（支持 --no-open、--port <n>）
 node bin/orca-insighter.mjs prompt                           # 输出编排最佳实践 Prompt
 ```
 
-常用参数：`--json`、`--scope <workspace|project|all>`、`--project <id|name>`、`--workspace <path>`、`--range <today|24h|yesterday|7d|30d|all>`、`--tz-offset <min>`、`--days <n>`、`--agents <csv>`、`--statuses <csv>`、`--confidences <csv>`、`--model <name>`、`--worktree <path>`、`--session <id>`、`--sort <mode>`、`--limit <n>`、`--cursor <token>`、`--type <run|session|scope>`、`--run <id>`、`--format <text|json|markdown>`、`--detail <compact|full>`、`--agent-prompt`、`--lang <zh|en>`、`--clean <all|older_than_7d|older_than_30d|missing_workspaces>`、`--global-dir <path|none>`、`--force`。
+常用参数：`--json`、`--scope <workspace|project|all>`、`--project <id|name>`、`--workspace <path>`、`--range <today|24h|yesterday|7d|30d|all>`、`--tz-offset <min>`、`--days <n>`、`--agents <csv>`、`--statuses <csv>`、`--confidences <csv>`、`--model <name>`、`--worktree <path>`、`--session <id>`、`--sessions <csv>`、`--provider <codex|agy|pi>`、`--sort <mode>`、`--limit <n>`、`--cursor <token>`、`--type <run|session|scope>`、`--run <id>`、`--format <text|json|markdown>`、`--detail <compact|full>`、`--full`、`--disk`、`--agent-prompt`、`--lang <zh|en>`、`--clean <all|older_than_7d|older_than_30d|missing_workspaces>`、`--global-dir <path|none>`、`--port <n>`、`--no-open`、`--orca`、`--target <orca|external>`、`--host <addr>`、`--force`。
 
 ## 编排最佳实践
 
-为实现 100% 精确关联与高质量通用复盘，推荐在编排调用中遵循以下约定：
+为实现高置信度精确关联与高质量通用复盘，推荐在编排调用中遵循以下约定：
 
 - 使用 `orca orchestration run-create --objective "[<group>][#<workItem>] ..."` 创建编排记录，并在所有任务/Worker 上传入 `--run <run_id>`。
 - 显式传递 DAG 与归属参数：`--parent <task_id>`、`--deps '["task_a"]'`、`--from <handle>`、`--task-title`、`--display-name`。
@@ -184,7 +201,7 @@ node bin/orca-insighter.mjs prompt                           # 输出编排最�
   - 标题：`[<group>][#<id>][<Role>(-R<round>)?] <short title>`（例如 `Coordinator | Implementer | Reviewer | Fixer`）
   - `--spec` 首行：`<!-- meta: {"role":"implementer","stage":"verify","workItem":"#123","group":"sprint-4","round":1,"tags":["backend"]} -->`
 
-执行 `node bin/orca-insighter.mjs prompt`（或在「设置」Tab 点击「复制 Prompt」）即可将精简规则粘贴至 `AGENTS.md` / `CLAUDE.md`。
+通过 `npx skills add lyousan/orca-insighter` 安装 Skill（或在「设置 → 安装 Skill 与 MCP」复制配置），也可执行 `node bin/orca-insighter.mjs prompt` 输出精简规则粘贴至 `AGENTS.md` / `CLAUDE.md`。
 
 ## 开发与校验
 
