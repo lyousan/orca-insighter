@@ -58,6 +58,8 @@ function makeSessionFile(opts: {
   provider: AgentProvider
   cwd?: string
   orcaSessionId?: string | null
+  coordinatedRunIds?: string[]
+  title?: string
   startMs: number
   endMs: number
   requests?: RequestRecord[]
@@ -86,7 +88,8 @@ function makeSessionFile(opts: {
       sessionId: opts.sessionId,
       parentSessionId: null,
       orcaSessionId: opts.orcaSessionId ?? null,
-      title: `Session ${opts.sessionId}`,
+      ...(opts.coordinatedRunIds ? { coordinatedRunIds: opts.coordinatedRunIds } : {}),
+      title: opts.title ?? `Session ${opts.sessionId}`,
       cwd: opts.cwd ?? '/workspace/proj',
       branch: 'main',
       models,
@@ -558,8 +561,12 @@ test('I-02: distinguishes run/role/identity evidence, flags concurrent worker co
   )
   assert.equal(gHandover.run.coordinatorLink?.status, 'bound_exact')
   assert.equal(gHandover.tree.confidence, 'exact')
+  assert.deepEqual(
+    gHandover.run.coordinatorLinks?.map((c) => c.sessionId),
+    ['conv_coord_1', 'conv_coord_2']
+  )
 
-  // Bound coordinator session MUST be recorded in resolveSessionLinks (nodeKind='run')
+  // Bound coordinator sessions MUST all be recorded in resolveSessionLinks (nodeKind='run')
   const resolvedHandover = resolveSessionLinks({
     snapshots: [snapHandover],
     files: [coord1File, coord2File, agyReviewer],
@@ -568,8 +575,10 @@ test('I-02: distinguishes run/role/identity evidence, flags concurrent worker co
     checkedScope: 'all_runs',
     nowMs: base + 200_000,
   })
-  assert.equal(resolvedHandover.links.get(gHandover.tree.sessionId!)?.runId, 'run_handover')
-  assert.equal(resolvedHandover.links.get(gHandover.tree.sessionId!)?.confidence, 'exact')
+  assert.equal(resolvedHandover.links.get('conv_coord_1')?.runId, 'run_handover')
+  assert.equal(resolvedHandover.links.get('conv_coord_1')?.confidence, 'exact')
+  assert.equal(resolvedHandover.links.get('conv_coord_2')?.runId, 'run_handover')
+  assert.equal(resolvedHandover.links.get('conv_coord_2')?.confidence, 'exact')
 })
 
 // ============================================================================
@@ -1092,4 +1101,250 @@ test('I-07/I-08/I-09: exposes context compaction/truncation/coverage, open-gate 
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
+})
+
+// ============================================================================
+// Multi-relay Coordinator attribution (`coordinatorLinks`)
+// ============================================================================
+
+test('multi-relay coordinators: attributes all exact coordinatedRunIds sessions into coordinatorLinks, timeline, links, and retro without double-counting or heuristic leakage', async () => {
+  const t0 = 1_700_500_000_000
+  const runId = 'run_relay_multi'
+  const ws = '/workspace/relay-proj'
+
+  const coord1 = makeSessionFile({
+    sessionId: 'c1111111-relay-wave1',
+    provider: 'codex',
+    cwd: ws,
+    coordinatedRunIds: [runId],
+    startMs: t0,
+    endMs: t0 + 60_000,
+    requests: [
+      makeReq({ id: 'rc1_1', provider: 'codex', sessionId: 'c1111111-relay-wave1', ts: t0 + 10_000, model: 'gpt-5', inputTokens: 5_000, outputTokens: 1_000 }),
+    ],
+  })
+  const coord2 = makeSessionFile({
+    sessionId: 'c2222222-relay-wave2',
+    provider: 'codex',
+    cwd: ws,
+    coordinatedRunIds: [runId],
+    startMs: t0 + 90_000,
+    endMs: t0 + 320_000,
+    requests: [
+      makeReq({ id: 'rc2_in', provider: 'codex', sessionId: 'c2222222-relay-wave2', ts: t0 + 110_000, model: 'gpt-5', inputTokens: 7_000, outputTokens: 2_000 }),
+      // Out-of-window later activity must be excluded by time_window_estimated allocation
+      makeReq({ id: 'rc2_out', provider: 'codex', sessionId: 'c2222222-relay-wave2', ts: t0 + 300_000, model: 'gpt-5', inputTokens: 20_000, outputTokens: 5_000 }),
+    ],
+  })
+  const workerOrcaId = 'orca_worker_relay_1'
+  const worker1 = makeSessionFile({
+    sessionId: 'w1111111-impl',
+    provider: 'agy',
+    cwd: ws,
+    orcaSessionId: `sha256_32:${sha32(workerOrcaId)}`,
+    startMs: t0 + 20_000,
+    endMs: t0 + 150_000,
+    requests: [
+      makeReq({ id: 'rw1_1', provider: 'agy', sessionId: 'w1111111-impl', ts: t0 + 40_000, model: 'gpt-5', inputTokens: 4_000, outputTokens: 1_000 }),
+    ],
+  })
+  // Unverified same-directory session without coordinatedRunIds or creator binding must NEVER be pulled in
+  const bystander = makeSessionFile({
+    sessionId: 'b9999999-unrelated',
+    provider: 'codex',
+    cwd: ws,
+    startMs: t0 + 30_000,
+    endMs: t0 + 120_000,
+    requests: [
+      makeReq({ id: 'rby_1', provider: 'codex', sessionId: 'b9999999-unrelated', ts: t0 + 50_000, model: 'gpt-5', inputTokens: 35_000, outputTokens: 5_000 }),
+    ],
+  })
+
+  const snap: RunSnapshot = {
+    run: { id: runId, objective: 'Multi-wave relay run', created_at: t0, updated_at: t0 + 160_000 },
+    tasks: [
+      { id: 't_w1', run_id: runId, task_title: '[Implementer] Wave 1 task', status: 'completed', created_at: t0 + 20_000, completed_at: t0 + 150_000 },
+    ],
+    workers: [
+      { dispatchId: 'ctx_w1', taskId: 't_w1', runId, projection: { provider: { id: 'antigravity' }, workspace: { id: `repo::${ws}` } } },
+    ],
+    dispatchesByTask: new Map([
+      ['t_w1', { id: 'ctx_w1', task_id: 't_w1', run_id: runId, assignee_orca_session_id: workerOrcaId, dispatched_at: t0 + 20_000, completed_at: t0 + 150_000 }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+
+  const allFiles = [bystander, coord2, worker1, coord1]
+  const trackerSnap = new RuntimeTracker().snapshot()
+  const graph = buildRunGraph(snap, allFiles, trackerSnap, 'all', t0 + 400_000)
+
+  // 1. Both relay coordinators appear in coordinatorLinks; coordinatorLink stays backward-compatible; bystander excluded
+  assert.equal(graph.run.coordinatorLink?.status, 'bound_exact')
+  assert.equal(graph.run.coordinatorLink?.sessionId, 'c1111111-relay-wave1')
+  assert.equal(graph.run.coordinatorLink?.reason, 'coordinator_transcript_orchestration_cmd')
+  assert.equal(graph.run.coordinatorLink?.candidateCount, 2)
+  assert.deepEqual(
+    graph.run.coordinatorLinks?.map((c) => c.sessionId),
+    ['c1111111-relay-wave1', 'c2222222-relay-wave2']
+  )
+  assert.ok(!graph.run.coordinatorLinks?.some((c) => c.sessionId === 'b9999999-unrelated'))
+
+  // 2. Root Run lane & usageAttribution merge both relay coordinators' tokens and active timeline
+  const runLane = graph.timeline.lanes.find((l) => l.nodeId === `run:${runId}`)
+  assert.ok(runLane)
+  assert.equal(runLane!.tokens, 6_000 + 34_000) // coord1 (6k) + coord2 whole session (9k+25k), never bystander (40k)
+  assert.equal(graph.tree.usageAttribution?.sessionTotalTokens, 40_000)
+  assert.equal(graph.tree.usageAttribution?.sessionRequestCount, 3)
+  assert.ok(runLane!.segments.some((s) => s.startMs <= t0 + 12_000))
+  assert.ok(runLane!.segments.some((s) => s.startMs >= t0 + 100_000))
+
+  // 3. resolveSessionLinks binds both relay coordinators to the Run and leaves bystander unlinked
+  const resolved = resolveSessionLinks({
+    snapshots: [snap],
+    files: allFiles,
+    bindings: trackerSnap,
+    orcaSourceStatus: 'available',
+    checkedScope: 'all_runs',
+    nowMs: t0 + 400_000,
+  })
+  assert.equal(resolved.links.get('c1111111-relay-wave1')?.runId, runId)
+  assert.equal(resolved.links.get('c1111111-relay-wave1')?.confidence, 'exact')
+  assert.equal(resolved.links.get('c2222222-relay-wave2')?.runId, runId)
+  assert.equal(resolved.links.get('c2222222-relay-wave2')?.confidence, 'exact')
+  assert.equal(resolved.links.get('c2222222-relay-wave2')?.agentRole, 'coordinator')
+  assert.equal(resolved.links.get('b9999999-unrelated')?.runId, null)
+
+  // 4. executeRetroQuery includes BOTH relay coordinators' in-window tokens & cost, excludes out-of-window & bystander
+  const retroDeps = {
+    allFiles,
+    pricing: {},
+    sessionLinks: resolved.links,
+    siblingRunGraphs: new Map([[runId, graph]]),
+    trackerSnapshot: trackerSnap,
+    worktreeSpace: new WorktreeSpaceCollector(async () => ({ ok: false, stdout: '', stderr: '' })),
+    defaultWorkspacePath: ws,
+    defaultHistoryDays: 14,
+    indexedDays: 14,
+    defaultLocale: 'en' as const,
+    getRunGraph: async () => graph,
+    resolveScopeMeta: () => ({ scope: 'all' as const, selectedProjectId: null, selectedWorkspacePath: null, childWorktrees: [], projectRootPaths: [], excludeRootPaths: [] }),
+    sampleContexts: async () => [],
+    shortWorkspaceLabel: (p: string) => p,
+  }
+  const retroEn = await executeRetroQuery({ subjectType: 'run', runId, locale: 'en', includeMarkdown: true }, retroDeps)
+  const retroZh = await executeRetroQuery({ subjectType: 'run', runId, locale: 'zh', includeMarkdown: true }, retroDeps)
+
+  assert.equal(retroEn.subject.coordinatorLink?.sessionId, 'c1111111-relay-wave1')
+  assert.deepEqual(
+    retroEn.subject.coordinatorLinks?.map((c) => c.sessionId),
+    ['c1111111-relay-wave1', 'c2222222-relay-wave2']
+  )
+  // coord1 in-window (6k) + coord2 in-window (9k) + worker1 (5k) = 20k; rc2_out (25k) goes to otherActivity; bystander (40k) excluded
+  assert.equal(retroEn.facts.totalTokens, 20_000)
+  assert.equal(retroEn.facts.requestCount, 3)
+  assert.equal(retroEn.facts.sessionCount, 3)
+  assert.equal(retroEn.facts.allocation?.basis, 'time_window_estimated')
+  assert.equal(retroEn.facts.allocation?.otherActivityTokens, 25_000)
+  assert.ok(retroEn.facts.estimatedCostUsd !== null && retroEn.facts.estimatedCostUsd > 0)
+
+  // Compare against single-coordinator-only cost to confirm coord2 cost is strictly included without double-count
+  const singleOnlyRetro = buildRetroReport({
+    subjectType: 'run',
+    subjectId: runId,
+    subjectLabel: 'Single only',
+    files: [coord1, worker1],
+    locale: 'en',
+  })
+  assert.ok(retroEn.facts.estimatedCostUsd! > (singleOnlyRetro.facts.estimatedCostUsd ?? 0))
+
+  const topSids = retroEn.breakdowns.topSessions.map((r) => r.sessionId)
+  assert.ok(topSids.includes('c1111111-relay-wave1'))
+  assert.ok(topSids.includes('c2222222-relay-wave2'))
+  assert.ok(topSids.includes('w1111111-impl'))
+  assert.ok(!topSids.includes('b9999999-unrelated'))
+
+  // Markdown shows concise relay summary in both locales
+  assert.ok(retroEn.markdown?.includes('2 relay sessions (`c1111111` → `c2222222`)'), `unexpected EN md:\n${retroEn.markdown}`)
+  assert.ok(retroZh.markdown?.includes('接力 2 会话 (`c1111111` → `c2222222`)'), `unexpected ZH md:\n${retroZh.markdown}`)
+
+  // 5. Anti-double-count: if a relay coordinator session is ALSO claimed by a dispatch, never double-count it
+  const sharedRunId = 'run_relay_shared_disp'
+  const sharedCoord1 = makeSessionFile({
+    sessionId: 'cs111111',
+    provider: 'codex',
+    cwd: ws,
+    coordinatedRunIds: [sharedRunId],
+    startMs: t0,
+    endMs: t0 + 60_000,
+    requests: [makeReq({ id: 'rcs1', provider: 'codex', sessionId: 'cs111111', ts: t0 + 10_000, inputTokens: 5_000, outputTokens: 1_000 })],
+  })
+  const sharedCoord2AsDisp = makeSessionFile({
+    sessionId: 'cs222222',
+    provider: 'codex',
+    cwd: ws,
+    coordinatedRunIds: [sharedRunId],
+    startMs: t0 + 20_000,
+    endMs: t0 + 80_000,
+    requests: [makeReq({ id: 'rcs2', provider: 'codex', sessionId: 'cs222222', ts: t0 + 30_000, inputTokens: 8_000, outputTokens: 2_000 })],
+  })
+  const sharedSnap: RunSnapshot = {
+    run: { id: sharedRunId, objective: 'Shared dispatch relay', created_at: t0, updated_at: t0 + 100_000 },
+    tasks: [{ id: 't_sh', run_id: sharedRunId, task_title: 'Task', status: 'completed', created_at: t0 + 20_000, completed_at: t0 + 80_000 }],
+    workers: [{ dispatchId: 'ctx_sh', taskId: 't_sh', runId: sharedRunId }],
+    dispatchesByTask: new Map([
+      ['t_sh', { id: 'ctx_sh', task_id: 't_sh', run_id: sharedRunId, creator_orca_session_id: 'cs222222', assignee_orca_session_id: 'cs222222', dispatched_at: t0 + 20_000, completed_at: t0 + 80_000 }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+  const gShared = buildRunGraph(sharedSnap, [sharedCoord1, sharedCoord2AsDisp], trackerSnap, 'all', t0 + 200_000)
+  const sharedRunLane = gShared.timeline.lanes.find((l) => l.nodeId === `run:${sharedRunId}`)
+  // cs222222 is claimed by disp:ctx_sh (10k), so runLane only attributes cs111111 (6k) — zero double-counting
+  assert.equal(sharedRunLane?.tokens, 6_000)
+  assert.equal(gShared.summary.tokens, 10_000)
+
+  // 6. Heuristic conflict / unverified same-directory sessions MUST NOT be merged into coordinatorLinks
+  const heurRunId = 'run_heur_conflict'
+  const heurCreatorId = 'orca_heur_creator'
+  const heurA = makeSessionFile({
+    sessionId: 'heur_same_dir_a',
+    provider: 'codex',
+    cwd: ws,
+    title: 'Ambiguous coord',
+    startMs: t0,
+    endMs: t0 + 50_000,
+    requests: [makeReq({ id: 'rha', provider: 'codex', sessionId: 'heur_same_dir_a', ts: t0 + 10_000, inputTokens: 3_000, outputTokens: 1_000 })],
+  })
+  const heurB = makeSessionFile({
+    sessionId: 'heur_same_dir_b',
+    provider: 'codex',
+    cwd: ws,
+    title: 'Ambiguous coord',
+    startMs: t0 + 2_000,
+    endMs: t0 + 52_000,
+    requests: [makeReq({ id: 'rhb', provider: 'codex', sessionId: 'heur_same_dir_b', ts: t0 + 12_000, inputTokens: 9_000, outputTokens: 1_000 })],
+  })
+  const heurSnap: RunSnapshot = {
+    run: { id: heurRunId, objective: 'Heuristic conflict run', created_at: t0, updated_at: t0 + 60_000 },
+    tasks: [{ id: 't_hc', run_id: heurRunId, task_title: 'Task', status: 'completed', created_at: t0 + 5_000, completed_at: t0 + 40_000 }],
+    workers: [],
+    dispatchesByTask: new Map([
+      ['t_hc', { id: 'ctx_hc', task_id: 't_hc', run_id: heurRunId, creator_orca_session_id: heurCreatorId, dispatched_at: t0 + 5_000, completed_at: t0 + 40_000 }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+    creatorsByOrcaSessionId: new Map([
+      [heurCreatorId, { orcaSessionId: heurCreatorId, agent: 'codex', worktreeId: `repo::${ws}`, paneKey: null, title: 'Ambiguous coord', updatedAt: t0 + 51_000, state: 'done' }],
+    ]),
+  }
+  const gHeur = buildRunGraph(heurSnap, [heurA, heurB], trackerSnap, 'all', t0 + 200_000)
+  assert.equal(gHeur.run.coordinatorLink?.status, 'ambiguous')
+  assert.equal(gHeur.run.coordinatorLink?.conflictCandidates?.length, 2)
+  assert.equal(gHeur.run.coordinatorLinks, undefined)
+  const heurLane = gHeur.timeline.lanes.find((l) => l.nodeId === `run:${heurRunId}`)
+  assert.equal(heurLane?.tokens, 4_000) // Only single best heuristic candidate; rival heurB (10k) NOT merged!
 })

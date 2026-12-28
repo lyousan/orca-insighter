@@ -117,7 +117,11 @@ export function buildSingleRunCoverage(
   const hasRunData =
     graph.summary.taskCount > 0 ||
     graph.summary.dispatchCount > 0 ||
-    Boolean(graph.run.coordinatorLink?.sessionId || graph.tree.sessionId)
+    Boolean(
+      graph.run.coordinatorLink?.sessionId ||
+        graph.run.coordinatorLinks?.some((c) => Boolean(c.sessionId)) ||
+        graph.tree.sessionId
+    )
   return {
     unit: 'dispatch',
     checkedScope: 'single_run',

@@ -116,7 +116,18 @@ export function renderRetroMarkdown(
     `${isZh ? `关联置信度(${linkUnitLabel})` : `Links (${linkUnitLabel})`}: exact=${s.linkCounts.exact}, inferred=${s.linkCounts.inferred}, unlinked=${s.linkCounts.unlinked}`,
   ]
   if (s.dateRange) metaParts.push(`${isZh ? '范围' : 'Range'}: \`${s.dateRange}\``)
-  if (s.coordinatorLink) {
+  if (s.coordinatorLinks && s.coordinatorLinks.length > 1) {
+    const cLink = s.coordinatorLink ?? s.coordinatorLinks[0]
+    const relayIds = s.coordinatorLinks
+      .map((cl) => (cl.sessionId ? `\`${cl.sessionId.slice(0, 8)}\`` : null))
+      .filter((x): x is string => Boolean(x))
+      .join(' → ')
+    metaParts.push(
+      isZh
+        ? `Coordinator 身份: ${cLink.status} · 接力 ${s.coordinatorLinks.length} 会话 (${relayIds})`
+        : `Coordinator: ${cLink.status} · ${s.coordinatorLinks.length} relay sessions (${relayIds})`
+    )
+  } else if (s.coordinatorLink) {
     const cLink = s.coordinatorLink
     metaParts.push(
       `${isZh ? 'Coordinator 身份' : 'Coordinator'}: ${cLink.status}${cLink.sessionId ? ` (\`${cLink.sessionId.slice(0, 8)}\`)` : ''}${cLink.missingReason ? ` [${cLink.missingReason}]` : ''}`

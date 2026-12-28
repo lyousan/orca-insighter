@@ -126,6 +126,13 @@ export async function executeRetroQuery(
       for (const ch of node.children) walk(ch)
     }
     walk(graph.tree)
+    const confSet = new Set(confFilter)
+    const coordMeta = graph.tree.meta ?? graph.run.meta ?? { source: 'native' as const, role: 'coordinator' }
+    for (const cl of graph.run.coordinatorLinks ?? []) {
+      if (!cl.sessionId || !confSet.has(cl.confidence)) continue
+      matchedSids.add(cl.sessionId)
+      if (!metaBySid.has(cl.sessionId)) metaBySid.set(cl.sessionId, coordMeta)
+    }
     const matchedFiles = allFiles.filter((f) => matchedSids.has(f.session.sessionId))
     for (const f of matchedFiles) {
       const nw = normalizeWorktreePath(f.session.cwd)
@@ -136,13 +143,16 @@ export async function executeRetroQuery(
     let retroFiles = matchedFiles
     let allocationSummary = undefined
     if (!isSessionRunId(runId) && matchedFiles.length > 0) {
-      const collectGraphSessionIds = (tree: TreeNodeDto): Set<string> => {
+      const collectGraphSessionIds = (g: RunGraphResponse): Set<string> => {
         const sids = new Set<string>()
         const w = (n: TreeNodeDto) => {
           if (n.sessionId) sids.add(n.sessionId)
           for (const ch of n.children) w(ch)
         }
-        w(tree)
+        w(g.tree)
+        for (const cl of g.run.coordinatorLinks ?? []) {
+          if (cl.sessionId) sids.add(cl.sessionId)
+        }
         return sids
       }
 
@@ -156,7 +166,7 @@ export async function executeRetroQuery(
       if (deps.siblingRunGraphs) {
         for (const [otherId, otherGraph] of deps.siblingRunGraphs.entries()) {
           if (otherId === graph.run.runId || isSessionRunId(otherId)) continue
-          const otherSids = collectGraphSessionIds(otherGraph.tree)
+          const otherSids = collectGraphSessionIds(otherGraph)
           let overlapsSession = false
           for (const sid of matchedSids) {
             if (otherSids.has(sid)) {
@@ -229,6 +239,7 @@ export async function executeRetroQuery(
       linkCoverage: runCoverage,
       allocation: allocationSummary,
       coordinatorLink: graph.run.coordinatorLink,
+      coordinatorLinks: graph.run.coordinatorLinks,
       sessionMetaById: metaBySid,
       sessionLiveStatuses,
       pricing,

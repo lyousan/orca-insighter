@@ -669,8 +669,12 @@ export async function runCli(
           ]
           if (res.run.coordinatorLink) {
             const cl = res.run.coordinatorLink
+            const relaySuffix =
+              res.run.coordinatorLinks && res.run.coordinatorLinks.length > 1
+                ? ` relay=${res.run.coordinatorLinks.length}[${res.run.coordinatorLinks.map((c) => c.sessionId?.slice(0, 12) ?? 'none').join(',')}]`
+                : ''
             lines.push(
-              `  coordinator: status=${cl.status} confidence=${cl.confidence} source=${cl.linkSource}${cl.sessionId ? ` session=${cl.sessionId.slice(0, 12)}` : ''}${cl.missingReason ? ` reason=${cl.missingReason}` : ''}`
+              `  coordinator: status=${cl.status} confidence=${cl.confidence} source=${cl.linkSource}${cl.sessionId ? ` session=${cl.sessionId.slice(0, 12)}` : ''}${relaySuffix}${cl.missingReason ? ` reason=${cl.missingReason}` : ''}`
             )
           }
           const openGates = (res.gates ?? []).filter((g) => g.isOpen)
@@ -759,8 +763,12 @@ export async function runCli(
         ]
         if (report.subject.coordinatorLink) {
           const cl = report.subject.coordinatorLink
+          const relaySuffix =
+            report.subject.coordinatorLinks && report.subject.coordinatorLinks.length > 1
+              ? ` relay=${report.subject.coordinatorLinks.length}[${report.subject.coordinatorLinks.map((c) => c.sessionId?.slice(0, 12) ?? 'none').join(',')}]`
+              : ''
           lines.push(
-            `  coordinator: status=${cl.status} confidence=${cl.confidence} source=${cl.linkSource}${cl.sessionId ? ` session=${cl.sessionId.slice(0, 12)}` : ''}${cl.missingReason ? ` reason=${cl.missingReason}` : ''}`
+            `  coordinator: status=${cl.status} confidence=${cl.confidence} source=${cl.linkSource}${cl.sessionId ? ` session=${cl.sessionId.slice(0, 12)}` : ''}${relaySuffix}${cl.missingReason ? ` reason=${cl.missingReason}` : ''}`
           )
         }
         if (f.allocation && (f.allocation.unallocatedRequests > 0 || f.allocation.otherActivityRequests > 0)) {

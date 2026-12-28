@@ -139,6 +139,47 @@ function collectNodesFromTree(
   }
 }
 
+function collectCoordinatorLinksFromGraph(
+  graph: RunGraphResponse,
+  out: Map<string, Map<string, SessionLinkHistoryEntry>>
+): void {
+  const links = graph.run.coordinatorLinks
+  if (!links || links.length === 0) return
+  const runId = graph.run.runId
+  const tree = graph.tree
+  const agentRole = tree.meta?.role ?? graph.run.meta?.role ?? 'coordinator'
+  for (const cl of links) {
+    if (!cl.sessionId) continue
+    const key = `${runId}::${tree.id}`
+    let byKey = out.get(cl.sessionId)
+    if (!byKey) {
+      byKey = new Map<string, SessionLinkHistoryEntry>()
+      out.set(cl.sessionId, byKey)
+    }
+    if (byKey.has(key)) continue
+    byKey.set(key, {
+      runId,
+      taskId: null,
+      dispatchId: null,
+      nodeId: tree.id,
+      nodeKind: 'run',
+      confidence: cl.confidence,
+      linkSource: normalizeLinkSource(cl.linkSource),
+      reason: cl.reason,
+      missingReason: cl.missingReason,
+      candidateCount: cl.candidateCount,
+      isFollowUp: false,
+      isRetry: false,
+      followUpOf: null,
+      retryOf: null,
+      chainDepth: 0,
+      startedAt: graph.run.startedAt ?? tree.startedAt,
+      endedAt: graph.run.endedAt ?? tree.endedAt,
+      agentRole,
+    })
+  }
+}
+
 export function resolveSessionLinks(input: ResolveSessionLinksInput): ResolvedSessionLinksResult {
   const nowMs = input.nowMs ?? Date.now()
   const graphsByRunId = new Map<string, RunGraphResponse>()
@@ -167,6 +208,7 @@ export function resolveSessionLinks(input: ResolveSessionLinksInput): ResolvedSe
       buildRunGraph(snap, input.files, input.bindings, 'all', nowMs, buildOpts)
     graphsByRunId.set(snap.run.id, graph)
     collectNodesFromTree(graph.run.runId, graph.tree, null, entriesBySession)
+    collectCoordinatorLinksFromGraph(graph, entriesBySession)
     if (graph.summary.unlinkedCount > 0) {
       const walkUnlinked = (n: TreeNodeDto) => {
         if (n.kind === 'dispatch' && n.confidence === 'unlinked' && n.workspacePath) {
@@ -188,6 +230,7 @@ export function resolveSessionLinks(input: ResolveSessionLinksInput): ResolvedSe
       const graph = input.prebuiltGraphs.get(runId)!
       graphsByRunId.set(runId, graph)
       collectNodesFromTree(graph.run.runId, graph.tree, null, entriesBySession)
+      collectCoordinatorLinksFromGraph(graph, entriesBySession)
     }
   }
 

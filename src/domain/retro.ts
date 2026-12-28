@@ -92,6 +92,7 @@ export interface BuildRetroInput {
   allocation?: RetroAllocationSummaryDto
   allocationBasis?: CostAllocationBasis
   coordinatorLink?: CoordinatorLinkDto
+  coordinatorLinks?: CoordinatorLinkDto[]
   sessionMetaById?: ReadonlyMap<string, SemanticMeta>
   sessionLiveStatuses?: ReadonlyMap<string, { state: string; updatedAt: number }>
   extraRework?: { followUpCount: number; retryCount: number; gateCount: number; taskCount?: number; dispatchCount?: number; subagentCount?: number; maxChainDepth?: number }
@@ -371,6 +372,18 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
   const uniqueFiles = [...fileMap.values()]
 
   const graphInfo = input.graph ? collectGraphLeafNodes(input.graph.tree) : null
+  if (graphInfo && input.graph?.run.coordinatorLinks) {
+    const runMeta = input.graph.tree.meta ?? input.graph.run.meta
+    for (const cl of input.graph.run.coordinatorLinks) {
+      if (!cl.sessionId) continue
+      if (!graphInfo.nodeIdBySessionId.has(cl.sessionId)) {
+        graphInfo.nodeIdBySessionId.set(cl.sessionId, input.graph.tree.id)
+      }
+      if (runMeta && !graphInfo.metaBySessionId.has(cl.sessionId)) {
+        graphInfo.metaBySessionId.set(cl.sessionId, runMeta)
+      }
+    }
+  }
 
   let inputTokens = 0
   let cacheReadTokens = 0
@@ -1500,6 +1513,7 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
   const resolvedLinkUnit: 'session' | 'dispatch' =
     input.linkUnit ?? (input.subjectType === 'run' && input.graph ? 'dispatch' : 'session')
   const resolvedCoordLink = input.coordinatorLink ?? input.graph?.run.coordinatorLink
+  const resolvedCoordLinks = input.coordinatorLinks ?? input.graph?.run.coordinatorLinks
   const resolvedAllocBasis = input.allocationBasis ?? input.allocation?.basis
 
   const subject: RetroSubjectDto = {
@@ -1521,6 +1535,7 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
     ...(input.linkCoverage ? { linkCoverage: input.linkCoverage } : {}),
     ...(resolvedAllocBasis ? { allocationBasis: resolvedAllocBasis } : {}),
     ...(resolvedCoordLink ? { coordinatorLink: resolvedCoordLink } : {}),
+    ...(resolvedCoordLinks && resolvedCoordLinks.length > 0 ? { coordinatorLinks: resolvedCoordLinks } : {}),
     confidenceNote,
   }
 

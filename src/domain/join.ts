@@ -933,12 +933,13 @@ export function buildRunSummaries(
 
       let coordProvider: AgentProvider | undefined
       const coordCands = lookup.byCoordinatedRunId.get(r.id) ?? []
-      const coordFile =
-        coordCands.find((f) => !workerFilePaths.has(f.filePath) && !f.session.parentSessionId) ??
-        coordCands.find((f) => !workerFilePaths.has(f.filePath)) ??
-        null
-      if (coordFile) {
-        coordProvider = coordFile.provider
+      const coordRootCands = coordCands.filter((f) => !workerFilePaths.has(f.filePath) && !f.session.parentSessionId)
+      const coordFiles =
+        coordRootCands.length > 0
+          ? coordRootCands
+          : coordCands.filter((f) => !workerFilePaths.has(f.filePath)).slice(0, 1)
+      for (const coordFile of coordFiles) {
+        if (!coordProvider) coordProvider = coordFile.provider
         addWs(coordFile.session.cwd)
         const coordEnd = fileTimeBounds(coordFile).end
         if (coordEnd !== null && (startedAt === null || coordEnd >= startedAt)) {
@@ -958,6 +959,10 @@ export function buildRunSummaries(
         bumpEndedAt(graph.run.endedAt)
         bumpEndedAt(graph.tree.endedAt)
         addWs(graph.tree.workspacePath)
+        for (const cl of graph.run.coordinatorLinks ?? []) {
+          const cf = cl.sessionId ? lookup.bySessionId.get(cl.sessionId) : null
+          if (cf) addWs(cf.session.cwd)
+        }
         if (graph.run.meta) meta = graph.run.meta
       }
 
@@ -2030,25 +2035,47 @@ export function buildRunGraph(
 
   const coordHandle = snapshot.run.coordinator_handle ?? null
   const creatorCounts = new Map<string, number>()
-  let firstDispatchCreatorPaneKey: string | null = null
+  const creatorPaneKeyByOrcaId = new Map<string, string>()
   for (const d of snapshot.dispatchesByTask.values()) {
     const cid = d.creator_orca_session_id
     if (cid && !dispatchByAssigneeOrca.has(cid)) {
       creatorCounts.set(cid, (creatorCounts.get(cid) ?? 0) + 1)
-    }
-    if (!firstDispatchCreatorPaneKey && d.creator_pane_key) {
-      firstDispatchCreatorPaneKey = d.creator_pane_key
+      if (d.creator_pane_key && !creatorPaneKeyByOrcaId.has(cid)) {
+        creatorPaneKeyByOrcaId.set(cid, d.creator_pane_key)
+      }
     }
   }
-  const topCreator =
-    [...creatorCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null
+  const sortedCreators = [...creatorCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([cid]) => cid)
+  const topCreator = sortedCreators[0] ?? null
   const creatorAgent = topCreator ? (snapshot.creatorsByOrcaSessionId?.get(topCreator) ?? null) : null
   const creatorProv = normalizeProvider(creatorAgent?.agent)
   const creatorWs = workspacePathFromProjection(creatorAgent?.worktreeId)
 
-  // Primary coordinator resolution ladder:
+  // Authoritative coordinator resolution ladder (collects all exact relay coordinators, never heuristic bystanders):
   // 1. explicit handle -> 2. creator pane hook -> 3. creator agy_sha256/direct ->
-  // 4. worker.coordinatedFrom handle -> 5. transcript coordinatedRunIds -> 6. creatorAgent metadata fallback
+  // 4. worker.coordinatedFrom handle -> 5. transcript coordinatedRunIds -> 6. creatorAgent heuristic fallback (single only)
+  interface ResolvedExactCoord {
+    file: ParsedSessionFile
+    linkSource: DispatchNode['linkSource']
+    reason: string
+    handle: string | null
+    candidateCount: number
+  }
+  const exactCoords: ResolvedExactCoord[] = []
+  const seenCoordPaths = new Set<string>()
+  const seenCoordSids = new Set<string>()
+  const addExactCoord = (entry: ResolvedExactCoord): boolean => {
+    if (seenCoordPaths.has(entry.file.filePath) || seenCoordSids.has(entry.file.session.sessionId)) {
+      return false
+    }
+    seenCoordPaths.add(entry.file.filePath)
+    seenCoordSids.add(entry.file.session.sessionId)
+    exactCoords.push(entry)
+    return true
+  }
+
   let coordFile: ParsedSessionFile | null = null
   let coordConfidence: LinkConfidence = 'unlinked'
   let coordStatus: IdentityLinkStatus = 'missing'
@@ -2061,105 +2088,121 @@ export function buildRunGraph(
   if (coordHandle) {
     const boundSid = bindings.terminalToSession.get(coordHandle)
     if (boundSid) {
-      coordFile = lookup.bySessionId.get(boundSid) ?? null
-      coordLinkSource = 'hook_prompt'
-      coordReason = 'coordinator_terminal_hook_binding'
-      coordCandidateCount = 1
-      if (coordFile) {
-        coordConfidence = 'exact'
-        coordStatus = 'bound_exact'
+      const f = lookup.bySessionId.get(boundSid) ?? null
+      if (f) {
+        addExactCoord({
+          file: f,
+          linkSource: 'hook_prompt',
+          reason: 'coordinator_terminal_hook_binding',
+          handle: coordHandle,
+          candidateCount: 1,
+        })
       } else {
+        coordLinkSource = 'hook_prompt'
+        coordReason = 'coordinator_terminal_hook_binding'
+        coordCandidateCount = 1
         coordMissingReason = 'coordinator_bound_session_not_indexed'
       }
     }
   }
-  if (!coordFile && topCreator) {
+  for (const cid of sortedCreators) {
+    const cAgent = snapshot.creatorsByOrcaSessionId?.get(cid) ?? null
     const paneSid = findPaneSessionForOrcaId(
       bindings,
-      topCreator,
-      creatorAgent?.paneKey ?? firstDispatchCreatorPaneKey
+      cid,
+      cAgent?.paneKey ?? creatorPaneKeyByOrcaId.get(cid) ?? null
     )
     if (paneSid) {
       const f = lookup.bySessionId.get(paneSid) ?? null
       if (f) {
-        coordFile = f
-        coordConfidence = 'exact'
-        coordStatus = 'bound_exact'
-        coordLinkSource = 'hook_prompt'
-        coordReason = 'coordinator_creator_pane_hook_binding'
-        coordCandidateCount = 1
-      }
-    }
-  }
-  if (!coordFile && topCreator) {
-    const res = resolveCreatorSession(topCreator, runNode.startedAt, runNode.endedAt)
-    if (res.file) {
-      coordFile = res.file
-      coordConfidence = 'exact'
-      coordStatus = 'bound_exact'
-      coordLinkSource = res.linkSource
-      coordReason = res.reason
-      coordCandidateCount = res.candidateCount
-    }
-  }
-  if (!coordFile) {
-    for (const w of snapshot.workers) {
-      if (!w.coordinatedFrom) continue
-      const boundSid = bindings.terminalToSession.get(w.coordinatedFrom)
-      if (boundSid) {
-        const f = lookup.bySessionId.get(boundSid) ?? null
-        if (f) {
-          coordFile = f
-          coordConfidence = 'exact'
-          coordStatus = 'bound_exact'
-          coordLinkSource = 'hook_prompt'
-          coordReason = 'coordinator_from_terminal_hook_binding'
-          coordCandidateCount = 1
-          break
-        }
-      }
-    }
-  }
-  if (!coordFile) {
-    const cmdCands = (lookup.byCoordinatedRunId.get(snapshot.run.id) ?? []).filter(
-      (f) => !claimedSessions.has(f.filePath)
-    )
-    if (cmdCands.length > 0) {
-      const scored = cmdCands
-        .map((f) => {
-          const isRoot = !f.session.parentSessionId ? 1 : 0
-          const provMatch = creatorProv ? (f.provider === creatorProv ? 1 : 0) : 0
-          const cwd = normalizeWorktreePath(f.session.cwd)
-          const wsMatch = creatorWs && cwd ? (cwd === creatorWs || cwd.startsWith(creatorWs + '/') ? 1 : 0) : 0
-          const bounds = fileTimeBounds(f)
-          const sStart = bounds.start ?? f.mtimeMs
-          const sEnd = bounds.end ?? f.mtimeMs
-          const overlaps =
-            runWindowStart !== null
-              ? sEnd >= runWindowStart - WINDOW_PAD_MS &&
-                sStart <= (runWindowEnd ?? runWindowStart + 3_600_000) + WINDOW_PAD_MS
-                ? 1
-                : 0
-              : 0
-          const dist = runWindowStart !== null ? Math.abs(sStart - runWindowStart) : 0
-          return { file: f, isRoot, provMatch, wsMatch, overlaps, dist }
+        addExactCoord({
+          file: f,
+          linkSource: 'hook_prompt',
+          reason: 'coordinator_creator_pane_hook_binding',
+          handle: null,
+          candidateCount: 1,
         })
-        .sort(
-          (a, b) =>
-            b.isRoot - a.isRoot ||
-            b.provMatch - a.provMatch ||
-            b.wsMatch - a.wsMatch ||
-            b.overlaps - a.overlaps ||
-            a.dist - b.dist ||
-            a.file.session.sessionId.localeCompare(b.file.session.sessionId)
-        )
-      coordFile = scored[0].file
-      coordConfidence = 'exact'
-      coordStatus = 'bound_exact'
-      coordLinkSource = 'env_or_meta'
-      coordReason = 'coordinator_transcript_orchestration_cmd'
-      coordCandidateCount = cmdCands.length
+        continue
+      }
     }
+    const res = resolveCreatorSession(cid, runNode.startedAt, runNode.endedAt)
+    if (res.file) {
+      addExactCoord({
+        file: res.file,
+        linkSource: res.linkSource,
+        reason: res.reason,
+        handle: null,
+        candidateCount: res.candidateCount,
+      })
+    }
+  }
+  for (const w of snapshot.workers) {
+    if (!w.coordinatedFrom) continue
+    const boundSid = bindings.terminalToSession.get(w.coordinatedFrom)
+    if (!boundSid) continue
+    const f = lookup.bySessionId.get(boundSid) ?? null
+    if (f) {
+      addExactCoord({
+        file: f,
+        linkSource: 'hook_prompt',
+        reason: 'coordinator_from_terminal_hook_binding',
+        handle: w.coordinatedFrom,
+        candidateCount: 1,
+      })
+    }
+  }
+  const cmdCands = (lookup.byCoordinatedRunId.get(snapshot.run.id) ?? []).filter(
+    (f) => !claimedSessions.has(f.filePath)
+  )
+  if (cmdCands.length > 0) {
+    const scored = cmdCands
+      .map((f) => {
+        const isRoot = !f.session.parentSessionId ? 1 : 0
+        const provMatch = creatorProv ? (f.provider === creatorProv ? 1 : 0) : 0
+        const cwd = normalizeWorktreePath(f.session.cwd)
+        const wsMatch = creatorWs && cwd ? (cwd === creatorWs || cwd.startsWith(creatorWs + '/') ? 1 : 0) : 0
+        const bounds = fileTimeBounds(f)
+        const sStart = bounds.start ?? f.mtimeMs
+        const sEnd = bounds.end ?? f.mtimeMs
+        const overlaps =
+          runWindowStart !== null
+            ? sEnd >= runWindowStart - WINDOW_PAD_MS &&
+              sStart <= (runWindowEnd ?? runWindowStart + 3_600_000) + WINDOW_PAD_MS
+              ? 1
+              : 0
+            : 0
+        const dist = runWindowStart !== null ? Math.abs(sStart - runWindowStart) : 0
+        return { file: f, isRoot, provMatch, wsMatch, overlaps, dist }
+      })
+      .sort(
+        (a, b) =>
+          b.isRoot - a.isRoot ||
+          b.provMatch - a.provMatch ||
+          b.wsMatch - a.wsMatch ||
+          b.overlaps - a.overlaps ||
+          a.dist - b.dist ||
+          a.file.session.sessionId.localeCompare(b.file.session.sessionId)
+      )
+    for (const cand of scored) {
+      // Relay coordinators must be root sessions; allow non-root only if no coordinator was bound yet.
+      if (!cand.isRoot && exactCoords.length > 0) continue
+      addExactCoord({
+        file: cand.file,
+        linkSource: 'env_or_meta',
+        reason: 'coordinator_transcript_orchestration_cmd',
+        handle: null,
+        candidateCount: cmdCands.length,
+      })
+    }
+  }
+  if (exactCoords.length > 0) {
+    const primary = exactCoords[0]
+    coordFile = primary.file
+    coordConfidence = 'exact'
+    coordStatus = 'bound_exact'
+    coordLinkSource = primary.linkSource
+    coordReason = primary.reason
+    coordCandidateCount = Math.max(primary.candidateCount, exactCoords.length)
   }
   if (!coordFile && creatorAgent && creatorWs) {
     const metaCands: Array<{ file: ParsedSessionFile; titleMatch: number; updatedDist: number; startDist: number }> = []
@@ -2280,18 +2323,35 @@ export function buildRunGraph(
   const coordWs = normalizeWorktreePath(coordFile?.session.cwd) ?? creatorWs
   if (coordWs) runNode.workspacePath = coordWs
 
-  const coordinatorLink: CoordinatorLinkDto = {
-    status: coordFile ? coordStatus : 'missing',
-    confidence: coordFile ? coordConfidence : 'unlinked',
-    linkSource: coordFile ? coordLinkSource : 'none',
-    sessionId: coordFile?.session.sessionId ?? null,
-    handle: coordHandle,
-    provider: coordFile?.provider ?? resolvedRunProvider,
-    reason: coordFile ? coordReason : 'coordinator_unresolved',
-    missingReason: coordFile ? null : coordMissingReason,
-    candidateCount: coordCandidateCount,
-    ...(coordFile && coordConflictCandidates ? { conflictCandidates: coordConflictCandidates } : {}),
-  }
+  const coordinatorLinks: CoordinatorLinkDto[] | undefined =
+    exactCoords.length > 0
+      ? exactCoords.map((entry, idx) => ({
+          status: 'bound_exact',
+          confidence: 'exact',
+          linkSource: entry.linkSource,
+          sessionId: entry.file.session.sessionId,
+          handle: idx === 0 ? (entry.handle ?? coordHandle) : entry.handle,
+          provider: entry.file.provider,
+          reason: entry.reason,
+          missingReason: null,
+          candidateCount: Math.max(entry.candidateCount, exactCoords.length),
+        }))
+      : undefined
+
+  const coordinatorLink: CoordinatorLinkDto = coordinatorLinks
+    ? coordinatorLinks[0]
+    : {
+        status: coordFile ? coordStatus : 'missing',
+        confidence: coordFile ? coordConfidence : 'unlinked',
+        linkSource: coordFile ? coordLinkSource : 'none',
+        sessionId: coordFile?.session.sessionId ?? null,
+        handle: coordHandle,
+        provider: coordFile?.provider ?? resolvedRunProvider,
+        reason: coordFile ? coordReason : 'coordinator_unresolved',
+        missingReason: coordFile ? null : coordMissingReason,
+        candidateCount: coordCandidateCount,
+        ...(coordFile && coordConflictCandidates ? { conflictCandidates: coordConflictCandidates } : {}),
+      }
 
   runNode.confidence = coordinatorLink.confidence
   runNode.linkSource = coordinatorLink.linkSource
@@ -2307,60 +2367,127 @@ export function buildRunGraph(
     },
   }
 
-  if (coordFile) {
-    runNode.provider = coordFile.provider
-    runNode.sessionId = coordFile.session.sessionId
-    const coordPricing = evaluateFilePricingStatus(coordFile, opts?.pricing, getPricingMatch)
-    const coordFullMetrics = getMetrics(coordFile)
-    if (!attributedSessionFiles.has(coordFile.filePath)) {
-      const coordMetrics = coordFullMetrics
-      if (coordMetrics.primaryModel) runNode.model = coordMetrics.primaryModel
+  const coordFilesToProcess: ParsedSessionFile[] =
+    exactCoords.length > 0 ? exactCoords.map((e) => e.file) : coordFile ? [coordFile] : []
+
+  if (coordFilesToProcess.length > 0) {
+    const primaryCoord = coordFilesToProcess[0]
+    runNode.provider = primaryCoord.provider
+    runNode.sessionId = primaryCoord.session.sessionId
+
+    const attributedCoordFiles: ParsedSessionFile[] = []
+    for (const cf of coordFilesToProcess) {
+      if (attributedSessionFiles.has(cf.filePath)) continue
+      attributedSessionFiles.add(cf.filePath)
+      attributedCoordFiles.push(cf)
+    }
+
+    if (attributedCoordFiles.length > 0) {
+      let totalCoordTokens = 0
+      let totalCoordRequests = 0
+      const coordActiveIvs: TimeInterval[] = []
+      const coordWaitIvs: TimeInterval[] = []
+      const allCoordSegs: TimelineSegment[] = []
+      let minCoordStart: number | null = null
+      let maxCoordEnd: number | null = null
+      let pricingFull = 0
+      let pricingPartial = 0
+      let pricingUnavail = 0
+      let firstMetrics: SessionMetrics | null = null
+
+      for (const cf of attributedCoordFiles) {
+        const cm = getMetrics(cf)
+        if (!firstMetrics) firstMetrics = cm
+        const cp = evaluateFilePricingStatus(cf, opts?.pricing, getPricingMatch)
+        if (cp === 'full') pricingFull++
+        else if (cp === 'partial') pricingPartial++
+        else if (cp === 'unavailable') pricingUnavail++
+        if (!runNode.model && cm.primaryModel) runNode.model = cm.primaryModel
+        totalCoordTokens += cm.tokens
+        totalCoordRequests += cm.requestCount
+        coordActiveIvs.push(...cm.activeIntervals)
+        coordWaitIvs.push(...cm.waitIntervals)
+        allCoordSegs.push(...buildSessionSegments(cf, cm, bindings, nowMs, cm.endedAt))
+        if (cm.startedAt !== null && (minCoordStart === null || cm.startedAt < minCoordStart)) {
+          minCoordStart = cm.startedAt
+        }
+        if (cm.endedAt !== null && (maxCoordEnd === null || cm.endedAt > maxCoordEnd)) {
+          maxCoordEnd = cm.endedAt
+        }
+      }
+
+      const combinedCoordPricing: PricingCoverageStatus =
+        totalCoordRequests === 0
+          ? 'not_applicable'
+          : pricingPartial > 0 || (pricingFull > 0 && pricingUnavail > 0)
+            ? 'partial'
+            : pricingFull > 0
+              ? 'full'
+              : 'unavailable'
+
       const cStart =
-        coordMetrics.startedAt !== null && runNode.startedAt !== null
-          ? Math.min(coordMetrics.startedAt, runNode.startedAt)
-          : coordMetrics.startedAt ?? runNode.startedAt
+        minCoordStart !== null && runNode.startedAt !== null
+          ? Math.min(minCoordStart, runNode.startedAt)
+          : minCoordStart ?? runNode.startedAt
       const cEnd =
-        coordMetrics.endedAt !== null && runNode.endedAt !== null
-          ? Math.max(coordMetrics.endedAt, runNode.endedAt)
-          : coordMetrics.endedAt ?? runNode.endedAt
-      const coordSegs = buildSessionSegments(coordFile, coordMetrics, bindings, nowMs, coordMetrics.endedAt)
+        maxCoordEnd !== null && runNode.endedAt !== null
+          ? Math.max(maxCoordEnd, runNode.endedAt)
+          : maxCoordEnd ?? runNode.endedAt
+
+      const singleCoord = attributedCoordFiles.length === 1 && firstMetrics !== null
+      const coordOwnTiming = singleCoord
+        ? null
+        : summarizeIntervals(coordActiveIvs, coordWaitIvs, minCoordStart, maxCoordEnd)
+      let mergedCoordSegs: TimelineSegment[]
+      if (singleCoord) {
+        mergedCoordSegs = allCoordSegs
+      } else {
+        const fromTiming = intervalsToTimelineSegments(coordOwnTiming!.active, coordOwnTiming!.wait)
+        if (fromTiming.length > 0) {
+          mergedCoordSegs = fromTiming
+        } else {
+          allCoordSegs.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs)
+          mergedCoordSegs = capSegments(allCoordSegs)
+        }
+      }
+
       laneOwnData.set(runNode.id, {
-        segments: coordSegs,
-        agent: coordFile.provider.toUpperCase(),
-        worktree: shortWorkspaceLabel(normalizeWorktreePath(coordFile.session.cwd) ?? runNode.workspacePath),
-        startedAt: coordMetrics.startedAt ?? cStart,
-        endedAt: coordMetrics.endedAt ?? cEnd,
-        wallMs: coordMetrics.wallMs,
-        activeMs: coordMetrics.activeMs,
-        waitMs: coordMetrics.waitMs,
-        idleMs: coordMetrics.idleMs,
-        rawSpanMs: coordMetrics.rawSpanMs,
-        tokens: coordMetrics.tokens,
+        segments: mergedCoordSegs,
+        agent: primaryCoord.provider.toUpperCase(),
+        worktree: shortWorkspaceLabel(normalizeWorktreePath(primaryCoord.session.cwd) ?? runNode.workspacePath),
+        startedAt: minCoordStart ?? cStart,
+        endedAt: maxCoordEnd ?? cEnd,
+        wallMs: singleCoord ? firstMetrics!.wallMs : coordOwnTiming!.wallMs,
+        activeMs: singleCoord ? firstMetrics!.activeMs : coordOwnTiming!.activeMs,
+        waitMs: singleCoord ? firstMetrics!.waitMs : coordOwnTiming!.waitMs,
+        idleMs: singleCoord ? firstMetrics!.idleMs : coordOwnTiming!.idleMs,
+        rawSpanMs: singleCoord ? firstMetrics!.rawSpanMs : coordOwnTiming!.rawSpanMs,
+        tokens: totalCoordTokens,
       })
-      attributedSessionFiles.add(coordFile.filePath)
+
       runNode.usageAttribution = {
         status:
-          coordMetrics.requestCount === 0 && coordMetrics.tokens === 0
+          totalCoordRequests === 0 && totalCoordTokens === 0
             ? 'zero_requests'
-            : coordPricing === 'unavailable'
+            : combinedCoordPricing === 'unavailable'
               ? 'pricing_unavailable'
               : 'attributed',
         attributedToNodeId: runNode.id,
         scope: 'whole_session',
-        sessionTotalTokens: coordMetrics.tokens,
-        sessionRequestCount: coordMetrics.requestCount,
-        pricingStatus: coordPricing,
+        sessionTotalTokens: totalCoordTokens,
+        sessionRequestCount: totalCoordRequests,
+        pricingStatus: combinedCoordPricing,
       }
-      const coordSubagents = buildSubagentSubtree(
-        coordFile.session.sessionId,
-        runNode.id,
-        new Set([coordFile.session.sessionId]),
-        1,
-        subagentCtx
-      )
+
+      const visitedSubagentSids = new Set<string>(coordFilesToProcess.map((cf) => cf.session.sessionId))
+      const coordSubagents: TreeNodeDto[] = []
+      for (const cf of attributedCoordFiles) {
+        const subs = buildSubagentSubtree(cf.session.sessionId, runNode.id, visitedSubagentSids, 1, subagentCtx)
+        if (subs.length > 0) coordSubagents.push(...subs)
+      }
       const prevRunIvs = nodeIntervals.get(runNode.id) ?? { active: [], wait: [] }
-      const mergedRunActive: TimeInterval[] = [...prevRunIvs.active, ...coordMetrics.activeIntervals]
-      const mergedRunWait: TimeInterval[] = [...prevRunIvs.wait, ...coordMetrics.waitIntervals]
+      const mergedRunActive: TimeInterval[] = [...prevRunIvs.active, ...coordActiveIvs]
+      const mergedRunWait: TimeInterval[] = [...prevRunIvs.wait, ...coordWaitIvs]
       if (coordSubagents.length > 0) {
         runNode.children.push(...coordSubagents)
         runNode.children.sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity))
@@ -2396,9 +2523,11 @@ export function buildRunGraph(
       runNode.idleMs = runTiming.idleMs
       runNode.rawSpanMs = runTiming.rawSpanMs
     } else {
+      const coordPricing = evaluateFilePricingStatus(primaryCoord, opts?.pricing, getPricingMatch)
+      const coordFullMetrics = getMetrics(primaryCoord)
       runNode.usageAttribution = {
         status: 'shared_session_rolled_up',
-        attributedToNodeId: primaryNodeBySessionFile.get(coordFile.filePath) ?? null,
+        attributedToNodeId: primaryNodeBySessionFile.get(primaryCoord.filePath) ?? null,
         scope: 'whole_session',
         sessionTotalTokens: coordFullMetrics.tokens,
         sessionRequestCount: coordFullMetrics.requestCount,
@@ -2479,6 +2608,7 @@ export function buildRunGraph(
     endedAt: runWindowEnd ?? runNode.endedAt,
     coordinatorHandle: snapshot.run.coordinator_handle ?? null,
     coordinatorLink,
+    ...(coordinatorLinks ? { coordinatorLinks } : {}),
   }
   if (runNode.provider) runOut.provider = runNode.provider
   if (runNode.meta) runOut.meta = runNode.meta

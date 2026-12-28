@@ -947,4 +947,35 @@ test('buildSingleRunCoverage detects coordinator/tree session data and CLI run t
   const res = await runCli(['run', 'run_coord_only'], { service: mockSvc })
   assert.equal(res.exitCode, 0)
   assert.ok(res.stdout.includes('openGates (1): Approve deploy(1m30s)'), `unexpected stdout:\n${res.stdout}`)
+  assert.ok(!res.stdout.includes('relay='), `single coordinator output should stay unchanged:\n${res.stdout}`)
+
+  // Multi-relay coordinators print concise relay summary in CLI `run` output
+  const multiRun = {
+    ...synthGraph.run,
+    coordinatorLinks: [
+      synthGraph.run.coordinatorLink!,
+      {
+        ...synthGraph.run.coordinatorLink!,
+        sessionId: 'sess_coord_2',
+        linkSource: 'env_or_meta' as const,
+        reason: 'coordinator_transcript_orchestration_cmd',
+        candidateCount: 2,
+      },
+    ],
+  }
+  const mockRelaySvc = {
+    getRunDetail: async () => ({
+      generatedAt: synthGraph.generatedAt,
+      sampledAt: synthGraph.generatedAt,
+      detail: 'compact' as const,
+      run: multiRun,
+      summary: synthGraph.summary,
+      coverage: cov,
+      gates: synthGraph.gates,
+      warnings: synthGraph.warnings,
+    }),
+  } as unknown as InsighterService
+  const relayRes = await runCli(['run', 'run_coord_only'], { service: mockRelaySvc })
+  assert.equal(relayRes.exitCode, 0)
+  assert.ok(relayRes.stdout.includes('relay=2[sess_coord_1,sess_coord_2]'), `unexpected relay stdout:\n${relayRes.stdout}`)
 })

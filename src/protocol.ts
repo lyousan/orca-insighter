@@ -404,6 +404,7 @@ export interface CoordinatorLinkDto {
   reason: string
   missingReason: string | null
   candidateCount: number
+  conflictCandidates?: string[]
 }
 
 export type UsageAttributionStatus =
@@ -734,6 +735,7 @@ export interface RetroSubjectDto {
   linkCoverage?: LinkCoverageDto
   allocationBasis?: CostAllocationBasis
   coordinatorLink?: CoordinatorLinkDto
+  coordinatorLinks?: CoordinatorLinkDto[]
   confidenceNote: string | null
 }
 
@@ -795,6 +797,7 @@ export interface RunGraphResponse {
     coordinatorHandle: string | null
     meta?: SemanticMeta
     coordinatorLink?: CoordinatorLinkDto
+    coordinatorLinks?: CoordinatorLinkDto[]
   }
   summary: {
     taskCount: number
