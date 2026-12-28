@@ -1504,6 +1504,186 @@ test('multi-relay coordinators: attributes all exact coordinatedRunIds sessions 
   assert.equal(mixedRunLane!.activeMs, 30_000)
   assert.equal(gMixed.summary.activeMs, 30_000)
 
+  // 8b. R4 boundary: 5s log coordinator + runtime-only relay coordinator with 41 × 1s working intervals (1/min)
+  //     must report exact 46s activeMs/wallMs in BOTH Run summary and Retro (NOT 105s inflated by capSegments),
+  //     while keeping display segments capped at <= 40.
+  const rt41RunId = 'run_relay_rt41_uncapped_timing'
+  const log5s = makeSessionFile({
+    sessionId: 'rt41_log_5s',
+    provider: 'codex',
+    cwd: ws,
+    coordinatedRunIds: [rt41RunId],
+    startMs: t0 + 10_000,
+    endMs: t0 + 15_000,
+    requests: [
+      makeReq({ id: 'rrt41_log', provider: 'codex', sessionId: 'rt41_log_5s', ts: t0 + 15_000, durationMs: 5_000, inputTokens: 2_000, outputTokens: 500 }),
+    ],
+  })
+  const rt41Coord = makeSessionFile({
+    sessionId: 'rt41_runtime_only',
+    provider: 'codex',
+    cwd: ws,
+    coordinatedRunIds: [rt41RunId],
+    startMs: t0 + 60_000,
+    endMs: t0 + 41 * 60_000 + 1_000,
+    requests: [],
+  })
+  const rt41Tracker = new RuntimeTracker()
+  for (let i = 1; i <= 41; i++) {
+    const s = t0 + i * 60_000
+    rt41Tracker.recordStatusChanged({ sessionId: 'rt41_runtime_only', state: 'working', receivedAt: s })
+    rt41Tracker.recordStatusChanged({ sessionId: 'rt41_runtime_only', state: 'done', receivedAt: s + 1_000 })
+  }
+  const rt41Snap: RunSnapshot = {
+    run: { id: rt41RunId, objective: '41 runtime intervals exact timing', created_at: t0, updated_at: t0 + 42 * 60_000 },
+    tasks: [],
+    workers: [],
+    dispatchesByTask: new Map(),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+  const rt41TrackerSnap = rt41Tracker.snapshot()
+  const gRt41 = buildRunGraph(rt41Snap, [log5s, rt41Coord], rt41TrackerSnap, 'all', t0 + 43 * 60_000)
+  const rt41Lane = gRt41.timeline.lanes.find((l) => l.nodeId === `run:${rt41RunId}`)
+  assert.ok(rt41Lane)
+  assert.equal(gRt41.summary.activeMs, 46_000)
+  assert.equal(gRt41.summary.wallMs, 46_000)
+  assert.equal(rt41Lane!.activeMs, 46_000)
+  assert.equal(rt41Lane!.wallMs, 46_000)
+  assert.ok(rt41Lane!.segments.length <= 40, `Expected display segments capped at <=40, got ${rt41Lane!.segments.length}`)
+  assert.equal(rt41Lane!.segments.length, 40)
+
+  const rt41Retro = await executeRetroQuery(
+    { subjectType: 'run', runId: rt41RunId, locale: 'en' },
+    {
+      ...retroDeps,
+      allFiles: [log5s, rt41Coord],
+      sessionLinks: new Map(),
+      siblingRunGraphs: new Map([[rt41RunId, gRt41]]),
+      trackerSnapshot: rt41TrackerSnap,
+      getRunGraph: async () => gRt41,
+    }
+  )
+  assert.equal(rt41Retro.facts.activeMs, 46_000)
+  assert.equal(rt41Retro.facts.wallMs, 46_000)
+
+  // 8c. R2 boundary: same sessionId across two paths where old short file holds unique orcaSessionId (2 reqs / 2400)
+  //     and full copy holds all 3 reqs (5600) must reconcile identically (5600 / 3) across Run summary, dispatch, coordinator, and Retro.
+  const crossPathRunId = 'run_r2_cross_path_parity'
+  const r2r1 = makeReq({ id: 'r2_req_1', provider: 'codex', sessionId: 'sess_r2_unified', ts: t0 + 10_000, model: 'gpt-5', inputTokens: 1_000, outputTokens: 200 })
+  const r2r2 = makeReq({ id: 'r2_req_2', provider: 'codex', sessionId: 'sess_r2_unified', ts: t0 + 20_000, model: 'gpt-5', inputTokens: 1_000, outputTokens: 200 })
+  const r2r3 = makeReq({ id: 'r2_req_3', provider: 'codex', sessionId: 'sess_r2_unified', ts: t0 + 30_000, model: 'gpt-5', inputTokens: 2_800, outputTokens: 400 })
+  const shortOrcaFile = makeSessionFile({
+    sessionId: 'sess_r2_unified',
+    provider: 'codex',
+    filePath: '/tmp/fixtures/codex/old-short.jsonl',
+    orcaSessionId: 'orca_only_on_short_path',
+    cwd: ws,
+    startMs: t0 + 10_000,
+    endMs: t0 + 20_000,
+    requests: [r2r1, r2r2], // 2400 tokens / 2 requests
+  })
+  const fullCopyFile = makeSessionFile({
+    sessionId: 'sess_r2_unified',
+    provider: 'codex',
+    filePath: '/tmp/fixtures/codex/new-full.jsonl',
+    orcaSessionId: null,
+    cwd: ws,
+    startMs: t0 + 10_000,
+    endMs: t0 + 30_000,
+    requests: [r2r1, r2r2, r2r3], // 5600 tokens / 3 requests
+  })
+  const crossDispSnap: RunSnapshot = {
+    run: { id: crossPathRunId, objective: 'Cross-path session parity', created_at: t0, updated_at: t0 + 60_000 },
+    tasks: [{ id: 't_r2', run_id: crossPathRunId, task_title: 'Worker', status: 'completed', created_at: t0 + 5_000, completed_at: t0 + 40_000 }],
+    workers: [{ dispatchId: 'ctx_r2', taskId: 't_r2', runId: crossPathRunId }],
+    dispatchesByTask: new Map([
+      ['t_r2', { id: 'ctx_r2', task_id: 't_r2', run_id: crossPathRunId, assignee_orca_session_id: 'orca_only_on_short_path', dispatched_at: t0 + 5_000, completed_at: t0 + 40_000 }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+  for (const orderedPair of [[shortOrcaFile, fullCopyFile], [fullCopyFile, shortOrcaFile]]) {
+    const gCross = buildRunGraph(crossDispSnap, orderedPair, trackerSnap, 'all', t0 + 120_000)
+    const dispNode = gCross.tree.children.flatMap((t) => t.children).find((d) => d.id === 'disp:ctx_r2')
+    assert.ok(dispNode)
+    assert.equal(gCross.summary.tokens, 5_600)
+    assert.equal(dispNode!.tokens, 5_600)
+    assert.equal(dispNode!.requestCount, 3)
+    assert.equal(dispNode!.usageAttribution?.sessionTotalTokens, 5_600)
+    assert.equal(dispNode!.usageAttribution?.sessionRequestCount, 3)
+    const crossRetro = await executeRetroQuery(
+      { subjectType: 'run', runId: crossPathRunId, locale: 'en' },
+      {
+        ...retroDeps,
+        allFiles: orderedPair,
+        sessionLinks: new Map(),
+        siblingRunGraphs: new Map([[crossPathRunId, gCross]]),
+        getRunGraph: async () => gCross,
+      }
+    )
+    assert.equal(crossRetro.facts.totalTokens, 5_600)
+    assert.equal(crossRetro.facts.requestCount, 3)
+    assert.equal(crossRetro.facts.sessionCount, 1)
+  }
+
+  // Same cross-path parity when identity hits via coordinator path (short file carries coordinatedRunIds, full copy carries all 3 reqs)
+  const crossCoordRunId = 'run_r2_coord_cross_path'
+  const shortCoordFile = makeSessionFile({
+    sessionId: 'sess_r2_coord_unified',
+    provider: 'codex',
+    filePath: '/tmp/fixtures/codex/coord-short.jsonl',
+    coordinatedRunIds: [crossCoordRunId],
+    cwd: ws,
+    startMs: t0 + 10_000,
+    endMs: t0 + 20_000,
+    requests: [
+      makeReq({ id: 'r2c1', provider: 'codex', sessionId: 'sess_r2_coord_unified', ts: t0 + 10_000, model: 'gpt-5', inputTokens: 1_000, outputTokens: 200 }),
+      makeReq({ id: 'r2c2', provider: 'codex', sessionId: 'sess_r2_coord_unified', ts: t0 + 20_000, model: 'gpt-5', inputTokens: 1_000, outputTokens: 200 }),
+    ],
+  })
+  const fullCoordFile = makeSessionFile({
+    sessionId: 'sess_r2_coord_unified',
+    provider: 'codex',
+    filePath: '/tmp/fixtures/codex/coord-full.jsonl',
+    cwd: ws,
+    startMs: t0 + 10_000,
+    endMs: t0 + 30_000,
+    requests: [
+      makeReq({ id: 'r2c1', provider: 'codex', sessionId: 'sess_r2_coord_unified', ts: t0 + 10_000, model: 'gpt-5', inputTokens: 1_000, outputTokens: 200 }),
+      makeReq({ id: 'r2c2', provider: 'codex', sessionId: 'sess_r2_coord_unified', ts: t0 + 20_000, model: 'gpt-5', inputTokens: 1_000, outputTokens: 200 }),
+      makeReq({ id: 'r2c3', provider: 'codex', sessionId: 'sess_r2_coord_unified', ts: t0 + 30_000, model: 'gpt-5', inputTokens: 2_800, outputTokens: 400 }),
+    ],
+  })
+  const crossCoordSnap: RunSnapshot = {
+    run: { id: crossCoordRunId, objective: 'Cross-path coordinator parity', created_at: t0, updated_at: t0 + 60_000 },
+    tasks: [],
+    workers: [],
+    dispatchesByTask: new Map(),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+  const gCrossCoord = buildRunGraph(crossCoordSnap, [shortCoordFile, fullCoordFile], trackerSnap, 'all', t0 + 120_000)
+  assert.equal(gCrossCoord.summary.tokens, 5_600)
+  assert.equal(gCrossCoord.tree.requestCount, 3)
+  assert.equal(gCrossCoord.timeline.lanes[0]?.tokens, 5_600)
+  const crossCoordRetro = await executeRetroQuery(
+    { subjectType: 'run', runId: crossCoordRunId, locale: 'en' },
+    {
+      ...retroDeps,
+      allFiles: [shortCoordFile, fullCoordFile],
+      sessionLinks: new Map(),
+      siblingRunGraphs: new Map([[crossCoordRunId, gCrossCoord]]),
+      getRunGraph: async () => gCrossCoord,
+    }
+  )
+  assert.equal(crossCoordRetro.facts.totalTokens, 5_600)
+  assert.equal(crossCoordRetro.facts.requestCount, 3)
+  assert.equal(crossCoordRetro.facts.sessionCount, 1)
+
   // 9. Heuristic conflict / unverified same-directory sessions MUST NOT be merged into coordinatorLinks
   const heurRunId = 'run_heur_conflict'
   const heurCreatorId = 'orca_heur_creator'

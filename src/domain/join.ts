@@ -229,18 +229,12 @@ function buildSessionSegments(
   nowMs: number,
   fallbackEnd: number | null
 ): TimelineSegment[] {
-  const rtIntervals = bindings.intervalsBySession.get(file.session.sessionId)
-  if (rtIntervals && rtIntervals.length > 0) {
-    const rtSegs = intervalsToSegments(rtIntervals, fallbackEnd ?? m.endedAt ?? nowMs)
-    if (rtSegs.length > 0) {
-      // Guard against synthetic/epoch-offset runtime timestamps far outside the session's real bounds
-      const refStart = m.startedAt
-      if (refStart === null || Math.abs(rtSegs[0].startMs - refStart) <= 86_400_000) {
-        return rtSegs
-      }
-    }
-  }
-  return m.segments
+  const rawRt = resolveUsableRuntimeSegments(
+    bindings.intervalsBySession.get(file.session.sessionId),
+    fallbackEnd ?? m.endedAt ?? nowMs,
+    m.startedAt
+  )
+  return rawRt.length > 0 ? capSegments(rawRt) : m.segments
 }
 
 function buildSubagentSubtree(
@@ -620,16 +614,30 @@ function capSegments(segs: TimelineSegment[]): TimelineSegment[] {
   return out
 }
 
-function intervalsToSegments(intervals: readonly StatusInterval[], fallbackEnd: number): TimelineSegment[] {
-  return capSegments(
-    intervals
-      .map((iv) => ({
-        kind: iv.kind,
-        startMs: iv.startMs,
-        endMs: Math.max(iv.startMs + 500, iv.endMs ?? fallbackEnd),
-      }))
-      .filter((s) => s.endMs > s.startMs)
-  )
+function expandRuntimeIntervals(
+  intervals: readonly StatusInterval[],
+  fallbackEnd: number
+): TimelineSegment[] {
+  return intervals
+    .map((iv) => ({
+      kind: iv.kind,
+      startMs: iv.startMs,
+      endMs: Math.max(iv.startMs + 500, iv.endMs ?? fallbackEnd),
+    }))
+    .filter((s) => s.endMs > s.startMs)
+}
+
+function resolveUsableRuntimeSegments(
+  rtIntervals: readonly StatusInterval[] | undefined,
+  fallbackEnd: number,
+  refStart: number | null
+): TimelineSegment[] {
+  if (!rtIntervals || rtIntervals.length === 0) return []
+  const raw = expandRuntimeIntervals(rtIntervals, fallbackEnd)
+  if (raw.length === 0) return []
+  // Guard against synthetic/epoch-offset runtime timestamps far outside the session's real bounds
+  if (refStart !== null && Math.abs(raw[0].startMs - refStart) > 86_400_000) return []
+  return raw
 }
 
 function buildReworkChainMap(
@@ -721,7 +729,106 @@ export function resolveNormalizedParentId(
 
 export type { SessionLookup }
 
+export function dedupeSessionFilesBySession(files: readonly ParsedSessionFile[]): ParsedSessionFile[] {
+  const grouped = new Map<string, ParsedSessionFile[]>()
+  for (const f of files) {
+    const sid = f.session.sessionId
+    let arr = grouped.get(sid)
+    if (!arr) {
+      arr = []
+      grouped.set(sid, arr)
+    }
+    arr.push(f)
+  }
+  const out: ParsedSessionFile[] = []
+  for (const group of grouped.values()) {
+    if (group.length === 1) {
+      out.push(group[0])
+      continue
+    }
+    const primary = [...group].sort(
+      (a, b) => b.requests.length - a.requests.length || b.mtimeMs - a.mtimeMs || a.filePath.localeCompare(b.filePath)
+    )[0]
+    const reqMap = new Map<string, ParsedSessionFile['requests'][number]>()
+    for (const f of group) {
+      for (const r of f.requests) {
+        const key = `${r.provider}::${r.sessionId}::${r.requestId}`
+        const prev = reqMap.get(key)
+        if (!prev) {
+          reqMap.set(key, r)
+        } else {
+          const prevTok = prev.inputTokens + prev.cacheReadTokens + prev.cacheWriteTokens + prev.outputTokens
+          const nextTok = r.inputTokens + r.cacheReadTokens + r.cacheWriteTokens + r.outputTokens
+          if (nextTok > prevTok || (nextTok === prevTok && r.timestamp > prev.timestamp)) {
+            reqMap.set(key, r)
+          }
+        }
+      }
+    }
+    const mergedReqs = [...reqMap.values()].sort(
+      (a, b) => a.timestamp - b.timestamp || a.requestId.localeCompare(b.requestId)
+    )
+    const coordRunIds = new Set<string>()
+    let orcaSessionId = primary.session.orcaSessionId
+    let parentSessionId = primary.session.parentSessionId
+    let cwd = primary.session.cwd
+    let agentRole = primary.session.agentRole
+    let startedAt = primary.session.startedAt
+    let endedAt = primary.session.endedAt
+    let peakContextUsed = primary.session.peakContextUsed
+    for (const f of group) {
+      if (!orcaSessionId && f.session.orcaSessionId) orcaSessionId = f.session.orcaSessionId
+      if (!parentSessionId && f.session.parentSessionId) parentSessionId = f.session.parentSessionId
+      if (!cwd && f.session.cwd) cwd = f.session.cwd
+      if (!agentRole && f.session.agentRole) agentRole = f.session.agentRole
+      if (f.session.startedAt !== null && (startedAt === null || f.session.startedAt < startedAt)) {
+        startedAt = f.session.startedAt
+      }
+      if (f.session.endedAt !== null && (endedAt === null || f.session.endedAt > endedAt)) {
+        endedAt = f.session.endedAt
+      }
+      if (
+        f.session.peakContextUsed !== null &&
+        (peakContextUsed === null || f.session.peakContextUsed > peakContextUsed)
+      ) {
+        peakContextUsed = f.session.peakContextUsed
+      }
+      if (Array.isArray(f.session.coordinatedRunIds)) {
+        for (const rid of f.session.coordinatedRunIds) {
+          if (rid && rid !== 'run_unbound') coordRunIds.add(rid)
+        }
+      }
+    }
+    const models = [...new Set([
+      ...primary.session.models,
+      ...mergedReqs.map((r) => r.model).filter((m): m is string => Boolean(m)),
+    ])]
+    const mergedSession: ParsedSessionFile['session'] = {
+      ...primary.session,
+      orcaSessionId,
+      parentSessionId,
+      cwd,
+      startedAt,
+      endedAt,
+      peakContextUsed,
+      models,
+      ...(agentRole ? { agentRole } : {}),
+      ...(coordRunIds.size > 0 ? { coordinatedRunIds: [...coordRunIds] } : {}),
+    }
+    const sameReqs =
+      mergedReqs.length === primary.requests.length && primary.requests.every((r, i) => r === mergedReqs[i])
+    if (sameReqs) {
+      out.push({ ...primary, session: mergedSession })
+    } else {
+      const { turns: _droppedTurns, ...rest } = primary
+      out.push({ ...rest, session: mergedSession, requests: mergedReqs })
+    }
+  }
+  return out
+}
+
 export function buildSessionLookup(files: readonly ParsedSessionFile[]): SessionLookup {
+  const canonicalFiles = dedupeSessionFilesBySession(files)
   const bySessionId = new Map<string, ParsedSessionFile>()
   const byOrcaSessionId = new Map<string, ParsedSessionFile>()
   const byFilePath = new Map<string, ParsedSessionFile>()
@@ -730,52 +837,83 @@ export function buildSessionLookup(files: readonly ParsedSessionFile[]): Session
   const childrenByParentId = new Map<string, ParsedSessionFile[]>()
   const parentIdBySessionId = new Map<string, string>()
 
+  for (const cf of canonicalFiles) {
+    bySessionId.set(cf.session.sessionId, cf)
+  }
+
+  const agyHashSeen = new Map<string, Set<string>>()
+  const coordRunSeen = new Map<string, Set<string>>()
+
   for (const f of files) {
     byFilePath.set(f.filePath, f)
-    const existing = bySessionId.get(f.session.sessionId)
-    if (!existing || f.requests.length > existing.requests.length) {
-      bySessionId.set(f.session.sessionId, f)
-    }
+    const canonical = bySessionId.get(f.session.sessionId) ?? f
     if (f.session.orcaSessionId && !f.session.orcaSessionId.startsWith('sha256_32:')) {
       const prevOrca = byOrcaSessionId.get(f.session.orcaSessionId)
-      if (!prevOrca || f.requests.length > prevOrca.requests.length) {
-        byOrcaSessionId.set(f.session.orcaSessionId, f)
+      if (!prevOrca || canonical.requests.length > prevOrca.requests.length) {
+        byOrcaSessionId.set(f.session.orcaSessionId, canonical)
       }
     }
     if (f.provider === 'agy' && f.session.orcaSessionId?.startsWith('sha256_32:')) {
       const hash = f.session.orcaSessionId.slice('sha256_32:'.length)
-      let arr = byAgyHash.get(hash)
-      if (!arr) {
-        arr = []
-        byAgyHash.set(hash, arr)
+      let seen = agyHashSeen.get(hash)
+      if (!seen) {
+        seen = new Set<string>()
+        agyHashSeen.set(hash, seen)
       }
-      arr.push(f)
+      if (!seen.has(canonical.session.sessionId)) {
+        seen.add(canonical.session.sessionId)
+        let arr = byAgyHash.get(hash)
+        if (!arr) {
+          arr = []
+          byAgyHash.set(hash, arr)
+        }
+        arr.push(canonical)
+      }
     }
     if (Array.isArray(f.session.coordinatedRunIds) && f.session.coordinatedRunIds.length > 0) {
       for (const rid of f.session.coordinatedRunIds) {
         if (!rid || rid === 'run_unbound') continue
-        let arr = byCoordinatedRunId.get(rid)
-        if (!arr) {
-          arr = []
-          byCoordinatedRunId.set(rid, arr)
+        let seen = coordRunSeen.get(rid)
+        if (!seen) {
+          seen = new Set<string>()
+          coordRunSeen.set(rid, seen)
         }
-        arr.push(f)
+        if (!seen.has(canonical.session.sessionId)) {
+          seen.add(canonical.session.sessionId)
+          let arr = byCoordinatedRunId.get(rid)
+          if (!arr) {
+            arr = []
+            byCoordinatedRunId.set(rid, arr)
+          }
+          arr.push(canonical)
+        }
       }
     }
   }
 
+  const childSeenByParent = new Map<string, Set<string>>()
   for (const f of files) {
     const resolvedParentId = resolveNormalizedParentId(f, byFilePath)
     if (!resolvedParentId) continue
-    parentIdBySessionId.set(f.session.sessionId, resolvedParentId)
-    let arr = childrenByParentId.get(resolvedParentId)
-    if (!arr) {
-      arr = []
-      childrenByParentId.set(resolvedParentId, arr)
+    const sid = f.session.sessionId
+    const canonical = bySessionId.get(sid) ?? f
+    parentIdBySessionId.set(sid, resolvedParentId)
+    let seen = childSeenByParent.get(resolvedParentId)
+    if (!seen) {
+      seen = new Set<string>()
+      childSeenByParent.set(resolvedParentId, seen)
     }
-    arr.push(f)
+    if (!seen.has(sid)) {
+      seen.add(sid)
+      let arr = childrenByParentId.get(resolvedParentId)
+      if (!arr) {
+        arr = []
+        childrenByParentId.set(resolvedParentId, arr)
+      }
+      arr.push(canonical)
+    }
   }
-  return { bySessionId, byOrcaSessionId, byAgyHash, byCoordinatedRunId, childrenByParentId, parentIdBySessionId, allFiles: files }
+  return { bySessionId, byOrcaSessionId, byAgyHash, byCoordinatedRunId, childrenByParentId, parentIdBySessionId, allFiles: canonicalFiles }
 }
 
 function extractOrcaSessionIdFromWorker(w: RawWorker): string | null {
@@ -1287,10 +1425,11 @@ export function buildRunGraph(
   const primaryNodeBySessionId = new Map<string, string>()
   const metricsCache = new Map<string, SessionMetrics>()
   const getMetrics = (f: ParsedSessionFile): SessionMetrics => {
-    let m = metricsCache.get(f.filePath)
+    const canonical = lookup.bySessionId.get(f.session.sessionId) ?? f
+    let m = metricsCache.get(canonical.session.sessionId)
     if (!m) {
-      m = computeSessionMetrics(f)
-      metricsCache.set(f.filePath, m)
+      m = computeSessionMetrics(canonical)
+      metricsCache.set(canonical.session.sessionId, m)
     }
     return m
   }
@@ -1706,17 +1845,12 @@ export function buildRunGraph(
                   pricingStatus,
                 }
 
-      // Prefer real runtime status intervals when plausibly aligned with dispatch/session timestamps
+      // Prefer real runtime status intervals when plausibly aligned with dispatch/session timestamps.
+      // Keep raw uncompressed intervals for timing totals; compress with capSegments() only for display.
       const rtIntervals =
         (w?.agentTerminalHandle ? bindings.intervalsByTerminal.get(w.agentTerminalHandle) : undefined) ??
         (linked.linkedSessionId ? bindings.intervalsBySession.get(linked.linkedSessionId) : undefined)
-      const rtSegs =
-        rtIntervals && rtIntervals.length > 0 ? intervalsToSegments(rtIntervals, effEnd ?? nowMs) : []
-      const refStartForRt = m?.startedAt ?? effStart
-      const usableRtSegs =
-        rtSegs.length > 0 && (refStartForRt === null || Math.abs(rtSegs[0].startMs - refStartForRt) <= 86_400_000)
-          ? rtSegs
-          : []
+      const usableRawRtSegs = resolveUsableRuntimeSegments(rtIntervals, effEnd ?? nowMs, m?.startedAt ?? effStart)
 
       let ownActiveIvs: TimeInterval[] = []
       let ownWaitIvs: TimeInterval[] = []
@@ -1726,8 +1860,8 @@ export function buildRunGraph(
         if (wd?.waitingOnHuman && effStart !== null && effEnd !== null && effEnd > effStart) {
           ownWaitIvs.push({ startMs: effStart, endMs: effEnd })
         }
-      } else if (!isSharedFollowUp && usableRtSegs.length > 0) {
-        for (const s of usableRtSegs) {
+      } else if (!isSharedFollowUp && usableRawRtSegs.length > 0) {
+        for (const s of usableRawRtSegs) {
           if (s.kind === 'active') ownActiveIvs.push({ startMs: s.startMs, endMs: s.endMs })
           else ownWaitIvs.push({ startMs: s.startMs, endMs: s.endMs })
         }
@@ -1768,8 +1902,8 @@ export function buildRunGraph(
       nodeIntervals.set(nodeId, { active: nodeTiming.active, wait: nodeTiming.wait })
 
       const segs =
-        !isSharedFollowUp && usableRtSegs.length > 0
-          ? usableRtSegs
+        !isSharedFollowUp && usableRawRtSegs.length > 0
+          ? capSegments(usableRawRtSegs)
           : intervalsToTimelineSegments(ownTiming.active, ownTiming.wait)
 
       const resolvedProvider = linked.file?.provider ?? providerHint ?? undefined
@@ -2407,7 +2541,7 @@ export function buildRunGraph(
       let totalCoordRequests = 0
       const coordActiveIvs: TimeInterval[] = []
       const coordWaitIvs: TimeInterval[] = []
-      const allCoordSegs: TimelineSegment[] = []
+      const singleCoordDisplaySegs: TimelineSegment[] = []
       let minCoordStart: number | null = null
       let maxCoordEnd: number | null = null
       let pricingFull = 0
@@ -2426,21 +2560,24 @@ export function buildRunGraph(
         if (!runNode.model && cm.primaryModel) runNode.model = cm.primaryModel
         totalCoordTokens += cm.tokens
         totalCoordRequests += cm.requestCount
-        // Select effective segments per coordinator session first (runtime status vs log-derived),
-        // then feed those selected intervals into the merged root timeline so runtime-only sessions are preserved.
-        const cfSegs = buildSessionSegments(cf, cm, bindings, nowMs, cm.endedAt)
-        const usedRuntimeSegs = cfSegs !== cm.segments && cfSegs.length > 0
-        if (usedRuntimeSegs) anyRuntimeSegs = true
-        allCoordSegs.push(...cfSegs)
-        if (usedRuntimeSegs) {
-          for (const s of cfSegs) {
-            if (s.endMs <= s.startMs) continue
+        // Select uncompressed intervals per coordinator session first (raw runtime status vs log-derived);
+        // capSegments() is applied strictly afterwards to display segments only so timing never inflates.
+        const rawRtSegs = resolveUsableRuntimeSegments(
+          bindings.intervalsBySession.get(cf.session.sessionId),
+          cm.endedAt ?? nowMs,
+          cm.startedAt
+        )
+        if (rawRtSegs.length > 0) {
+          anyRuntimeSegs = true
+          if (attributedCoordFiles.length === 1) singleCoordDisplaySegs.push(...capSegments(rawRtSegs))
+          for (const s of rawRtSegs) {
             if (s.kind === 'active') coordActiveIvs.push({ startMs: s.startMs, endMs: s.endMs })
             else coordWaitIvs.push({ startMs: s.startMs, endMs: s.endMs })
             if (minCoordStart === null || s.startMs < minCoordStart) minCoordStart = s.startMs
             if (maxCoordEnd === null || s.endMs > maxCoordEnd) maxCoordEnd = s.endMs
           }
         } else {
+          if (attributedCoordFiles.length === 1) singleCoordDisplaySegs.push(...cm.segments)
           coordActiveIvs.push(...cm.activeIntervals)
           coordWaitIvs.push(...cm.waitIntervals)
         }
@@ -2474,18 +2611,10 @@ export function buildRunGraph(
       const coordOwnTiming = singleLogCoord
         ? null
         : summarizeIntervals(coordActiveIvs, coordWaitIvs, minCoordStart, maxCoordEnd)
-      let mergedCoordSegs: TimelineSegment[]
-      if (attributedCoordFiles.length === 1) {
-        mergedCoordSegs = allCoordSegs
-      } else {
-        const fromTiming = intervalsToTimelineSegments(coordOwnTiming!.active, coordOwnTiming!.wait)
-        if (fromTiming.length > 0) {
-          mergedCoordSegs = fromTiming
-        } else {
-          allCoordSegs.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs)
-          mergedCoordSegs = capSegments(allCoordSegs)
-        }
-      }
+      const mergedCoordSegs: TimelineSegment[] =
+        attributedCoordFiles.length === 1
+          ? singleCoordDisplaySegs
+          : intervalsToTimelineSegments(coordOwnTiming!.active, coordOwnTiming!.wait)
 
       laneOwnData.set(runNode.id, {
         segments: mergedCoordSegs,
@@ -2725,10 +2854,11 @@ export function buildSessionSubagentGraph(
 
   const metricsCache = new Map<string, SessionMetrics>()
   const getMetrics = (f: ParsedSessionFile): SessionMetrics => {
-    let m = metricsCache.get(f.filePath)
+    const canonical = lookup.bySessionId.get(f.session.sessionId) ?? f
+    let m = metricsCache.get(canonical.session.sessionId)
     if (!m) {
-      m = computeSessionMetrics(f)
-      metricsCache.set(f.filePath, m)
+      m = computeSessionMetrics(canonical)
+      metricsCache.set(canonical.session.sessionId, m)
     }
     return m
   }
