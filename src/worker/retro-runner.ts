@@ -29,6 +29,7 @@ import type { SessionLinkMeta } from '../domain/requests'
 import {
   buildRetroReport,
   collectDescendantSessionFiles,
+  dedupeSessionFilesBySession,
 } from '../domain/retro'
 import type {
   DateRangePreset,
@@ -133,7 +134,9 @@ export async function executeRetroQuery(
       matchedSids.add(cl.sessionId)
       if (!metaBySid.has(cl.sessionId)) metaBySid.set(cl.sessionId, coordMeta)
     }
-    const matchedFiles = allFiles.filter((f) => matchedSids.has(f.session.sessionId))
+    const matchedFiles = dedupeSessionFilesBySession(
+      allFiles.filter((f) => matchedSids.has(f.session.sessionId))
+    )
     for (const f of matchedFiles) {
       const nw = normalizeWorktreePath(f.session.cwd)
       if (nw) wsSet.add(nw)

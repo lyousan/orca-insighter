@@ -346,6 +346,55 @@ export function selectTopContextCandidateFiles(
   return out
 }
 
+export function dedupeSessionFilesBySession(files: readonly ParsedSessionFile[]): ParsedSessionFile[] {
+  const grouped = new Map<string, ParsedSessionFile[]>()
+  for (const f of files) {
+    const sid = f.session.sessionId
+    let arr = grouped.get(sid)
+    if (!arr) {
+      arr = []
+      grouped.set(sid, arr)
+    }
+    arr.push(f)
+  }
+  const out: ParsedSessionFile[] = []
+  for (const group of grouped.values()) {
+    if (group.length === 1) {
+      out.push(group[0])
+      continue
+    }
+    const primary = [...group].sort(
+      (a, b) => b.requests.length - a.requests.length || b.mtimeMs - a.mtimeMs || a.filePath.localeCompare(b.filePath)
+    )[0]
+    const reqMap = new Map<string, ParsedSessionFile['requests'][number]>()
+    for (const f of group) {
+      for (const r of f.requests) {
+        const key = `${r.provider}::${r.sessionId}::${r.requestId}`
+        const prev = reqMap.get(key)
+        if (!prev) {
+          reqMap.set(key, r)
+        } else {
+          const prevTok = prev.inputTokens + prev.cacheReadTokens + prev.cacheWriteTokens + prev.outputTokens
+          const nextTok = r.inputTokens + r.cacheReadTokens + r.cacheWriteTokens + r.outputTokens
+          if (nextTok > prevTok || (nextTok === prevTok && r.timestamp > prev.timestamp)) {
+            reqMap.set(key, r)
+          }
+        }
+      }
+    }
+    const mergedReqs = [...reqMap.values()].sort(
+      (a, b) => a.timestamp - b.timestamp || a.requestId.localeCompare(b.requestId)
+    )
+    if (mergedReqs.length === primary.requests.length && primary.requests.every((r, i) => r === mergedReqs[i])) {
+      out.push(primary)
+    } else {
+      const { turns: _droppedTurns, ...rest } = primary
+      out.push({ ...rest, requests: mergedReqs })
+    }
+  }
+  return out
+}
+
 export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
   const locale: 'zh' | 'en' = input.locale === 'en' ? 'en' : 'zh'
   const isZh = locale === 'zh'
@@ -364,12 +413,8 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
     return m
   }
 
-  // Deduplicate files by filePath
-  const fileMap = new Map<string, ParsedSessionFile>()
-  for (const f of input.files) {
-    if (!fileMap.has(f.filePath)) fileMap.set(f.filePath, f)
-  }
-  const uniqueFiles = [...fileMap.values()]
+  // Deduplicate files by sessionId and merge unique requests so duplicate filePaths never double-bill
+  const uniqueFiles = dedupeSessionFilesBySession(input.files)
 
   const graphInfo = input.graph ? collectGraphLeafNodes(input.graph.tree) : null
   if (graphInfo && input.graph?.run.coordinatorLinks) {

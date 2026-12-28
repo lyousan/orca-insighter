@@ -513,7 +513,7 @@ test('buildRunGraph attaches coordinator-level native subagents under runNode an
   assert.ok(subLane, 'Expected coordinator subagent lane in timeline')
   assert.equal(subLane!.depth, 1)
   assert.equal(subLane!.parentLaneId, 'run:run_coord_sub')
-  assert.equal(graph.summary.tokens, 5200 * 2) // worker + coordinator subagent (coordFile itself not double-added)
+  assert.equal(graph.summary.tokens, 5200 * 3) // worker + coordinator own + coordinator subagent (each unique session counted once)
   assertNoUndefinedValues(graph)
 })
 

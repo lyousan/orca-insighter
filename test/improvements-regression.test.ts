@@ -13,6 +13,7 @@ import { buildRetroReport } from '../src/domain/retro'
 import { analyzeSessionContext } from '../src/domain/session-context'
 import { resolveSessionLinks } from '../src/domain/session-links'
 import { createMcpDispatcher, MCP_TOOLS } from '../src/mcp/server'
+import { runCli } from '../src/cli/cli'
 import { InsighterService } from '../src/cli/runtime'
 import { OrcaCliCollector, type OrcaCliRunner, type RunSnapshot } from '../src/worker/collectors/orca-cli'
 import { WorktreeSpaceCollector } from '../src/worker/collectors/worktree-space'
@@ -33,6 +34,7 @@ function makeReq(opts: {
   inputTokens?: number
   outputTokens?: number
   cacheReadTokens?: number
+  durationMs?: number | null
   contextUsed?: number | null
 }): RequestRecord {
   return {
@@ -46,7 +48,7 @@ function makeReq(opts: {
     cacheReadTokens: opts.cacheReadTokens ?? 0,
     cacheWriteTokens: 0,
     reasoningTokens: 0,
-    durationMs: 2_000,
+    durationMs: opts.durationMs === undefined ? 2_000 : opts.durationMs,
     durationKind: 'reported',
     contextUsed: opts.contextUsed === undefined ? 20_000 : opts.contextUsed,
     summary: 'turn',
@@ -56,6 +58,8 @@ function makeReq(opts: {
 function makeSessionFile(opts: {
   sessionId: string
   provider: AgentProvider
+  filePath?: string
+  parentSessionId?: string | null
   cwd?: string
   orcaSessionId?: string | null
   coordinatedRunIds?: string[]
@@ -78,7 +82,7 @@ function makeSessionFile(opts: {
     ]
   const models = [...new Set(reqs.map((r) => r.model).filter((m): m is string => Boolean(m)))]
   return {
-    filePath: `/tmp/fixtures/${opts.provider}/${opts.sessionId}.jsonl`,
+    filePath: opts.filePath ?? `/tmp/fixtures/${opts.provider}/${opts.sessionId}.jsonl`,
     provider: opts.provider,
     mtimeMs: opts.endMs,
     size: 2048,
@@ -86,7 +90,7 @@ function makeSessionFile(opts: {
     session: {
       provider: opts.provider,
       sessionId: opts.sessionId,
-      parentSessionId: null,
+      parentSessionId: opts.parentSessionId ?? null,
       orcaSessionId: opts.orcaSessionId ?? null,
       ...(opts.coordinatedRunIds ? { coordinatedRunIds: opts.coordinatedRunIds } : {}),
       title: opts.title ?? `Session ${opts.sessionId}`,
@@ -1249,7 +1253,19 @@ test('multi-relay coordinators: attributes all exact coordinatedRunIds sessions 
   assert.equal(retroEn.facts.allocation?.otherActivityTokens, 25_000)
   assert.ok(retroEn.facts.estimatedCostUsd !== null && retroEn.facts.estimatedCostUsd > 0)
 
-  // Compare against single-coordinator-only cost to confirm coord2 cost is strictly included without double-count
+  // Exact cost check: matches exact sum of in-window requests for coord1 + coord2_in + worker1 (no double-count, no out-of-window)
+  const expectedCostRetro = buildRetroReport({
+    subjectType: 'run',
+    subjectId: runId,
+    subjectLabel: 'Expected exact in-window',
+    files: [
+      coord1,
+      { ...coord2, requests: [coord2.requests[0]] },
+      worker1,
+    ],
+    locale: 'en',
+  })
+  assert.equal(retroEn.facts.estimatedCostUsd, expectedCostRetro.facts.estimatedCostUsd)
   const singleOnlyRetro = buildRetroReport({
     subjectType: 'run',
     subjectId: runId,
@@ -1269,7 +1285,8 @@ test('multi-relay coordinators: attributes all exact coordinatedRunIds sessions 
   assert.ok(retroEn.markdown?.includes('2 relay sessions (`c1111111` → `c2222222`)'), `unexpected EN md:\n${retroEn.markdown}`)
   assert.ok(retroZh.markdown?.includes('接力 2 会话 (`c1111111` → `c2222222`)'), `unexpected ZH md:\n${retroZh.markdown}`)
 
-  // 5. Anti-double-count: if a relay coordinator session is ALSO claimed by a dispatch, never double-count it
+  // 5. R1 + R2 + R3: Shared dispatch-coordinator retains identity in coordinatorLinks, avoids double-billing,
+  //    and deduplicates same sessionId across multiple filePaths in both graph and retro
   const sharedRunId = 'run_relay_shared_disp'
   const sharedCoord1 = makeSessionFile({
     sessionId: 'cs111111',
@@ -1278,16 +1295,27 @@ test('multi-relay coordinators: attributes all exact coordinatedRunIds sessions 
     coordinatedRunIds: [sharedRunId],
     startMs: t0,
     endMs: t0 + 60_000,
-    requests: [makeReq({ id: 'rcs1', provider: 'codex', sessionId: 'cs111111', ts: t0 + 10_000, inputTokens: 5_000, outputTokens: 1_000 })],
+    requests: [makeReq({ id: 'rcs1', provider: 'codex', sessionId: 'cs111111', ts: t0 + 10_000, model: 'gpt-5', inputTokens: 5_000, outputTokens: 1_000 })],
   })
   const sharedCoord2AsDisp = makeSessionFile({
     sessionId: 'cs222222',
     provider: 'codex',
+    filePath: '/tmp/fixtures/codex/cs222222-live.jsonl',
     cwd: ws,
     coordinatedRunIds: [sharedRunId],
     startMs: t0 + 20_000,
     endMs: t0 + 80_000,
-    requests: [makeReq({ id: 'rcs2', provider: 'codex', sessionId: 'cs222222', ts: t0 + 30_000, inputTokens: 8_000, outputTokens: 2_000 })],
+    requests: [makeReq({ id: 'rcs2', provider: 'codex', sessionId: 'cs222222', ts: t0 + 30_000, model: 'gpt-5', inputTokens: 8_000, outputTokens: 2_000 })],
+  })
+  const sharedCoord2DupPath = makeSessionFile({
+    sessionId: 'cs222222',
+    provider: 'codex',
+    filePath: '/tmp/fixtures/codex/cs222222-archive.jsonl',
+    cwd: ws,
+    coordinatedRunIds: [sharedRunId],
+    startMs: t0 + 20_000,
+    endMs: t0 + 80_000,
+    requests: [makeReq({ id: 'rcs2', provider: 'codex', sessionId: 'cs222222', ts: t0 + 30_000, model: 'gpt-5', inputTokens: 8_000, outputTokens: 2_000 })],
   })
   const sharedSnap: RunSnapshot = {
     run: { id: sharedRunId, objective: 'Shared dispatch relay', created_at: t0, updated_at: t0 + 100_000 },
@@ -1300,13 +1328,183 @@ test('multi-relay coordinators: attributes all exact coordinatedRunIds sessions 
     gates: [],
     warnings: [],
   }
-  const gShared = buildRunGraph(sharedSnap, [sharedCoord1, sharedCoord2AsDisp], trackerSnap, 'all', t0 + 200_000)
+  const sharedAllFiles = [sharedCoord1, sharedCoord2AsDisp, sharedCoord2DupPath]
+  const gShared = buildRunGraph(sharedSnap, sharedAllFiles, trackerSnap, 'all', t0 + 200_000)
+  // R1: Identity preserved for both cs111111 (primary, unclaimed) and cs222222 (shared with dispatch)
+  assert.equal(gShared.run.coordinatorLink?.sessionId, 'cs111111')
+  assert.deepEqual(
+    gShared.run.coordinatorLinks?.map((c) => c.sessionId),
+    ['cs111111', 'cs222222']
+  )
   const sharedRunLane = gShared.timeline.lanes.find((l) => l.nodeId === `run:${sharedRunId}`)
-  // cs222222 is claimed by disp:ctx_sh (10k), so runLane only attributes cs111111 (6k) — zero double-counting
+  // R2 + R3: cs222222 is owned by disp:ctx_sh (10k), so runLane only attributes cs111111 (6k); summary = 16k (not 26k!)
   assert.equal(sharedRunLane?.tokens, 6_000)
-  assert.equal(gShared.summary.tokens, 10_000)
+  assert.equal(gShared.summary.tokens, 16_000)
 
-  // 6. Heuristic conflict / unverified same-directory sessions MUST NOT be merged into coordinatorLinks
+  // R2: executeRetroQuery deduplicates same sessionId across multiple filePaths (6k + 10k = 16k, NOT 26k!)
+  const sharedRetro = await executeRetroQuery(
+    { subjectType: 'run', runId: sharedRunId, locale: 'en' },
+    {
+      ...retroDeps,
+      allFiles: sharedAllFiles,
+      sessionLinks: new Map(),
+      siblingRunGraphs: new Map([[sharedRunId, gShared]]),
+      getRunGraph: async () => gShared,
+    }
+  )
+  assert.equal(sharedRetro.facts.totalTokens, 16_000)
+  assert.equal(sharedRetro.facts.sessionCount, 2)
+  assert.equal(sharedRetro.facts.requestCount, 2)
+  const expectedSharedCost = buildRetroReport({
+    subjectType: 'run',
+    subjectId: sharedRunId,
+    subjectLabel: 'Expected shared',
+    files: [sharedCoord1, sharedCoord2AsDisp],
+    locale: 'en',
+  }).facts.estimatedCostUsd
+  assert.equal(sharedRetro.facts.estimatedCostUsd, expectedSharedCost)
+
+  // 6. R1 + R2: External-parent relay coordinator retained in coordinatorLinks AND dispatch-owned child session not double-mounted as subagent
+  const extRunId = 'run_relay_ext_and_child'
+  const coordExt1 = makeSessionFile({
+    sessionId: 'ce111111',
+    provider: 'codex',
+    cwd: ws,
+    coordinatedRunIds: [extRunId],
+    startMs: t0,
+    endMs: t0 + 40_000,
+    requests: [makeReq({ id: 'rce1', provider: 'codex', sessionId: 'ce111111', ts: t0 + 10_000, inputTokens: 5_000, outputTokens: 1_000 })],
+  })
+  const coordExt2Forked = makeSessionFile({
+    sessionId: 'ce222222',
+    provider: 'codex',
+    parentSessionId: 'external_parent_outside_run',
+    cwd: ws,
+    coordinatedRunIds: [extRunId],
+    startMs: t0 + 50_000,
+    endMs: t0 + 90_000,
+    requests: [makeReq({ id: 'rce2', provider: 'codex', sessionId: 'ce222222', ts: t0 + 60_000, inputTokens: 8_000, outputTokens: 2_000 })],
+  })
+  const childOwnedByDisp = makeSessionFile({
+    sessionId: 'ce_child_disp',
+    provider: 'codex',
+    parentSessionId: 'ce111111',
+    cwd: ws,
+    startMs: t0 + 15_000,
+    endMs: t0 + 35_000,
+    requests: [makeReq({ id: 'rcec', provider: 'codex', sessionId: 'ce_child_disp', ts: t0 + 20_000, inputTokens: 1_500, outputTokens: 500 })],
+  })
+  const extSnap: RunSnapshot = {
+    run: { id: extRunId, objective: 'Ext parent & child disp', created_at: t0, updated_at: t0 + 100_000 },
+    tasks: [{ id: 't_ec', run_id: extRunId, task_title: 'Child Disp Task', status: 'completed', created_at: t0 + 15_000, completed_at: t0 + 35_000 }],
+    workers: [{ dispatchId: 'ctx_ec', taskId: 't_ec', runId: extRunId }],
+    dispatchesByTask: new Map([
+      ['t_ec', { id: 'ctx_ec', task_id: 't_ec', run_id: extRunId, assignee_orca_session_id: 'ce_child_disp', dispatched_at: t0 + 15_000, completed_at: t0 + 35_000 }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+  const gExt = buildRunGraph(extSnap, [coordExt1, coordExt2Forked, childOwnedByDisp], trackerSnap, 'all', t0 + 200_000)
+  // R1: External-parent relay coordinator ce222222 is preserved in coordinatorLinks
+  assert.deepEqual(
+    gExt.run.coordinatorLinks?.map((c) => c.sessionId),
+    ['ce111111', 'ce222222']
+  )
+  // R2: childOwnedByDisp (2k) is already owned by disp:ctx_ec so must NOT be re-mounted as coordinator subagent (no 4k double-count!)
+  assert.equal(gExt.summary.subagentCount, 0)
+  assert.equal(gExt.summary.tokens, 6_000 + 10_000 + 2_000)
+
+  // 7. R3: Zero-child Run with 2 relay coordinators (6k + 10k = 16k) reports summary.tokens = 16k and CLI displays 16.0K
+  const noChildRunId = 'run_relay_no_children'
+  const nc1 = makeSessionFile({
+    sessionId: 'nc111111',
+    provider: 'codex',
+    cwd: ws,
+    coordinatedRunIds: [noChildRunId],
+    startMs: t0,
+    endMs: t0 + 30_000,
+    requests: [makeReq({ id: 'rnc1', provider: 'codex', sessionId: 'nc111111', ts: t0 + 10_000, inputTokens: 5_000, outputTokens: 1_000 })],
+  })
+  const nc2 = makeSessionFile({
+    sessionId: 'nc222222',
+    provider: 'codex',
+    cwd: ws,
+    coordinatedRunIds: [noChildRunId],
+    startMs: t0 + 40_000,
+    endMs: t0 + 70_000,
+    requests: [makeReq({ id: 'rnc2', provider: 'codex', sessionId: 'nc222222', ts: t0 + 50_000, inputTokens: 8_000, outputTokens: 2_000 })],
+  })
+  const noChildSnap: RunSnapshot = {
+    run: { id: noChildRunId, objective: 'Coordinator-only relay run', created_at: t0, updated_at: t0 + 80_000 },
+    tasks: [],
+    workers: [],
+    dispatchesByTask: new Map(),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+  const gNoChild = buildRunGraph(noChildSnap, [nc1, nc2], trackerSnap, 'all', t0 + 200_000)
+  assert.equal(gNoChild.summary.tokens, 16_000)
+  assert.equal(gNoChild.tree.tokens, 16_000)
+  assert.equal(gNoChild.tree.requestCount, 2)
+  const noChildDetail = buildRunDetailResponse(gNoChild)
+  const cliNoChild = await runCli(['run', noChildRunId], {
+    service: { getRunDetail: async () => noChildDetail } as unknown as InsighterService,
+  })
+  assert.equal(cliNoChild.exitCode, 0)
+  assert.ok(cliNoChild.stdout.includes('tokens=16.0K'), `Expected tokens=16.0K in CLI output:\n${cliNoChild.stdout}`)
+  assert.ok(cliNoChild.stdout.includes('relay=2[nc111111,nc222222]'), `Expected relay=2 in CLI output:\n${cliNoChild.stdout}`)
+
+  // 8. R4: Mixed log-derived coordinator + runtime-only coordinator preserves BOTH sessions' active segments in merged root timeline
+  const mixedRunId = 'run_relay_mixed_segs'
+  const coordLog = makeSessionFile({
+    sessionId: 'mx_log_coord',
+    provider: 'codex',
+    cwd: ws,
+    coordinatedRunIds: [mixedRunId],
+    startMs: t0 + 10_000,
+    endMs: t0 + 15_000,
+    requests: [
+      makeReq({ id: 'rmx1', provider: 'codex', sessionId: 'mx_log_coord', ts: t0 + 15_000, durationMs: 5_000, inputTokens: 3_000, outputTokens: 1_000 }),
+    ],
+  })
+  const coordRtOnly = makeSessionFile({
+    sessionId: 'mx_rt_coord',
+    provider: 'codex',
+    cwd: ws,
+    coordinatedRunIds: [mixedRunId],
+    startMs: t0 + 80_000,
+    endMs: t0 + 110_000,
+    requests: [],
+  })
+  const mixedTracker = new RuntimeTracker()
+  mixedTracker.recordStatusChanged({ sessionId: 'mx_rt_coord', state: 'working', receivedAt: t0 + 80_000 })
+  mixedTracker.recordStatusChanged({ sessionId: 'mx_rt_coord', state: 'done', receivedAt: t0 + 105_000 })
+  const mixedSnap: RunSnapshot = {
+    run: { id: mixedRunId, objective: 'Mixed log + runtime relay', created_at: t0, updated_at: t0 + 120_000 },
+    tasks: [],
+    workers: [],
+    dispatchesByTask: new Map(),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+  const gMixed = buildRunGraph(mixedSnap, [coordLog, coordRtOnly], mixedTracker.snapshot(), 'all', t0 + 200_000)
+  const mixedRunLane = gMixed.timeline.lanes.find((l) => l.nodeId === `run:${mixedRunId}`)
+  assert.ok(mixedRunLane)
+  assert.ok(
+    mixedRunLane!.segments.some((s) => s.kind === 'active' && s.startMs <= t0 + 15_000),
+    `Expected log coordinator active segment in ${JSON.stringify(mixedRunLane!.segments)}`
+  )
+  assert.ok(
+    mixedRunLane!.segments.some((s) => s.kind === 'active' && s.startMs >= t0 + 80_000 && s.endMs >= t0 + 105_000),
+    `Expected runtime-only coordinator active segment in ${JSON.stringify(mixedRunLane!.segments)}`
+  )
+  assert.equal(mixedRunLane!.activeMs, 30_000)
+  assert.equal(gMixed.summary.activeMs, 30_000)
+
+  // 9. Heuristic conflict / unverified same-directory sessions MUST NOT be merged into coordinatorLinks
   const heurRunId = 'run_heur_conflict'
   const heurCreatorId = 'orca_heur_creator'
   const heurA = makeSessionFile({

@@ -256,15 +256,20 @@ function buildSubagentSubtree(
     edges: RelationEdge[]
     laneOwnData: Map<string, LaneOwnData>
     nodeIntervals: Map<string, NodeIntervals>
+    attributedSessionIds?: Set<string>
+    primaryNodeBySessionId?: ReadonlyMap<string, string>
     onSubagent: () => void
   }
 ): TreeNodeDto[] {
   if (depth > 6) return []
   const children = ctx.lookup.childrenByParentId.get(parentSessionId) ?? []
   const nodes: TreeNodeDto[] = []
-  for (const f of children) {
-    if (visited.has(f.session.sessionId)) continue
-    visited.add(f.session.sessionId)
+  for (const rawChild of children) {
+    const sid = rawChild.session.sessionId
+    if (visited.has(sid) || ctx.attributedSessionIds?.has(sid) || ctx.primaryNodeBySessionId?.has(sid)) continue
+    const f = ctx.lookup.bySessionId.get(sid) ?? rawChild
+    visited.add(sid)
+    ctx.attributedSessionIds?.add(sid)
     ctx.onSubagent()
     const m = ctx.getMetrics(f)
     const nodeId = `sub:${f.provider}:${f.session.sessionId}`
@@ -882,7 +887,7 @@ export function buildRunSummaries(
       if (lineagePaths) {
         for (const lp of lineagePaths) addWs(lp)
       }
-      const workerFilePaths = new Set<string>()
+      const workerSessionIds = new Set<string>()
       for (const w of rWorkers) {
         bumpEndedAt(w.projection?.evidence?.lastObservedAt)
         bumpEndedAt(w.projection?.liveness?.observedAt)
@@ -911,8 +916,8 @@ export function buildRunSummaries(
           }
         }
         if (matchedSid) {
+          workerSessionIds.add(matchedSid)
           if (matchedFile) {
-            workerFilePaths.add(matchedFile.filePath)
             if (matchedFile.session.cwd) addWs(matchedFile.session.cwd)
             bumpEndedAt(fileTimeBounds(matchedFile).end)
           }
@@ -932,12 +937,17 @@ export function buildRunSummaries(
       }
 
       let coordProvider: AgentProvider | undefined
-      const coordCands = lookup.byCoordinatedRunId.get(r.id) ?? []
-      const coordRootCands = coordCands.filter((f) => !workerFilePaths.has(f.filePath) && !f.session.parentSessionId)
-      const coordFiles =
-        coordRootCands.length > 0
-          ? coordRootCands
-          : coordCands.filter((f) => !workerFilePaths.has(f.filePath)).slice(0, 1)
+      const coordCandsBySid = new Map<string, ParsedSessionFile>()
+      for (const rawCoord of lookup.byCoordinatedRunId.get(r.id) ?? []) {
+        const sid = rawCoord.session.sessionId
+        if (!coordCandsBySid.has(sid)) coordCandsBySid.set(sid, lookup.bySessionId.get(sid) ?? rawCoord)
+      }
+      const coordFiles = [...coordCandsBySid.values()].sort(
+        (a, b) =>
+          (workerSessionIds.has(a.session.sessionId) ? 1 : 0) - (workerSessionIds.has(b.session.sessionId) ? 1 : 0) ||
+          (a.session.parentSessionId ? 1 : 0) - (b.session.parentSessionId ? 1 : 0) ||
+          a.session.sessionId.localeCompare(b.session.sessionId)
+      )
       for (const coordFile of coordFiles) {
         if (!coordProvider) coordProvider = coordFile.provider
         addWs(coordFile.session.cwd)
@@ -1269,12 +1279,12 @@ export function buildRunGraph(
     if (d.assignee_orca_session_id) dispatchByAssigneeOrca.set(d.assignee_orca_session_id, d.id)
   }
 
-  // Anti-double-count claim registries:
-  // - claimedSessions: sessionFilePath -> rootChainId (for heuristic ownership)
-  // - primaryNodeBySessionFile: canonical primary node ID per session filePath (order-independent!)
+  // Anti-double-count claim registries (keyed by sessionId so duplicate filePaths never double-bill):
+  // - claimedSessions: sessionId -> rootChainId (for heuristic ownership)
+  // - primaryNodeBySessionId: canonical primary node ID per sessionId (order-independent!)
   const claimedSessions = new Map<string, string>()
-  const attributedSessionFiles = new Set<string>()
-  const primaryNodeBySessionFile = new Map<string, string>()
+  const attributedSessionIds = new Set<string>()
+  const primaryNodeBySessionId = new Map<string, string>()
   const metricsCache = new Map<string, SessionMetrics>()
   const getMetrics = (f: ParsedSessionFile): SessionMetrics => {
     let m = metricsCache.get(f.filePath)
@@ -1322,6 +1332,8 @@ export function buildRunGraph(
     edges,
     laneOwnData,
     nodeIntervals,
+    attributedSessionIds,
+    primaryNodeBySessionId,
     onSubagent: () => {
       subagentCount++
     },
@@ -1352,7 +1364,7 @@ export function buildRunGraph(
   ): LinkedSessionResult | null {
     const chainRoot = rootChainId(dispatchId, chainLinks)
     const canClaim = (f: ParsedSessionFile) => {
-      const owner = claimedSessions.get(f.filePath)
+      const owner = claimedSessions.get(f.session.sessionId)
       return !owner || owner === chainRoot
     }
 
@@ -1361,7 +1373,7 @@ export function buildRunGraph(
       const exactBinding = bindings.dispatchToSession.get(dispatchId)
       if (exactBinding) {
         const f = lookup.bySessionId.get(exactBinding.sessionId) ?? null
-        if (f) claimedSessions.set(f.filePath, chainRoot)
+        if (f) claimedSessions.set(f.session.sessionId, chainRoot)
         return {
           file: f,
           confidence: 'exact',
@@ -1378,7 +1390,7 @@ export function buildRunGraph(
         (paneKey ? bindings.paneToSession.get(paneKey) : undefined)
       if (termSid) {
         const f = lookup.bySessionId.get(termSid) ?? null
-        if (f) claimedSessions.set(f.filePath, chainRoot)
+        if (f) claimedSessions.set(f.session.sessionId, chainRoot)
         return {
           file: f,
           confidence: 'exact',
@@ -1399,7 +1411,7 @@ export function buildRunGraph(
         const agyCands = lookup.byAgyHash.get(hash)
         if (agyCands && agyCands.length > 0) {
           const picked = pickPrimaryAgyFile(agyCands, { startedAt, endedAt })
-          claimedSessions.set(picked.filePath, chainRoot)
+          claimedSessions.set(picked.session.sessionId, chainRoot)
           return {
             file: picked,
             confidence: 'exact',
@@ -1414,7 +1426,7 @@ export function buildRunGraph(
         // Layer 1c: Direct sessionId or recorded orcaSessionId match (works for Codex/Pi/Agy when native log carries Orca ID)
         const direct = lookup.bySessionId.get(assigneeOrcaSessionId) ?? lookup.byOrcaSessionId.get(assigneeOrcaSessionId)
         if (direct) {
-          claimedSessions.set(direct.filePath, chainRoot)
+          claimedSessions.set(direct.session.sessionId, chainRoot)
           return {
             file: direct,
             confidence: 'exact',
@@ -1438,7 +1450,7 @@ export function buildRunGraph(
       const wStart = startedAt ?? null
       const wEnd = endedAt ?? (wStart !== null ? wStart + 3_600_000 : null)
       const candidates: Array<{ file: ParsedSessionFile; isRoot: boolean; dist: number }> = []
-      for (const f of lookup.allFiles) {
+      for (const f of lookup.bySessionId.values()) {
         if (providerHint && f.provider !== providerHint) continue
         if (!canClaim(f)) continue
         const cwd = normalizeWorktreePath(f.session.cwd)
@@ -1469,7 +1481,7 @@ export function buildRunGraph(
             Math.abs(c.dist - best.dist) <= HEURISTIC_CONFLICT_DELTA_MS
         )
         const isAmbiguous = competing.length > 0
-        claimedSessions.set(best.file.filePath, chainRoot)
+        claimedSessions.set(best.file.session.sessionId, chainRoot)
         const conflictIds = isAmbiguous
           ? [best.file.session.sessionId, ...competing.map((c) => c.file.session.sessionId)].slice(0, 6)
           : undefined
@@ -1542,8 +1554,8 @@ export function buildRunGraph(
     )
     if (!exact) continue
     linkedByDispatchId.set(spec.dispatchId, exact)
-    if (exact.file && !primaryNodeBySessionFile.has(exact.file.filePath)) {
-      primaryNodeBySessionFile.set(exact.file.filePath, `disp:${spec.dispatchId}`)
+    if (exact.file && !primaryNodeBySessionId.has(exact.file.session.sessionId)) {
+      primaryNodeBySessionId.set(exact.file.session.sessionId, `disp:${spec.dispatchId}`)
     }
   }
   // Pass 2: Fall back to heuristic matching only for remaining dispatches.
@@ -1561,8 +1573,8 @@ export function buildRunGraph(
       'heuristic'
     )!
     linkedByDispatchId.set(spec.dispatchId, linked)
-    if (linked.file && !primaryNodeBySessionFile.has(linked.file.filePath)) {
-      primaryNodeBySessionFile.set(linked.file.filePath, `disp:${spec.dispatchId}`)
+    if (linked.file && !primaryNodeBySessionId.has(linked.file.session.sessionId)) {
+      primaryNodeBySessionId.set(linked.file.session.sessionId, `disp:${spec.dispatchId}`)
     }
   }
 
@@ -1629,10 +1641,10 @@ export function buildRunGraph(
         })
       }
 
-      const canonicalPrimaryId = linked.file ? (primaryNodeBySessionFile.get(linked.file.filePath) ?? nodeId) : null
+      const canonicalPrimaryId = linked.file ? (primaryNodeBySessionId.get(linked.file.session.sessionId) ?? nodeId) : null
       const isSharedFollowUp = Boolean(linked.file && canonicalPrimaryId !== nodeId)
       if (linked.file && !isSharedFollowUp) {
-        attributedSessionFiles.add(linked.file.filePath)
+        attributedSessionIds.add(linked.file.session.sessionId)
       }
 
       const fullMetrics = linked.file ? getMetrics(linked.file) : null
@@ -2151,12 +2163,20 @@ export function buildRunGraph(
       })
     }
   }
-  const cmdCands = (lookup.byCoordinatedRunId.get(snapshot.run.id) ?? []).filter(
-    (f) => !claimedSessions.has(f.filePath)
-  )
+  // Deduplicate transcript command candidates by sessionId (preferring canonical file) WITHOUT dropping
+  // dispatch-shared or external-parent sessions; billing anti-double-count is enforced separately below.
+  const cmdCandBySid = new Map<string, ParsedSessionFile>()
+  for (const rawCand of lookup.byCoordinatedRunId.get(snapshot.run.id) ?? []) {
+    const sid = rawCand.session.sessionId
+    if (!cmdCandBySid.has(sid)) {
+      cmdCandBySid.set(sid, lookup.bySessionId.get(sid) ?? rawCand)
+    }
+  }
+  const cmdCands = [...cmdCandBySid.values()]
   if (cmdCands.length > 0) {
     const scored = cmdCands
       .map((f) => {
+        const unclaimed = claimedSessions.has(f.session.sessionId) ? 0 : 1
         const isRoot = !f.session.parentSessionId ? 1 : 0
         const provMatch = creatorProv ? (f.provider === creatorProv ? 1 : 0) : 0
         const cwd = normalizeWorktreePath(f.session.cwd)
@@ -2172,10 +2192,11 @@ export function buildRunGraph(
               : 0
             : 0
         const dist = runWindowStart !== null ? Math.abs(sStart - runWindowStart) : 0
-        return { file: f, isRoot, provMatch, wsMatch, overlaps, dist }
+        return { file: f, unclaimed, isRoot, provMatch, wsMatch, overlaps, dist }
       })
       .sort(
         (a, b) =>
+          b.unclaimed - a.unclaimed ||
           b.isRoot - a.isRoot ||
           b.provMatch - a.provMatch ||
           b.wsMatch - a.wsMatch ||
@@ -2184,8 +2205,6 @@ export function buildRunGraph(
           a.file.session.sessionId.localeCompare(b.file.session.sessionId)
       )
     for (const cand of scored) {
-      // Relay coordinators must be root sessions; allow non-root only if no coordinator was bound yet.
-      if (!cand.isRoot && exactCoords.length > 0) continue
       addExactCoord({
         file: cand.file,
         linkSource: 'env_or_meta',
@@ -2206,8 +2225,8 @@ export function buildRunGraph(
   }
   if (!coordFile && creatorAgent && creatorWs) {
     const metaCands: Array<{ file: ParsedSessionFile; titleMatch: number; updatedDist: number; startDist: number }> = []
-    for (const f of lookup.allFiles) {
-      if (claimedSessions.has(f.filePath)) continue
+    for (const f of lookup.bySessionId.values()) {
+      if (claimedSessions.has(f.session.sessionId)) continue
       if (f.session.parentSessionId) continue
       if (creatorProv && f.provider !== creatorProv) continue
       const cwd = normalizeWorktreePath(f.session.cwd)
@@ -2377,9 +2396,10 @@ export function buildRunGraph(
 
     const attributedCoordFiles: ParsedSessionFile[] = []
     for (const cf of coordFilesToProcess) {
-      if (attributedSessionFiles.has(cf.filePath)) continue
-      attributedSessionFiles.add(cf.filePath)
-      attributedCoordFiles.push(cf)
+      const sid = cf.session.sessionId
+      if (attributedSessionIds.has(sid)) continue
+      attributedSessionIds.add(sid)
+      attributedCoordFiles.push(lookup.bySessionId.get(sid) ?? cf)
     }
 
     if (attributedCoordFiles.length > 0) {
@@ -2394,6 +2414,7 @@ export function buildRunGraph(
       let pricingPartial = 0
       let pricingUnavail = 0
       let firstMetrics: SessionMetrics | null = null
+      let anyRuntimeSegs = false
 
       for (const cf of attributedCoordFiles) {
         const cm = getMetrics(cf)
@@ -2405,9 +2426,24 @@ export function buildRunGraph(
         if (!runNode.model && cm.primaryModel) runNode.model = cm.primaryModel
         totalCoordTokens += cm.tokens
         totalCoordRequests += cm.requestCount
-        coordActiveIvs.push(...cm.activeIntervals)
-        coordWaitIvs.push(...cm.waitIntervals)
-        allCoordSegs.push(...buildSessionSegments(cf, cm, bindings, nowMs, cm.endedAt))
+        // Select effective segments per coordinator session first (runtime status vs log-derived),
+        // then feed those selected intervals into the merged root timeline so runtime-only sessions are preserved.
+        const cfSegs = buildSessionSegments(cf, cm, bindings, nowMs, cm.endedAt)
+        const usedRuntimeSegs = cfSegs !== cm.segments && cfSegs.length > 0
+        if (usedRuntimeSegs) anyRuntimeSegs = true
+        allCoordSegs.push(...cfSegs)
+        if (usedRuntimeSegs) {
+          for (const s of cfSegs) {
+            if (s.endMs <= s.startMs) continue
+            if (s.kind === 'active') coordActiveIvs.push({ startMs: s.startMs, endMs: s.endMs })
+            else coordWaitIvs.push({ startMs: s.startMs, endMs: s.endMs })
+            if (minCoordStart === null || s.startMs < minCoordStart) minCoordStart = s.startMs
+            if (maxCoordEnd === null || s.endMs > maxCoordEnd) maxCoordEnd = s.endMs
+          }
+        } else {
+          coordActiveIvs.push(...cm.activeIntervals)
+          coordWaitIvs.push(...cm.waitIntervals)
+        }
         if (cm.startedAt !== null && (minCoordStart === null || cm.startedAt < minCoordStart)) {
           minCoordStart = cm.startedAt
         }
@@ -2434,12 +2470,12 @@ export function buildRunGraph(
           ? Math.max(maxCoordEnd, runNode.endedAt)
           : maxCoordEnd ?? runNode.endedAt
 
-      const singleCoord = attributedCoordFiles.length === 1 && firstMetrics !== null
-      const coordOwnTiming = singleCoord
+      const singleLogCoord = attributedCoordFiles.length === 1 && firstMetrics !== null && !anyRuntimeSegs
+      const coordOwnTiming = singleLogCoord
         ? null
         : summarizeIntervals(coordActiveIvs, coordWaitIvs, minCoordStart, maxCoordEnd)
       let mergedCoordSegs: TimelineSegment[]
-      if (singleCoord) {
+      if (attributedCoordFiles.length === 1) {
         mergedCoordSegs = allCoordSegs
       } else {
         const fromTiming = intervalsToTimelineSegments(coordOwnTiming!.active, coordOwnTiming!.wait)
@@ -2457,13 +2493,16 @@ export function buildRunGraph(
         worktree: shortWorkspaceLabel(normalizeWorktreePath(primaryCoord.session.cwd) ?? runNode.workspacePath),
         startedAt: minCoordStart ?? cStart,
         endedAt: maxCoordEnd ?? cEnd,
-        wallMs: singleCoord ? firstMetrics!.wallMs : coordOwnTiming!.wallMs,
-        activeMs: singleCoord ? firstMetrics!.activeMs : coordOwnTiming!.activeMs,
-        waitMs: singleCoord ? firstMetrics!.waitMs : coordOwnTiming!.waitMs,
-        idleMs: singleCoord ? firstMetrics!.idleMs : coordOwnTiming!.idleMs,
-        rawSpanMs: singleCoord ? firstMetrics!.rawSpanMs : coordOwnTiming!.rawSpanMs,
+        wallMs: singleLogCoord ? firstMetrics!.wallMs : coordOwnTiming!.wallMs,
+        activeMs: singleLogCoord ? firstMetrics!.activeMs : coordOwnTiming!.activeMs,
+        waitMs: singleLogCoord ? firstMetrics!.waitMs : coordOwnTiming!.waitMs,
+        idleMs: singleLogCoord ? firstMetrics!.idleMs : coordOwnTiming!.idleMs,
+        rawSpanMs: singleLogCoord ? firstMetrics!.rawSpanMs : coordOwnTiming!.rawSpanMs,
         tokens: totalCoordTokens,
       })
+
+      runNode.tokens += totalCoordTokens
+      runNode.requestCount += totalCoordRequests
 
       runNode.usageAttribution = {
         status:
@@ -2527,7 +2566,7 @@ export function buildRunGraph(
       const coordFullMetrics = getMetrics(primaryCoord)
       runNode.usageAttribution = {
         status: 'shared_session_rolled_up',
-        attributedToNodeId: primaryNodeBySessionFile.get(primaryCoord.filePath) ?? null,
+        attributedToNodeId: primaryNodeBySessionId.get(primaryCoord.session.sessionId) ?? null,
         scope: 'whole_session',
         sessionTotalTokens: coordFullMetrics.tokens,
         sessionRequestCount: coordFullMetrics.requestCount,
