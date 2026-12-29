@@ -1032,7 +1032,9 @@ export function buildRunSummaries(
       for (const w of rWorkers) {
         bumpEndedAt(w.projection?.evidence?.lastObservedAt)
         bumpEndedAt(w.projection?.liveness?.observedAt)
-        const wsPath = workspacePathFromProjection(w.projection?.workspace?.id)
+        const wsPath =
+          workspacePathFromProjection(w.projection?.workspace?.id) ??
+          workspacePathFromProjection(w.resource?.worktreeId)
         addWs(wsPath)
         const hookExact = bindings.dispatchToSession.get(w.dispatchId)
         const termSid = w.agentTerminalHandle ? bindings.terminalToSession.get(w.agentTerminalHandle) : undefined
@@ -1110,6 +1112,14 @@ export function buildRunSummaries(
         bumpEndedAt(graph.run.endedAt)
         bumpEndedAt(graph.tree.endedAt)
         addWs(graph.tree.workspacePath)
+        const treeStack = [...graph.tree.children]
+        while (treeStack.length > 0) {
+          const node = treeStack.pop()!
+          if (node.workspacePath) addWs(node.workspacePath)
+          if (node.children?.length) {
+            for (const child of node.children) treeStack.push(child)
+          }
+        }
         for (const cl of graph.run.coordinatorLinks ?? []) {
           const cf = cl.sessionId ? lookup.bySessionId.get(cl.sessionId) : null
           if (cf) addWs(cf.session.cwd)
@@ -1123,7 +1133,7 @@ export function buildRunSummaries(
         objective: r.objective || r.id,
         startedAt,
         endedAt: maxEndedAt,
-        workerCount: rWorkers.length,
+        workerCount: rWorkers.length > 0 ? rWorkers.length : (graph?.summary.dispatchCount ?? 0),
         exactCount,
         inferredCount,
         unlinkedCount,
@@ -1380,7 +1390,8 @@ export function buildRunGraph(
       const retryOf = entry.detail?.retry_of_dispatch_id ?? null
       const wsPath =
         workspacePathFromProjection(entry.worker?.projection?.workspace?.id) ??
-        normalizeWorktreePath(wd?.workspace) ??
+        workspacePathFromProjection(entry.worker?.resource?.worktreeId) ??
+        workspacePathFromProjection(wd?.workspace) ??
         null
       const providerHint = normalizeProvider(entry.worker?.projection?.provider?.id)
       const dStart = parseTimestampMs(entry.detail?.dispatched_at ?? entry.detail?.created_at) ?? taskCreatedMs

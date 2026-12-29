@@ -179,6 +179,48 @@ async function loadCodexSessionIndex(codexRoot: string): Promise<Map<string, str
   }
 }
 
+const CODEX_ORCA_SESSION_HINT = Buffer.from('Your Orca session ID is:')
+const CODEX_ORCA_SESSION_RE =
+  /Your Orca session ID is:\s*(?:orca_session_id:)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i
+
+function extractOrcaSessionIdFromText(text: string): string | null {
+  if (!text) return null
+  const m = CODEX_ORCA_SESSION_RE.exec(text)
+  return m ? m[1].toLowerCase() : null
+}
+
+function extractCodexOrcaSessionFromContent(content: unknown): string | null {
+  if (typeof content === 'string') return extractOrcaSessionIdFromText(content)
+  if (!Array.isArray(content)) return null
+  for (const part of content) {
+    if (!part || typeof part !== 'object') continue
+    const rec = part as { type?: unknown; text?: unknown }
+    if ((rec.type === 'input_text' || rec.type === 'text') && typeof rec.text === 'string') {
+      const sid = extractOrcaSessionIdFromText(rec.text)
+      if (sid) return sid
+    }
+  }
+  return null
+}
+
+function inspectCodexOrcaSession(lineBuf: Buffer, carry: CodexCarryState): void {
+  if (carry.orcaSessionId || !lineBuf.includes(CODEX_ORCA_SESSION_HINT)) return
+  try {
+    const parsed = JSON.parse(lineBuf.toString('utf8')) as { type?: unknown; payload?: Record<string, unknown> }
+    const p = parsed?.payload
+    if (!p || typeof p !== 'object') return
+    if (parsed.type === 'response_item' && p.type === 'message' && p.role === 'user') {
+      const sid = extractCodexOrcaSessionFromContent(p.content)
+      if (sid) carry.orcaSessionId = sid
+    } else if (parsed.type === 'event_msg' && p.type === 'user_message' && typeof p.message === 'string') {
+      const sid = extractOrcaSessionIdFromText(p.message)
+      if (sid) carry.orcaSessionId = sid
+    }
+  } catch {
+    // ignore malformed user message line
+  }
+}
+
 function extractCodexUserTitle(content: unknown): string | null {
   if (typeof content === 'string') return sanitizeSessionTitle(content)
   if (!Array.isArray(content)) return null
@@ -614,6 +656,11 @@ function shouldSkipCodexLine(
   } else if (lineBuf.includes(BULKY_ITEM_COMPLETED)) {
     inspectCodexCommandExecution(lineBuf, carry)
   }
+  if (!carry.orcaSessionId && lineBuf.includes(CODEX_ORCA_SESSION_HINT)) {
+    if ((isResponseItem && lineBuf.includes(KEEP_ROLE_USER)) || lineBuf.includes(KEEP_USER_MESSAGE)) {
+      inspectCodexOrcaSession(lineBuf, carry)
+    }
+  }
   if (needUserFallback && isResponseItem && lineBuf.includes(KEEP_ROLE_USER)) {
     return false
   }
@@ -766,9 +813,15 @@ export async function parseCodexFile(
       return
     }
 
-    if (type === 'response_item' && payload.type === 'message' && payload.role === 'user' && !carry.fallbackTitle) {
-      const candidate = extractCodexUserTitle(payload.content)
-      if (candidate) carry.fallbackTitle = candidate
+    if (type === 'response_item' && payload.type === 'message' && payload.role === 'user') {
+      if (!carry.orcaSessionId) {
+        const sid = extractCodexOrcaSessionFromContent(payload.content)
+        if (sid) carry.orcaSessionId = sid
+      }
+      if (!carry.fallbackTitle) {
+        const candidate = extractCodexUserTitle(payload.content)
+        if (candidate) carry.fallbackTitle = candidate
+      }
       return
     }
 
@@ -784,9 +837,15 @@ export async function parseCodexFile(
       return
     }
 
-    if (type === 'event_msg' && payload.type === 'user_message' && !carry.fallbackTitle) {
-      const candidate = sanitizeSessionTitle(typeof payload.message === 'string' ? payload.message : null)
-      if (candidate) carry.fallbackTitle = candidate
+    if (type === 'event_msg' && payload.type === 'user_message') {
+      if (!carry.orcaSessionId && typeof payload.message === 'string') {
+        const sid = extractOrcaSessionIdFromText(payload.message)
+        if (sid) carry.orcaSessionId = sid
+      }
+      if (!carry.fallbackTitle) {
+        const candidate = sanitizeSessionTitle(typeof payload.message === 'string' ? payload.message : null)
+        if (candidate) carry.fallbackTitle = candidate
+      }
       return
     }
 
@@ -1035,6 +1094,9 @@ export async function parseCodexFile(
   session.hasOpenTurn = Boolean(carry.openTurn)
   if (carry.coordinatedRunIds && carry.coordinatedRunIds.length > 0) {
     session.coordinatedRunIds = [...carry.coordinatedRunIds]
+  }
+  if (carry.orcaSessionId) {
+    session.orcaSessionId = carry.orcaSessionId
   }
 
   const outputTurns = [...completedTurns]
