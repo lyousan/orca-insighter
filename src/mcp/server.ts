@@ -486,7 +486,7 @@ export function createMcpDispatcher(service: InsighterService) {
         result: {
           protocolVersion,
           capabilities: { tools: {} },
-          serverInfo: { name: 'orca-insighter', version: '0.7.2' },
+          serverInfo: { name: 'orca-insighter', version: '0.7.3' },
         },
       }
     }
