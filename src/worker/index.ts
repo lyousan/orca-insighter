@@ -76,7 +76,7 @@ import { defaultIndexRoots, IndexStore, type IndexRoots } from './store/index-st
 import { LogWatcher, type WatchTarget } from './store/log-watcher'
 import { RuntimeTracker } from './store/runtime-tracker'
 
-const VERSION = '0.7.3'
+const VERSION = '0.7.4'
 const PLUGIN_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const REFRESH_INTERVAL_MS = 30_000
 const BINDINGS_STORAGE_KEY = 'bindings:v1'
