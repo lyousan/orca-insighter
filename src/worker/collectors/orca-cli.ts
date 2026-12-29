@@ -275,6 +275,8 @@ export class OrcaCliCollector {
   private worktreesCache: { at: number; data: { worktrees: RawWorktreeInfo[]; warnings: string[] } } | null = null
   private inFlightRuns: Promise<{ runs: RawRun[]; warnings: string[] }> | null = null
   private inFlightWorkers: Promise<{ workers: RawWorker[]; warnings: string[] }> | null = null
+  private readonly runWorkersCache = new Map<string, { at: number; ttlMs: number; data: { workers: RawWorker[]; warnings: string[] } }>()
+  private readonly inFlightRunWorkers = new Map<string, Promise<{ workers: RawWorker[]; warnings: string[] }>>()
   private readonly snapshotCache = new Map<string, { at: number; ttlMs: number; data: RunSnapshot }>()
   private readonly inFlightSnapshots = new Map<string, Promise<RunSnapshot>>()
   private readonly agentInfoCache = new Map<string, { at: number; data: RawCreatorAgentInfo | null }>()
@@ -383,6 +385,51 @@ export class OrcaCliCollector {
     }
   }
 
+  async listRunWorkers(runId: string, force = false): Promise<{ workers: RawWorker[]; warnings: string[] }> {
+    const now = Date.now()
+    if (!force) {
+      const cached = this.runWorkersCache.get(runId)
+      if (cached && now - cached.at < cached.ttlMs) return cached.data
+      const pending = this.inFlightRunWorkers.get(runId)
+      if (pending) return pending
+    }
+    const promise = (async () => {
+      const workers: RawWorker[] = []
+      const warnings: string[] = []
+      let cursor: string | null = null
+      for (let i = 0; i < MAX_WORKER_PAGES; i++) {
+        const args = ['orchestration', 'worker-list', '--run', runId, '--full']
+        if (cursor) args.push('--cursor', cursor)
+        const res = await this.runner(args)
+        if (!res.ok) {
+          warnings.push(`worker-list 第 ${i + 1} 页失败: ${res.error ?? 'unknown'}`)
+          break
+        }
+        const rec = (res.result ?? {}) as {
+          workers?: RawWorker[]
+          page?: { hasMore?: boolean; nextCursor?: string | null }
+        }
+        if (Array.isArray(rec.workers)) workers.push(...rec.workers)
+        const hasMore = Boolean(rec.page?.hasMore && rec.page?.nextCursor)
+        cursor = hasMore ? (rec.page?.nextCursor ?? null) : null
+        if (!cursor) break
+      }
+      const hasActive = workers.some((w) => {
+        const st = `${w.workerState ?? ''} ${w.dispatchStatus ?? ''} ${w.projection?.stage?.activity ?? ''}`.toLowerCase()
+        return st.includes('ready') || st.includes('active') || st.includes('working') || st.includes('wait') || st.includes('block') || st.includes('dispatched')
+      })
+      const data = { workers, warnings }
+      this.runWorkersCache.set(runId, { at: Date.now(), ttlMs: hasActive ? CACHE_TTL_MS : 120_000, data })
+      return data
+    })()
+    this.inFlightRunWorkers.set(runId, promise)
+    try {
+      return await promise
+    } finally {
+      if (this.inFlightRunWorkers.get(runId) === promise) this.inFlightRunWorkers.delete(runId)
+    }
+  }
+
   async getAgentInfo(orcaSessionId: string, force = false): Promise<RawCreatorAgentInfo | null> {
     if (!orcaSessionId) return null
     const now = Date.now()
@@ -454,11 +501,11 @@ export class OrcaCliCollector {
 
   private async fetchRunSnapshot(runId: string, force: boolean): Promise<RunSnapshot> {
     const warnings: string[] = []
-    const [runRes, taskRes, gateRes, allWorkersRes] = await Promise.all([
+    const [runRes, taskRes, gateRes, runWorkersRes] = await Promise.all([
       this.runner(['orchestration', 'run-show', '--id', runId, '--full']),
       this.runner(['orchestration', 'task-list', '--run', runId, '--full']),
       this.runner(['orchestration', 'gate-list', '--run', runId, '--full']),
-      this.listAllWorkers(force),
+      this.listRunWorkers(runId, force),
     ])
 
     let run: RawRun = { id: runId, objective: runId }
@@ -485,8 +532,8 @@ export class OrcaCliCollector {
       warnings.push(`gate-list 失败: ${gateRes.error ?? 'unknown'}`)
     }
 
-    warnings.push(...allWorkersRes.warnings)
-    const workers = allWorkersRes.workers.filter((w) => w.runId === runId)
+    warnings.push(...runWorkersRes.warnings)
+    const workers = runWorkersRes.workers.filter((w) => !w.runId || w.runId === runId)
 
     const tasksForDispatch = tasks.slice(0, MAX_DISPATCH_SHOW_TASKS)
     if (tasks.length > MAX_DISPATCH_SHOW_TASKS) {

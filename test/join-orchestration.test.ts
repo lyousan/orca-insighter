@@ -1526,3 +1526,132 @@ test('OrcaCliCollector.getRunSnapshot enriches creatorsByOrcaSessionId via cache
   assert.equal(cached?.agent, 'codex')
   assert.equal(calls.filter((c) => c[0] === 'agent' && c[2] === 'creator_ok').length, 1)
 })
+
+test('OrcaCliCollector.getRunSnapshot queries worker-list with --run to avoid bound-run truncation', async () => {
+  const collector = new OrcaCliCollector(async (args) => {
+    if (args[0] === 'orchestration' && args[1] === 'run-show') {
+      return { ok: true, result: { run: { id: 'run_target', objective: 'Target' } } }
+    }
+    if (args[0] === 'orchestration' && args[1] === 'task-list') {
+      return { ok: true, result: { tasks: [{ id: 'task_t1', run_id: 'run_target', status: 'completed' }] } }
+    }
+    if (args[0] === 'orchestration' && args[1] === 'gate-list') {
+      return { ok: true, result: { gates: [] } }
+    }
+    if (args[0] === 'orchestration' && args[1] === 'worker-list') {
+      if (args.includes('--run') && args[args.indexOf('--run') + 1] === 'run_target') {
+        return {
+          ok: true,
+          result: {
+            workers: [{ dispatchId: 'ctx_t1', taskId: 'task_t1', runId: 'run_target', workerState: 'succeeded' }],
+            page: { hasMore: false, nextCursor: null },
+          },
+        }
+      }
+      // Simulate terminal bound to another run when --run is omitted
+      return {
+        ok: true,
+        result: {
+          workers: [{ dispatchId: 'ctx_other', taskId: 'task_other', runId: 'run_bound_other', workerState: 'succeeded' }],
+          page: { hasMore: false, nextCursor: null },
+        },
+      }
+    }
+    if (args[0] === 'orchestration' && args[1] === 'dispatch-show') {
+      return { ok: true, result: { dispatch: { id: 'ctx_t1', task_id: 'task_t1', run_id: 'run_target' } } }
+    }
+    return { ok: false, error: 'unexpected' }
+  })
+
+  const snap = await collector.getRunSnapshot('run_target')
+  assert.equal(snap.workers.length, 1)
+  assert.equal(snap.workers[0].dispatchId, 'ctx_t1')
+})
+
+test('join links Codex workers via recorded_orca_session_id, strips worktreeId prefix for fallback, and backfills run summary from graph', () => {
+  const baseIso = '2026-12-29 02:30:00'
+  const codexExactOrcaId = '8ca650a2-1dfa-4b74-98bf-83db85da59ba'
+  const codexExact = makeSessionFile({
+    provider: 'codex',
+    sessionId: '01a2bfa2-exact',
+    session: { orcaSessionId: codexExactOrcaId, cwd: '/workspace/bodapi/w2-1240', startedAt: Date.parse('2026-12-29T02:30:05Z'), endedAt: Date.parse('2026-12-29T02:34:00Z') } as ParsedSessionFile['session'],
+  })
+  const codexFallback = makeSessionFile({
+    provider: 'codex',
+    sessionId: '01a2bfa2-fallback',
+    session: { cwd: '/workspace/bodapi/w2-fallback', startedAt: Date.parse('2026-12-29T02:30:10Z'), endedAt: Date.parse('2026-12-29T02:33:00Z') } as ParsedSessionFile['session'],
+  })
+  const codexResource = makeSessionFile({
+    provider: 'codex',
+    sessionId: '01a2bfa2-resource',
+    session: { cwd: '/workspace/bodapi/w2-resource', startedAt: Date.parse('2026-12-29T02:30:12Z'), endedAt: Date.parse('2026-12-29T02:32:00Z') } as ParsedSessionFile['session'],
+  })
+
+  const graph = buildRunGraph(
+    {
+      run: { id: 'run_codex_link', objective: 'Codex worker linkage', created_at: baseIso },
+      tasks: [
+        { id: 't_exact', run_id: 'run_codex_link', task_title: 'Exact Codex', status: 'completed', created_at: baseIso },
+        { id: 't_fb', run_id: 'run_codex_link', task_title: 'Fallback Codex', status: 'completed', created_at: baseIso },
+        { id: 't_res', run_id: 'run_codex_link', task_title: 'Resource Codex', status: 'completed', created_at: baseIso },
+      ],
+      workers: [
+        { dispatchId: 'ctx_exact', taskId: 't_exact', runId: 'run_codex_link', workerState: 'succeeded' },
+        { dispatchId: 'ctx_fb', taskId: 't_fb', runId: 'run_codex_link', workerState: 'succeeded' },
+        {
+          dispatchId: 'ctx_res',
+          taskId: 't_res',
+          runId: 'run_codex_link',
+          workerState: 'succeeded',
+          resource: { worktreeId: '44ca2c36::/workspace/bodapi/w2-resource' },
+        },
+      ],
+      dispatchesByTask: new Map([
+        ['t_exact', { id: 'ctx_exact', task_id: 't_exact', run_id: 'run_codex_link', assignee_orca_session_id: codexExactOrcaId, dispatched_at: baseIso }],
+        ['t_fb', { id: 'ctx_fb', task_id: 't_fb', run_id: 'run_codex_link', dispatched_at: baseIso }],
+        ['t_res', { id: 'ctx_res', task_id: 't_res', run_id: 'run_codex_link', dispatched_at: baseIso }],
+      ]),
+      workerDetailsByDispatch: new Map([
+        ['ctx_fb', { dispatchId: 'ctx_fb', workspace: '44ca2c36::/workspace/bodapi/w2-fallback' }],
+      ]),
+      gates: [],
+      warnings: [],
+    },
+    [codexExact, codexFallback, codexResource],
+    new RuntimeTracker().snapshot()
+  )
+
+  assert.equal(graph.summary.exactCount, 1)
+  assert.equal(graph.summary.inferredCount, 2)
+  assert.equal(graph.summary.unlinkedCount, 0)
+  const findNode = (id: string) => {
+    const stack = [graph.tree]
+    while (stack.length) {
+      const cur = stack.pop()!
+      if (cur.id === id) return cur
+      stack.push(...cur.children)
+    }
+    return null
+  }
+  assert.equal(findNode('disp:ctx_exact')?.linkEvidence?.identityEvidence.reason, 'recorded_orca_session_id')
+  assert.equal(findNode('disp:ctx_exact')?.sessionId, '01a2bfa2-exact')
+  assert.equal(findNode('disp:ctx_fb')?.workspacePath, '/workspace/bodapi/w2-fallback')
+  assert.equal(findNode('disp:ctx_fb')?.sessionId, '01a2bfa2-fallback')
+  assert.equal(findNode('disp:ctx_res')?.workspacePath, '/workspace/bodapi/w2-resource')
+  assert.equal(findNode('disp:ctx_res')?.sessionId, '01a2bfa2-resource')
+
+  // buildRunSummaries backfills workerCount and workspacePaths when rWorkers is empty but resolvedGraphs has the graph
+  const summaries = buildRunSummaries(
+    [{ id: 'run_codex_link', objective: 'Codex worker linkage', created_at: baseIso }],
+    [],
+    [codexExact, codexFallback, codexResource],
+    new RuntimeTracker().snapshot(),
+    undefined,
+    new Map([['run_codex_link', graph]])
+  )
+  assert.equal(summaries.length, 1)
+  assert.equal(summaries[0].workerCount, 3)
+  assert.ok(summaries[0].workspacePaths.includes('/workspace/bodapi/w2-1240'))
+  assert.ok(summaries[0].workspacePaths.includes('/workspace/bodapi/w2-fallback'))
+  assert.ok(summaries[0].workspacePaths.includes('/workspace/bodapi/w2-resource'))
+})

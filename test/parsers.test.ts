@@ -888,7 +888,7 @@ test('parsers extract Skill & MCP invocations, error attribution, live hints, an
     )
 
     const agyParsed = await parseAgyFile(agyPath, statOf(agyPath))
-    assert.equal(agyParsed.schemaVersion, 4)
+    assert.equal(agyParsed.schemaVersion, 5)
     assert.equal(agyParsed.session.isParked, true)
     assert.equal(agyParsed.session.hasOpenTurn, false)
     assert.equal(agyParsed.session.lastToolName, 'post_message')
@@ -951,7 +951,7 @@ test('parsers extract Skill & MCP invocations, error attribution, live hints, an
         .join('\n') + '\n'
     )
     const codexParsed = await parseCodexFile(codexPath, statOf(codexPath))
-    assert.equal(codexParsed.schemaVersion, 4)
+    assert.equal(codexParsed.schemaVersion, 5)
     assert.equal(codexParsed.session.hasOpenTurn, true)
     assert.equal(codexParsed.session.lastToolName, 'mcp__github__list_prs')
     assert.equal(codexParsed.skillCalls?.[0]?.name, 'diagnosing-bugs')
@@ -991,7 +991,7 @@ test('parsers extract Skill & MCP invocations, error attribution, live hints, an
         .join('\n') + '\n'
     )
     const piParsed = await parsePiFile(piPath, statOf(piPath))
-    assert.equal(piParsed.schemaVersion, 4)
+    assert.equal(piParsed.schemaVersion, 5)
     assert.equal(piParsed.session.lastToolName, 'mcp__linear__get_issue')
     assert.equal(piParsed.skillCalls?.[0]?.name, 'pr')
     assert.equal(piParsed.mcpCalls?.[0]?.server, 'linear')
@@ -1553,6 +1553,77 @@ test('codex and pi parsers extract coordinatedRunIds only from coordinator orche
     )
     const piWorkerParsed = await parsePiFile(piWorkerFp, statOf(piWorkerFp))
     assert.equal('coordinatedRunIds' in piWorkerParsed.session, false)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('codex parser extracts worker orcaSessionId from user prompt without matching coordinator or assistant text', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-codex-orca-sid-'))
+  try {
+    const coordId = 'ded04781-79b1-4978-8a4b-3e603003201c'
+    const workerId = '8ca650a2-1dfa-4b74-98bf-83db85da59ba'
+    const assistantFakeId = '11111111-2222-4333-8444-555555555555'
+    const fp = path.join(tmp, 'codex-worker.jsonl')
+    fs.writeFileSync(
+      fp,
+      [
+        {
+          timestamp: '2026-12-29T02:30:14.251Z',
+          type: 'session_meta',
+          payload: { id: 'codex-worker-1', cwd: '/workspace/w2', title: 'Explicit Title Already Set' },
+        },
+        {
+          timestamp: '2026-12-29T02:30:15.000Z',
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'text', text: `Your Orca session ID is: orca_session_id:${assistantFakeId}` }],
+          },
+        },
+        {
+          timestamp: '2026-12-29T02:30:16.000Z',
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text:
+                  `You are a dispatched worker.\n` +
+                  `Your coordinator's Orca session ID is: orca_session_id:${coordId}\n` +
+                  `Your task ID is: task_e6a829ec596a\n` +
+                  `Your Orca session ID is: orca_session_id:${workerId.toUpperCase()}\n`,
+              },
+            ],
+          },
+        },
+      ]
+        .map((o) => JSON.stringify(o))
+        .join('\n') + '\n'
+    )
+    const parsed = await parseCodexFile(fp, statOf(fp))
+    assert.equal(parsed.session.orcaSessionId, workerId)
+
+    // Negative case: message only mentioning coordinator ID must not populate orcaSessionId
+    const coordOnlyFp = path.join(tmp, 'codex-no-self.jsonl')
+    fs.writeFileSync(
+      coordOnlyFp,
+      [
+        { timestamp: '2026-12-29T02:30:14.000Z', type: 'session_meta', payload: { id: 'codex-no-self', cwd: '/w' } },
+        {
+          timestamp: '2026-12-29T02:30:15.000Z',
+          type: 'event_msg',
+          payload: { type: 'user_message', message: `Your coordinator's Orca session ID is: orca_session_id:${coordId}` },
+        },
+      ]
+        .map((o) => JSON.stringify(o))
+        .join('\n') + '\n'
+    )
+    const negParsed = await parseCodexFile(coordOnlyFp, statOf(coordOnlyFp))
+    assert.equal(negParsed.session.orcaSessionId ?? null, null)
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
