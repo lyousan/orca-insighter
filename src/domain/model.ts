@@ -9,7 +9,7 @@ export type LinkConfidence = 'exact' | 'inferred' | 'unlinked';
 export type DurationKind = 'reported' | 'step_delta' | 'wall_clock';
 export type SessionStatus = 'active' | 'waiting' | 'completed' | 'error';
 
-export const PARSER_SCHEMA_VERSION = 5;
+export const PARSER_SCHEMA_VERSION = 6;
 
 export interface SessionSkillCallRecord {
   name: string;

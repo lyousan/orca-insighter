@@ -405,6 +405,12 @@ export interface CoordinatorLinkDto {
   missingReason: string | null
   candidateCount: number
   conflictCandidates?: string[]
+  currentContextUsed?: number | null
+  peakContextUsed?: number | null
+  contextWindow?: number | null
+  usedPct?: number | null
+  compactionCount?: number | null
+  consecutiveToolErrorMax?: number | null
 }
 
 export type UsageAttributionStatus =
@@ -504,6 +510,12 @@ export interface TreeNodeDto {
   meta?: SemanticMeta
   linkEvidence?: LinkEvidenceDto
   usageAttribution?: UsageAttributionDto
+  currentContextUsed?: number | null
+  peakContextUsed?: number | null
+  contextWindow?: number | null
+  usedPct?: number | null
+  compactionCount?: number | null
+  consecutiveToolErrorMax?: number | null
   children: TreeNodeDto[]
 }
 
@@ -862,6 +874,12 @@ export interface RunDetailCompactDispatchDto {
   startedAt: number | null
   endedAt: number | null
   waitingOnHuman: string | null
+  currentContextUsed: number | null
+  peakContextUsed: number | null
+  contextWindow: number | null
+  usedPct: number | null
+  compactionCount: number | null
+  consecutiveToolErrorMax: number | null
   meta?: SemanticMeta
   linkEvidence?: LinkEvidenceDto
   usageAttribution?: UsageAttributionDto

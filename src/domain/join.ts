@@ -98,6 +98,40 @@ export function parseDepsField(raw: unknown): string[] {
   return []
 }
 
+function extractSessionWatermark(file: ParsedSessionFile | null | undefined): {
+  currentContextUsed: number | null
+  peakContextUsed: number | null
+  contextWindow: number | null
+  usedPct: number | null
+  compactionCount: number
+  consecutiveToolErrorMax: number
+} | null {
+  if (!file) return null
+  let currentContextUsed: number | null = null
+  let maxReqCtx: number | null = null
+  for (let i = file.requests.length - 1; i >= 0; i--) {
+    const ctx = file.requests[i].contextUsed
+    if (typeof ctx === 'number' && ctx > 0) {
+      if (currentContextUsed === null) currentContextUsed = ctx
+      if (maxReqCtx === null || ctx > maxReqCtx) maxReqCtx = ctx
+    }
+  }
+  const peakContextUsed = file.session.peakContextUsed ?? maxReqCtx
+  const contextWindow = file.session.contextWindow ?? null
+  const usedPct =
+    currentContextUsed !== null && contextWindow !== null && contextWindow > 0
+      ? Math.min(100, Math.round((currentContextUsed / contextWindow) * 1000) / 10)
+      : null
+  return {
+    currentContextUsed,
+    peakContextUsed,
+    contextWindow,
+    usedPct,
+    compactionCount: file.session.signals?.compactionCount ?? 0,
+    consecutiveToolErrorMax: file.session.signals?.consecutiveToolErrorMax ?? 0,
+  }
+}
+
 function normalizeProvider(raw: string | null | undefined): AgentProvider | null {
   if (!raw) return null
   const lower = raw.toLowerCase()
@@ -1994,6 +2028,7 @@ export function buildRunGraph(
         waitingOnHuman: wd?.waitingOnHuman ?? null,
         linkEvidence,
         usageAttribution,
+        ...(extractSessionWatermark(linked.file) ?? {}),
         children: subagents,
       }
       if (isSharedFollowUp) {
@@ -2502,6 +2537,7 @@ export function buildRunGraph(
           reason: entry.reason,
           missingReason: null,
           candidateCount: Math.max(entry.candidateCount, exactCoords.length),
+          ...(extractSessionWatermark(entry.file) ?? {}),
         }))
       : undefined
 
@@ -2518,6 +2554,7 @@ export function buildRunGraph(
         missingReason: coordFile ? null : coordMissingReason,
         candidateCount: coordCandidateCount,
         ...(coordFile && coordConflictCandidates ? { conflictCandidates: coordConflictCandidates } : {}),
+        ...(extractSessionWatermark(coordFile) ?? {}),
       }
 
   runNode.confidence = coordinatorLink.confidence
@@ -2541,6 +2578,8 @@ export function buildRunGraph(
     const primaryCoord = coordFilesToProcess[0]
     runNode.provider = primaryCoord.provider
     runNode.sessionId = primaryCoord.session.sessionId
+    const coordWm = extractSessionWatermark(lookup.bySessionId.get(primaryCoord.session.sessionId) ?? primaryCoord)
+    if (coordWm) Object.assign(runNode, coordWm)
 
     const attributedCoordFiles: ParsedSessionFile[] = []
     for (const cf of coordFilesToProcess) {

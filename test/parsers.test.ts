@@ -888,7 +888,7 @@ test('parsers extract Skill & MCP invocations, error attribution, live hints, an
     )
 
     const agyParsed = await parseAgyFile(agyPath, statOf(agyPath))
-    assert.equal(agyParsed.schemaVersion, 5)
+    assert.equal(agyParsed.schemaVersion, 6)
     assert.equal(agyParsed.session.isParked, true)
     assert.equal(agyParsed.session.hasOpenTurn, false)
     assert.equal(agyParsed.session.lastToolName, 'post_message')
@@ -951,7 +951,7 @@ test('parsers extract Skill & MCP invocations, error attribution, live hints, an
         .join('\n') + '\n'
     )
     const codexParsed = await parseCodexFile(codexPath, statOf(codexPath))
-    assert.equal(codexParsed.schemaVersion, 5)
+    assert.equal(codexParsed.schemaVersion, 6)
     assert.equal(codexParsed.session.hasOpenTurn, true)
     assert.equal(codexParsed.session.lastToolName, 'mcp__github__list_prs')
     assert.equal(codexParsed.skillCalls?.[0]?.name, 'diagnosing-bugs')
@@ -991,7 +991,7 @@ test('parsers extract Skill & MCP invocations, error attribution, live hints, an
         .join('\n') + '\n'
     )
     const piParsed = await parsePiFile(piPath, statOf(piPath))
-    assert.equal(piParsed.schemaVersion, 5)
+    assert.equal(piParsed.schemaVersion, 6)
     assert.equal(piParsed.session.lastToolName, 'mcp__linear__get_issue')
     assert.equal(piParsed.skillCalls?.[0]?.name, 'pr')
     assert.equal(piParsed.mcpCalls?.[0]?.server, 'linear')
@@ -1624,6 +1624,76 @@ test('codex parser extracts worker orcaSessionId from user prompt without matchi
     )
     const negParsed = await parseCodexFile(coordOnlyFp, statOf(coordOnlyFp))
     assert.equal(negParsed.session.orcaSessionId ?? null, null)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('agy parser infers contextWindow for gemini and claude models and upgrades claude 1m on append', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-agy-ctxwin-'))
+  try {
+    const geminiFp = path.join(tmp, 'agy-gemini.jsonl')
+    fs.writeFileSync(
+      geminiFp,
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-29T10:00:00Z',
+        model: 'gemini-4-neon-high',
+        input_tokens: 10000,
+        cache_read_tokens: 50000,
+        output_tokens: 200,
+      }) + '\n'
+    )
+    const geminiParsed = await parseAgyFile(geminiFp, statOf(geminiFp))
+    assert.equal(geminiParsed.session.contextWindow, 1_000_000)
+
+    const claudeFp = path.join(tmp, 'agy-claude.jsonl')
+    fs.writeFileSync(
+      claudeFp,
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-29T10:00:00Z',
+        model: 'claude-sonnet-5-5-low',
+        input_tokens: 10000,
+        cache_read_tokens: 120000,
+        output_tokens: 200,
+      }) + '\n'
+    )
+    const claudeFirst = await parseAgyFile(claudeFp, statOf(claudeFp))
+    assert.equal(claudeFirst.session.contextWindow, 200_000)
+
+    fs.appendFileSync(
+      claudeFp,
+      JSON.stringify({
+        step_index: 2,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-29T10:01:00Z',
+        model: 'claude-sonnet-5-5-low',
+        input_tokens: 20000,
+        cache_read_tokens: 220000,
+        output_tokens: 300,
+      }) + '\n'
+    )
+    const claudeSecond = await parseAgyFile(claudeFp, statOf(claudeFp), claudeFirst)
+    assert.equal(claudeSecond.session.contextWindow, 1_000_000)
+
+    const unknownFp = path.join(tmp, 'agy-unknown.jsonl')
+    fs.writeFileSync(
+      unknownFp,
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-29T10:00:00Z',
+        model: 'custom-model-v1',
+        input_tokens: 5000,
+        cache_read_tokens: 0,
+        output_tokens: 100,
+      }) + '\n'
+    )
+    const unknownParsed = await parseAgyFile(unknownFp, statOf(unknownFp))
+    assert.equal(unknownParsed.session.contextWindow, null)
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

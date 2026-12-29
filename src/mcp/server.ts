@@ -171,7 +171,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_run',
-    description: 'Inspect one Orca orchestration Run or standalone session run (read-only). Defaults to a compact summary with coordinator identity status, coverage, waitBreakdown, dispatches (including link evidence and shared-session usage attribution), gates (with open duration), liveSummary, and recentFlowEvents; request detail="full" or includeTree/includeTimeline for full graph payloads.',
+    description: 'Inspect one Orca orchestration Run or standalone session run (read-only). Defaults to a compact summary with coordinator identity status, coverage, waitBreakdown, dispatches (including link evidence, shared-session usage attribution, and live context watermarks: currentContextUsed, peakContextUsed, contextWindow, usedPct, compactionCount, consecutiveToolErrorMax), gates (with open duration), liveSummary, and recentFlowEvents; request detail="full" or includeTree/includeTimeline for full graph payloads.',
     annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',

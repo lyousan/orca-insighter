@@ -348,6 +348,18 @@ function attributeAgyPhaseDelta(open: AgyOpenTurnCarry, ts: number): void {
   }
 }
 
+export function inferAgyContextWindow(
+  models: readonly string[],
+  peakContextUsed: number | null
+): number | null {
+  const lower = models.map((m) => m.toLowerCase())
+  if (lower.some((m) => /^gemini-/.test(m))) return 1_000_000
+  if (lower.some((m) => /^claude-/.test(m))) {
+    return peakContextUsed !== null && peakContextUsed > 200_000 ? 1_000_000 : 200_000
+  }
+  return null
+}
+
 export async function parseAgyFile(
   filePath: string,
   stat: { mtimeMs: number; size: number },
@@ -751,6 +763,12 @@ export async function parseAgyFile(
 
   parseErrors += readRes.parseErrors
   session.models = [...modelSet]
+  const inferredWindow = inferAgyContextWindow(session.models, session.peakContextUsed)
+  if (inferredWindow !== null) {
+    if (session.contextWindow === null || (session.contextWindow === 200_000 && inferredWindow === 1_000_000)) {
+      session.contextWindow = inferredWindow
+    }
+  }
   session.signals = {
     abortedCount: carry.abortedCount ?? 0,
     errorCount: carry.errorCount ?? 0,

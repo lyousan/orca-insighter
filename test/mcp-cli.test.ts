@@ -227,6 +227,28 @@ test('MCP dispatcher serves initialize, tools/list, all 11 read-only tools, and 
     assert.equal(runCompactData.tree, undefined)
     assert.ok(Array.isArray(runCompactData.dispatches))
     assert.ok(runCompactData.coverage && runCompactData.coverage.unit === 'dispatch')
+    for (const d of runCompactData.dispatches) {
+      for (const k of [
+        'currentContextUsed',
+        'peakContextUsed',
+        'contextWindow',
+        'usedPct',
+        'compactionCount',
+        'consecutiveToolErrorMax',
+      ]) {
+        assert.ok(k in d, `Expected watermark key ${k} on compact dispatch`)
+        assert.ok(d[k] === null || typeof d[k] === 'number', `Expected ${k} to be number | null`)
+      }
+      if (d.sessionId === 'sess_codex_001') {
+        assert.equal(d.contextWindow, 200000)
+        assert.equal(d.peakContextUsed, 14000)
+        assert.ok(typeof d.usedPct === 'number')
+      }
+    }
+    if (runCompactData.run.coordinatorLink?.sessionId) {
+      assert.ok('currentContextUsed' in runCompactData.run.coordinatorLink)
+      assert.ok('compactionCount' in runCompactData.run.coordinatorLink)
+    }
     assertNoUndefined(runCompactData)
 
     const runFull = await callTool('insight_run', { runId: 'run_m1', detail: 'full' })
