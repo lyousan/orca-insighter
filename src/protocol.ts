@@ -790,6 +790,7 @@ export interface RetroQuery {
   scope?: OverviewScope
   projectId?: string | null
   workspacePath?: string | null
+  extraRepoPaths?: string[]
   dateRange?: DateRangePreset
   tzOffsetMin?: number
   days?: number
@@ -904,6 +905,7 @@ export interface RunDetailResponse {
   liveSummary?: RunGraphResponse['liveSummary']
   recentFlowEvents?: RunFlowEventDto[]
   warnings: string[]
+  codeOutput?: RetroCodeOutputDto
   tree?: TreeNodeDto
   timeline?: RunGraphResponse['timeline']
   edges?: RelationEdge[]

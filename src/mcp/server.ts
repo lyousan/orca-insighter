@@ -171,7 +171,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_run',
-    description: 'Inspect one Orca orchestration Run or standalone session run (read-only). Defaults to a compact summary with coordinator identity status, coverage, waitBreakdown, dispatches (including link evidence, shared-session usage attribution, and live context watermarks: currentContextUsed, peakContextUsed, contextWindow, usedPct, compactionCount, consecutiveToolErrorMax), gates (with open duration), liveSummary, and recentFlowEvents; request detail="full" or includeTree/includeTimeline for full graph payloads.',
+    description: 'Inspect one Orca orchestration Run or standalone session run (read-only). Defaults to a compact summary with coordinator identity status, coverage, waitBreakdown, dispatches (including link evidence, shared-session usage attribution, and live context watermarks: currentContextUsed, peakContextUsed, contextWindow, usedPct, compactionCount, consecutiveToolErrorMax), gates (with open duration), liveSummary, and recentFlowEvents; pass optional extraRepoPaths to attach Git codeOutput across external repos, and request detail="full" or includeTree/includeTimeline for full graph payloads.',
     annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
@@ -185,6 +185,7 @@ export const MCP_TOOLS: McpToolDef[] = [
         includeTree: { type: 'boolean' },
         includeTimeline: { type: 'boolean' },
         confidences: { type: 'array', items: { type: 'string', enum: [...VALID_CONFS] } },
+        extraRepoPaths: { type: 'array', items: { type: 'string' } },
         days: { type: 'integer', minimum: 1, maximum: 365 },
         force: { type: 'boolean' },
       },
@@ -192,7 +193,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_retro',
-    description: 'Run universal deterministic retrospective diagnostics across a run, session (with subagents), or scope/dateRange window. Covers cost/cache, timing/parallelism (waitBreakdown), context health, rework/errors, linkCoverage, coordinatorLink, cross-Run request allocation (facts.allocation), and Git output ROI (committed/uncommitted split with commit SHA deduplication). Supports format="json" (default) or "markdown" with compact/full detail and optional Agent handoff prompt.',
+    description: 'Run universal deterministic retrospective diagnostics across a run, session (with subagents), or scope/dateRange window. Covers cost/cache, timing/parallelism (waitBreakdown), context health, rework/errors, linkCoverage, coordinatorLink, cross-Run request allocation (facts.allocation), and Git output ROI (committed/uncommitted split with commit SHA deduplication; pass optional extraRepoPaths to include external repos). Supports format="json" (default) or "markdown" with compact/full detail and optional Agent handoff prompt.',
     annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
@@ -204,6 +205,7 @@ export const MCP_TOOLS: McpToolDef[] = [
         scope: { type: 'string', enum: [...VALID_SCOPES] },
         projectId: { type: 'string' },
         workspacePath: { type: 'string' },
+        extraRepoPaths: { type: 'array', items: { type: 'string' } },
         dateRange: { type: 'string', enum: [...VALID_DATE_RANGES] },
         tzOffsetMin: { type: 'integer', minimum: -840, maximum: 840 },
         days: { type: 'integer', minimum: 1, maximum: 365 },
@@ -300,6 +302,15 @@ function asEnumArr<T extends string>(v: unknown, allowed: readonly T[]): T[] | u
   return out.length > 0 ? out : undefined
 }
 
+function asStrArr(v: unknown): string[] | undefined {
+  if (!Array.isArray(v)) return undefined
+  const out = v
+    .filter((x): x is string => typeof x === 'string')
+    .map((x) => x.trim())
+    .filter(Boolean)
+  return out.length > 0 ? out : undefined
+}
+
 export function createMcpDispatcher(service: InsighterService) {
   async function dispatchTool(name: string, argsRaw: unknown): Promise<unknown> {
     const args = asRec(argsRaw)
@@ -387,6 +398,7 @@ export function createMcpDispatcher(service: InsighterService) {
           includeTree: asBool(args.includeTree),
           includeTimeline: asBool(args.includeTimeline),
           confidences: asEnumArr<LinkConfidence>(args.confidences, VALID_CONFS),
+          extraRepoPaths: asStrArr(args.extraRepoPaths),
           days: asNum(args.days),
           force: asBool(args.force),
         })
@@ -408,6 +420,7 @@ export function createMcpDispatcher(service: InsighterService) {
           scope: asScope(args.scope),
           projectId: asStr(args.projectId) ?? null,
           workspacePath: asStr(args.workspacePath) ?? null,
+          extraRepoPaths: asStrArr(args.extraRepoPaths),
           dateRange: asDateRange(args.dateRange),
           tzOffsetMin: asNum(args.tzOffsetMin),
           days: asNum(args.days),

@@ -79,11 +79,57 @@ function defaultMakeError(message: string, code: 'invalid_params' | 'not_found')
   return err
 }
 
+const MAX_EXTRA_REPO_PATHS = 6
+
+export function normalizeExtraRepoPaths(raw?: readonly string[]): string[] {
+  if (!Array.isArray(raw) || raw.length === 0) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const norm = normalizeWorktreePath(item)
+    if (!norm || seen.has(norm)) continue
+    seen.add(norm)
+    out.push(norm)
+    if (out.length >= MAX_EXTRA_REPO_PATHS) break
+  }
+  return out
+}
+
+export function mergeWorkspacePathsWithExtra(
+  basePaths: readonly string[],
+  extraRepoPaths: readonly string[],
+  maxBasePaths?: number
+): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  const baseCap = typeof maxBasePaths === 'number' && Number.isFinite(maxBasePaths)
+    ? Math.max(0, Math.floor(maxBasePaths))
+    : Number.POSITIVE_INFINITY
+
+  for (const item of basePaths) {
+    if (out.length >= baseCap) break
+    const norm = normalizeWorktreePath(item)
+    if (!norm || seen.has(norm)) continue
+    seen.add(norm)
+    out.push(norm)
+  }
+  for (const item of extraRepoPaths) {
+    const norm = normalizeWorktreePath(item)
+    if (!norm || seen.has(norm)) continue
+    seen.add(norm)
+    out.push(norm)
+  }
+  return out
+}
+
 export async function executeRetroQuery(
   query: RetroQuery | undefined,
   deps: RetroRunnerDeps
 ): Promise<RetroReportDto> {
   const q = query ?? {}
+  const extraRepos = normalizeExtraRepoPaths(q.extraRepoPaths)
+  const hasExtraRepos = extraRepos.length > 0
   const locale: 'zh' | 'en' = q.locale === 'en' ? 'en' : q.locale === 'zh' ? 'zh' : deps.defaultLocale
   const detail = q.detail === 'full' ? 'full' : 'compact'
   const maxCtxSamples = detail === 'full' ? 5 : 3
@@ -215,13 +261,14 @@ export async function executeRetroQuery(
       }
     }
 
-    const wsPaths = [...wsSet]
+    const wsPaths = mergeWorkspacePathsWithExtra([...wsSet], extraRepos, 8)
     const endTs = graph.run.endedAt
     const codeOutput = await worktreeSpace.measureWindowChanges(wsPaths, {
       sinceMs: graph.run.startedAt,
       untilMs: endTs,
       includeUncommitted: endTs === null || nowMs - endTs <= 86_400_000,
-      attributionHint: wsPaths.length === 1 && !isSessionRunId(runId) ? 'exact_worktree' : 'worktree_window',
+      attributionHint: !hasExtraRepos && wsPaths.length === 1 && !isSessionRunId(runId) ? 'exact_worktree' : 'worktree_window',
+      ...(hasExtraRepos ? { maxPaths: wsPaths.length } : {}),
       force: Boolean(q.force),
     })
     const contextAnalyses = await deps.sampleContexts(retroFiles, maxCtxSamples)
@@ -287,12 +334,13 @@ export async function executeRetroQuery(
         maxEnd = f.session.endedAt
       }
     }
-    const wsPaths = [...wsSet]
+    const wsPaths = mergeWorkspacePathsWithExtra([...wsSet], extraRepos, 6)
     const codeOutput = await worktreeSpace.measureWindowChanges(wsPaths, {
       sinceMs: minStart,
       untilMs: maxEnd,
       includeUncommitted: maxEnd === null || nowMs - maxEnd <= 86_400_000,
       attributionHint: 'worktree_window',
+      ...(hasExtraRepos ? { maxPaths: wsPaths.length } : {}),
       force: Boolean(q.force),
     })
     const contextAnalyses = await deps.sampleContexts(matchedFiles, maxCtxSamples)
@@ -368,17 +416,19 @@ export async function executeRetroQuery(
     if (nw) wsSet.add(nw)
   }
 
-  const wsPaths =
+  const baseWsPaths =
     scopeMeta.scope === 'workspace' && scopeSel.workspacePath
       ? [scopeSel.workspacePath]
       : scopeMeta.scope === 'project' && scopeMeta.projectRootPaths.length > 0
         ? scopeMeta.projectRootPaths.slice(0, 6)
         : [...wsSet].slice(0, 6)
+  const wsPaths = mergeWorkspacePathsWithExtra(baseWsPaths, extraRepos, 6)
   const codeOutput = await worktreeSpace.measureWindowChanges(wsPaths, {
     sinceMs: win.sinceMs,
     untilMs: win.untilMs,
     includeUncommitted: nowMs - winEnd <= 86_400_000,
-    attributionHint: scopeMeta.scope === 'workspace' && wsPaths.length === 1 ? 'exact_worktree' : 'worktree_window',
+    attributionHint: !hasExtraRepos && scopeMeta.scope === 'workspace' && wsPaths.length === 1 ? 'exact_worktree' : 'worktree_window',
+    ...(hasExtraRepos ? { maxPaths: wsPaths.length } : {}),
     force: Boolean(q.force),
   })
   const contextAnalyses = await deps.sampleContexts(filteredFiles, maxCtxSamples)

@@ -29,6 +29,7 @@ import type {
   DateRangePreset,
   LinkCoverageDto,
   OverviewScope,
+  RetroCodeOutputDto,
   RunDetailCompactDispatchDto,
   RunDetailResponse,
   RunGraphResponse,
@@ -378,6 +379,7 @@ export function buildRunDetailResponse(
     includeTimeline?: boolean
     liveBindingsIncluded?: boolean
     orcaSourceStatus?: 'available' | 'partial' | 'unavailable'
+    codeOutput?: RetroCodeOutputDto
   }
 ): RunDetailResponse {
   const detail = opts?.detail === 'full' ? 'full' : 'compact'
@@ -453,6 +455,7 @@ export function buildRunDetailResponse(
   if (graph.flowEvents && graph.flowEvents.length > 0) {
     out.recentFlowEvents = graph.flowEvents.slice(-(detail === 'full' ? 40 : 10))
   }
+  if (opts?.codeOutput) out.codeOutput = opts.codeOutput
   if (includeTree) out.tree = graph.tree
   if (includeTimeline) out.timeline = graph.timeline
   if (includeTree) out.edges = graph.edges
