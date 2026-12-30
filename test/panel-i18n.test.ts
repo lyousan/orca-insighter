@@ -77,7 +77,7 @@ test('SpaceSniffer treemap observes resizes without hard-clamping narrow sidebar
   assert.ok(!body.includes('Math.max(220'), 'Expected renderSpaceSnifferTreemap not to hard-clamp width to 220px')
 })
 
-test('all plugin version declarations match 0.8.0', () => {
+test('all plugin version declarations match 0.8.1', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'orca-plugin.json'), 'utf8'))
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
   const worker = fs.readFileSync(path.join(ROOT, 'src/worker/index.ts'), 'utf8')
@@ -88,11 +88,11 @@ test('all plugin version declarations match 0.8.0', () => {
   const cliMatch = cli.match(/const VERSION = '([^']+)'/)
   const mcpMatch = mcp.match(/serverInfo:\s*\{\s*name:\s*'orca-insighter',\s*version:\s*'([^']+)'\s*\}/)
 
-  assert.equal(manifest.version, '0.8.0')
-  assert.equal(pkg.version, '0.8.0')
-  assert.equal(workerMatch?.[1], '0.8.0')
-  assert.equal(cliMatch?.[1], '0.8.0')
-  assert.equal(mcpMatch?.[1], '0.8.0')
+  assert.equal(manifest.version, '0.8.1')
+  assert.equal(pkg.version, '0.8.1')
+  assert.equal(workerMatch?.[1], '0.8.1')
+  assert.equal(cliMatch?.[1], '0.8.1')
+  assert.equal(mcpMatch?.[1], '0.8.1')
 })
 
 function readPngMeta(filePath: string): { width: number; height: number; bytes: number } {
