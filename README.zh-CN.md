@@ -6,7 +6,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-![Version](https://img.shields.io/badge/version-0.7.5-3b82f6?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.8.0-3b82f6?style=flat-square)
 ![Orca](https://img.shields.io/badge/Orca-%3E%3D1.4.300-14b8a6?style=flat-square)
 ![Agents](https://img.shields.io/badge/agents-Codex%20%7C%20Antigravity%20%7C%20Pi-8b5cf6?style=flat-square)
 ![Privacy](https://img.shields.io/badge/privacy-local--only-10b981?style=flat-square)
@@ -23,6 +23,12 @@
 **Insighter for Orca** 将本机 **Codex**、**Antigravity (`agy`)** 与 **Pi** 的会话日志汇总为 **Orca** 右侧边栏内的统一可观测面板，同时内置零依赖 **MCP 服务** 与独立 **CLI**，方便 Agent 直接查询遥测数据而无需反复解析原始日志。
 
 ## 核心功能详解
+
+### 2D 纵向事件流图与 Parser v7 微事件遥测（`v0.8.0`）
+
+- **2D 纵向事件流图（循环 / 线性展开双视角）**：以全新 2D 纵向事件流图替代旧版平铺 Feed，并完整保留可缩放甘特图并列切换；自动将连续工具报错折叠为自环、跨 Agent 往返返修折叠为双向循环弧，支持一键切换线性阶梯展开、4 组诊断聚焦透镜（`全部` / `关键路径` / `可疑与循环` / `阻塞与等待`）、紧凑冻结左侧时间轴（`44px` `HH:MM` / `54px` `HH:MM:SS`）、L2 微事件证据抽屉，以及分支图与事件图双向定位跳转。
+- **Parser v7 微事件、Orca Inbox 与硬事实诊断规则**：Codex / Antigravity / Pi 解析器统一升级至 `PARSER_SCHEMA_VERSION = 7`，提取脱敏连续报错、压缩、缓存断崖、中止与子代理派生微事件；接入缓存化的 Orca Inbox 交接采集；在领域层构建包含关键路径、循环簇、4 条阈值规则与严格 IPC 体积预算的 `EventGraphDto`，并打通 `insight_run` / `insight_retro` MCP 与 CLI 出力。
+- **事件图与分支图双指自由滚动**：事件图与分支图均支持触控板双指 2D 自由平移（`deltaX`/`deltaY`、`Shift+滚轮` 回退与 `overscroll-behavior: none` 防误触前进后退）及触屏双指同步平移与捏合缩放，同时保留捏合 / `Ctrl`/`Meta+滚轮` 矢量缩放。
 
 ### 跨 Provider 编排识别强化与遥测升级（`v0.7.0`）
 

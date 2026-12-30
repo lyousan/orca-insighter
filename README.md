@@ -6,7 +6,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-![Version](https://img.shields.io/badge/version-0.7.5-3b82f6?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.8.0-3b82f6?style=flat-square)
 ![Orca](https://img.shields.io/badge/Orca-%3E%3D1.4.300-14b8a6?style=flat-square)
 ![Agents](https://img.shields.io/badge/agents-Codex%20%7C%20Antigravity%20%7C%20Pi-8b5cf6?style=flat-square)
 ![Privacy](https://img.shields.io/badge/privacy-local--only-10b981?style=flat-square)
@@ -23,6 +23,12 @@
 Insighter for Orca turns raw local agent logs from **Codex**, **Antigravity (`agy`)**, and **Pi** into a unified, local-first observability sidebar inside **Orca** — plus a zero-dependency **MCP server** and standalone **CLI** so agents can inspect telemetry without re-parsing transcripts.
 
 ## Features at a Glance
+
+### 2D Vertical Event Flow Graph & Parser v7 Telemetry (`v0.8.0`)
+
+- **2D Vertical Event Flow Graph (Cycle & Unrolled Modes)** — Replaces the legacy flat Feed with an interactive 2D vertical Event Flow Graph alongside the restored zoomable Gantt swimlanes. Automatically folds consecutive tool errors into self-loops and cross-agent rework into bidirectional cycle arcs, with one-click switching to an alternating linear staircase (`Cycle` / `Unrolled`), focus lenses (`All` / `Critical Path` / `Issues & Loops` / `Wait & Blocked`), a compact frozen left time axis (`44px` `HH:MM` / `54px` `HH:MM:SS`), L2 micro-event drill-down drawer, and bi-directional Branch Graph <-> Event Graph node jump.
+- **Parser v7 Micro-Events, Orca Inbox & Hard-Fact Diagnostics** — Upgrades Codex, Antigravity, and Pi parsers to `PARSER_SCHEMA_VERSION = 7` to capture sanitized tool-error streaks, compactions, cache cliffs, aborts, and subagent spawns; integrates cached Orca inbox handoff events; and computes `EventGraphDto` with critical path, loop clusters, 4 threshold-backed anomaly rules, strict IPC payload budgets, and `insight_run` / `insight_retro` MCP & CLI parity.
+- **Free Two-Finger 2D Canvas Scrolling** — Enables smooth 2D trackpad two-finger scrolling (`deltaX`/`deltaY`, `Shift+wheel` fallback, `overscroll-behavior: none`) and simultaneous two-finger touch pan + pinch-to-zoom across both Event Flow Graph and Branch Graph while preserving `Ctrl`/`Meta`+wheel and trackpad pinch zoom.
 
 ### Hardened Cross-Provider Orchestration & Telemetry (`v0.7.0`)
 
