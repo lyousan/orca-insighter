@@ -915,9 +915,22 @@ html[data-surface="standalone"] #tl-container {
   min-height: 400px;
 }
 
-html[data-surface="standalone"] .tl-lane {
-  padding: 6px 9px;
-  gap: 4px;
+html[data-surface="standalone"] .evg-controls {
+  gap: 8px 12px;
+}
+
+html[data-surface="standalone"] .branch-viewport.evg-viewport {
+  height: 580px;
+}
+
+@media (max-width: 480px) {
+  html[data-surface="standalone"] .branch-viewport.evg-viewport {
+    height: 420px;
+  }
+}
+
+html[data-surface="standalone"] .drawer-l2-list {
+  max-height: 260px;
 }
 
 html[data-surface="standalone"] .dir-row {
@@ -934,7 +947,7 @@ html[data-surface="standalone"] .dir-row {
     bottom: 0;
     width: 440px;
     max-width: 90vw;
-    max-height: 100vh;
+    max-height: 100%;
     border-top: 0;
     border-left: 1px solid var(--border-strong);
     border-radius: 0;
