@@ -141,7 +141,7 @@ test('injectStandaloneHtml adds data-surface, head scripts/styles, escaped JSON,
   const out = injectStandaloneHtml(raw, {
     mode: 'worker',
     token: 'abc</script>def',
-    version: '0.7.4',
+    version: '0.7.5',
   })
   assert.ok(out.includes('<html lang="en" data-surface="standalone">'), 'preserves lang and sets data-surface')
   assert.ok(out.includes('<link rel="icon" type="image/png" href="/assets/icon.png" />'))
@@ -197,7 +197,7 @@ test('InsighterWebServer enforces auth, cookie flow, Host/Origin checks, path tr
     const server = new InsighterWebServer({
       dispatcher,
       mode: 'cli',
-      version: '0.7.4',
+      version: '0.7.5',
       port: 0,
       rootDir: tmp,
       maxBodyBytes: 2_048,
@@ -252,7 +252,7 @@ test('InsighterWebServer enforces auth, cookie flow, Host/Origin checks, path tr
       const healthJson = JSON.parse(healthCookie.body)
       assert.equal(healthJson.ok, true)
       assert.equal(healthJson.mode, 'cli')
-      assert.equal(healthJson.version, '0.7.4')
+      assert.equal(healthJson.version, '0.7.5')
 
       // 4. Health without token -> 401
       const healthUnauth = await rawHttpRequest({ port, path: '/api/health' })
