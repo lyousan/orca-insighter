@@ -1055,7 +1055,7 @@ export class InsighterService {
       const mergedPaths = mergeWorkspacePathsWithExtra(baseWsPaths, extraRepos, 8)
       const nowMs = Date.now()
       const endTs = graph.run.endedAt
-      codeOutput = await this.worktreeSpace.measureWindowChanges(mergedPaths, {
+      const measured = await this.worktreeSpace.measureWindowChanges(mergedPaths, {
         sinceMs: graph.run.startedAt,
         untilMs: endTs,
         includeUncommitted: endTs === null || nowMs - endTs <= 86_400_000,
@@ -1063,6 +1063,14 @@ export class InsighterService {
         maxPaths: mergedPaths.length,
         force: Boolean(input.force),
       })
+      const totalChangedLines = measured.insertions + measured.deletions
+      codeOutput = {
+        ...measured,
+        tokensPer100Lines:
+          graph.summary.tokens > 0 && totalChangedLines > 0
+            ? Math.round((graph.summary.tokens / totalChangedLines) * 100)
+            : null,
+      }
     }
     return buildRunDetailResponse(graph, {
       detail: input.detail,
@@ -1089,9 +1097,7 @@ export class InsighterService {
       await this.ensureWorktreeHierarchy(false)
     }
     const resolvedLinks =
-      subjectType === 'scope' ||
-      subjectType === 'session' ||
-      (subjectType === 'run' && q.runId && !isSessionRunId(q.runId))
+      subjectType === 'scope' || subjectType === 'session' || Boolean(q.runId)
         ? await this.resolveSessionLinksForQueries(subjectType === 'scope' ? Boolean(q.force) : false)
         : null
     return executeRetroQuery(q, {

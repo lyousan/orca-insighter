@@ -252,6 +252,17 @@ test('isCoordinatorDispatchTitle and resolveSemanticMeta prioritize coordinator 
   const enDispatch = 'Dispatch agy as implementer and codex as reviewer'
   assert.equal(isCoordinatorDispatchTitle(enDispatch), true)
   assert.equal(extractTitleFallbackMeta(enDispatch)?.role, 'coordinator')
+  assert.equal(isCoordinatorDispatchTitle('assign codex to be reviewer'), true)
+
+  // Passive Chinese phrasing and English "for <Role>" must not be misclassified as coordinator
+  for (const [passiveTitle, expectedRole] of [
+    ['被指派为 implementer', 'implementer'],
+    ['被安排为 reviewer', 'reviewer'],
+    ['dispatch #14 for Implementer', 'implementer'],
+  ] as const) {
+    assert.equal(isCoordinatorDispatchTitle(passiveTitle), false, passiveTitle)
+    assert.equal(extractTitleFallbackMeta(passiveTitle)?.role, expectedRole, passiveTitle)
+  }
 
   // Worker titles remain unaffected
   assert.equal(isCoordinatorDispatchTitle('prismitm #1 / Wave 0 / #2 · agy Implementer'), false)
@@ -501,7 +512,20 @@ test('executeRetroQuery attributes coordinator role across run, session, and sco
     defaultHistoryDays: 30,
     indexedDays: 30,
     defaultLocale: 'en' as const,
-    getRunGraph: async () => siblingGraph,
+    getRunGraph: async (runId) => {
+      if (runId.startsWith('session:')) {
+        const sub = buildSessionSubagentGraph(
+          runId.slice('session:'.length),
+          allFiles,
+          new RuntimeTracker().snapshot(),
+          'all',
+          BASE_TS + 120_000
+        )
+        assert.ok(sub)
+        return sub
+      }
+      return siblingGraph
+    },
     resolveScopeMeta: () => ({
       scope: 'all' as const,
       selectedProjectId: null,
@@ -532,6 +556,16 @@ test('executeRetroQuery attributes coordinator role across run, session, and sco
   assert.equal(sibSessionReport.breakdowns.byRole[0].key, 'coordinator')
   assert.equal(sibSessionReport.breakdowns.byRole[0].sharePct, 100)
 
+  // 2b) subjectType: 'run' with session:<id> hitting sibling Run's coordinatorLink
+  const sibSessionRunReport = await executeRetroQuery(
+    { subjectType: 'run', runId: `session:${coordMislabeledFile.session.sessionId}`, locale: 'en' },
+    deps
+  )
+  assert.equal(sibSessionRunReport.breakdowns.byRole.length, 1)
+  assert.equal(sibSessionRunReport.breakdowns.byRole[0].key, 'coordinator')
+  assert.equal(sibSessionRunReport.breakdowns.byRole[0].sharePct, 100)
+  assertNoUndefined(sibSessionRunReport)
+
   // 3) subjectType: 'session' with dispatch workflow title only
   const titleSessionReport = await executeRetroQuery(
     { subjectType: 'session', sessionId: dispatchTitleSid, locale: 'en' },
@@ -550,7 +584,7 @@ test('executeRetroQuery attributes coordinator role across run, session, and sco
   assert.equal(idsSessionReport.breakdowns.byRole[0].key, 'coordinator')
   assert.equal(idsSessionReport.breakdowns.byRole[0].sharePct, 100)
 
-  // 5) subjectType: 'scope': sibling-linked coord + coordinatedRunIds => coordinator, worker => implementer, standalone => untagged
+  // 5) subjectType: 'scope': overrides coordinator sessions only (sibling-linked coord + coordinatedRunIds => coordinator; non-coord link & standalone untouched)
   const scopeReport = await executeRetroQuery(
     { subjectType: 'scope', scope: 'all', dateRange: 'all', locale: 'en' },
     deps
@@ -559,8 +593,7 @@ test('executeRetroQuery attributes coordinator role across run, session, and sco
   const scopeImpl = scopeReport.breakdowns.byRole.find((r) => r.key === 'implementer')
   assert.ok(scopeCoord)
   assert.equal(scopeCoord.tokens, 22_000) // coordMislabeled (12k) + coordinatedIds (10k)
-  assert.ok(scopeImpl)
-  assert.equal(scopeImpl.tokens, 6_000) // worker only
+  assert.equal(scopeImpl, undefined)
 })
 
 test('InsighterService.getRetro resolves sibling Run coordinatorLink for subjectType="session"', async () => {
@@ -721,6 +754,16 @@ test('InsighterService.getRetro resolves sibling Run coordinatorLink for subject
     assert.equal(report.breakdowns.byRole[0].key, 'coordinator')
     assert.equal(report.breakdowns.byRole[0].sharePct, 100)
     assertNoUndefined(report)
+
+    const sessionRunReport = await svc.getRetro({
+      subjectType: 'run',
+      runId: `session:${coordSid}`,
+      locale: 'en',
+    })
+    assert.equal(sessionRunReport.breakdowns.byRole.length, 1)
+    assert.equal(sessionRunReport.breakdowns.byRole[0].key, 'coordinator')
+    assert.equal(sessionRunReport.breakdowns.byRole[0].sharePct, 100)
+    assertNoUndefined(sessionRunReport)
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

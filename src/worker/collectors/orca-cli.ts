@@ -18,6 +18,7 @@ const MAX_CONCURRENCY = 6
 const MAX_WORKER_PAGES = 10
 const MAX_DISPATCH_SHOW_TASKS = 120
 const MAX_WORKER_SHOW_ACTIVE = 20
+const MAX_WORKER_SHOW_FAILED = 10
 
 export type OrcaCliRunner = (args: string[]) => Promise<{ ok: boolean; result?: unknown; error?: string }>
 
@@ -554,15 +555,27 @@ export class OrcaCliCollector {
       if (d) dispatchesByTask.set(d.task_id, d)
     }
 
-    // Only call worker-show for active/waiting dispatches (bounded to 20) to keep latency low.
+    // Call worker-show for active/waiting dispatches first (bounded to 20), then fill
+    // remaining slots (up to 10 additional) with failed workers so lastError/stage are populated.
     const activeWorkers = workers
       .filter((w) => {
         const st = `${w.workerState ?? ''} ${w.dispatchStatus ?? ''} ${w.projection?.stage?.activity ?? ''}`.toLowerCase()
         return st.includes('ready') || st.includes('active') || st.includes('working') || st.includes('wait') || st.includes('block') || st.includes('dispatched')
       })
       .slice(0, MAX_WORKER_SHOW_ACTIVE)
+    const selectedDispatchIds = new Set(activeWorkers.map((w) => w.dispatchId))
+    const remainingSlots = Math.min(MAX_WORKER_SHOW_FAILED, MAX_WORKER_SHOW_ACTIVE - activeWorkers.length)
+    const failedWorkers = remainingSlots > 0
+      ? workers
+          .filter((w) => {
+            if (selectedDispatchIds.has(w.dispatchId)) return false
+            return w.dispatchStatus === 'failed' || w.workerState === 'failed'
+          })
+          .slice(0, remainingSlots)
+      : []
+    const workersToShow = failedWorkers.length > 0 ? [...activeWorkers, ...failedWorkers] : activeWorkers
 
-    const workerShowResults = await mapWithConcurrency(activeWorkers, MAX_CONCURRENCY, async (w) => {
+    const workerShowResults = await mapWithConcurrency(workersToShow, MAX_CONCURRENCY, async (w) => {
       const res = await this.runner(['orchestration', 'worker-show', '--dispatch', w.dispatchId])
       if (!res.ok || !res.result || typeof res.result !== 'object') return null
       const rec = res.result as Record<string, unknown>

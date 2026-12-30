@@ -72,6 +72,12 @@ export function extractSessionIdFromRunId(runId: string): string | null {
   return isSessionRunId(runId) ? runId.slice(SESSION_RUN_PREFIX.length) : null
 }
 
+export function getGraphCoordinatorLinks(run: RunGraphResponse['run']): CoordinatorLinkDto[] {
+  if (run.coordinatorLinks && run.coordinatorLinks.length > 0) return run.coordinatorLinks
+  if (run.coordinatorLink?.sessionId) return [run.coordinatorLink]
+  return []
+}
+
 export function parseSpecMeta(spec: string | null | undefined, title: string | null | undefined, nativeRole?: string | null): SemanticMeta | null {
   return resolveSemanticMeta({ spec, title, nativeRole })
 }
@@ -1028,12 +1034,18 @@ const PREFLIGHT_STAGE_DETAILS = new Set([
   'preamble_undelivered',
 ])
 
+export type PreflightFailureReason =
+  | 'failed_preflight'
+  | 'preamble_not_delivered'
+  | 'setup_failed'
+  | 'worker_stopped_before_start'
+
 export function detectPreflightFailure(input: {
   worker?: RawWorker | null
   detail?: RawDispatchDetail | null
   workerDetail?: RawWorkerDetail | null
   hasExactSession: boolean
-}): { isPreflight: boolean; reason: string | null } {
+}): { isPreflight: boolean; reason: PreflightFailureReason | null } {
   const { worker, detail, workerDetail } = input
   const statusFields = [
     detail?.status,
@@ -1062,7 +1074,7 @@ export function detectPreflightFailure(input: {
     if (/setup did not finish before/i.test(text)) {
       return { isPreflight: true, reason: 'setup_failed' }
     }
-    if (/failed_preflight|preflight/i.test(text)) {
+    if (/failed_preflight|preflight[_\s-]?(?:fail(?:ed|ure)?|error|abort(?:ed)?|reject(?:ed)?)/i.test(text)) {
       return { isPreflight: true, reason: 'failed_preflight' }
     }
   }

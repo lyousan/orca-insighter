@@ -1028,7 +1028,7 @@ export class WorktreeSpaceCollector {
       force?: boolean
     }
   ): Promise<RetroCodeOutputDto> {
-    const maxPaths = Math.max(1, opts.maxPaths ?? 12)
+    const maxPaths = Math.max(1, opts.maxPaths ?? 6)
     const uniquePaths: string[] = []
     const seen = new Set<string>()
     for (const raw of workspacePaths) {

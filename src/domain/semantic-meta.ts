@@ -6,26 +6,36 @@
  */
 import type { SemanticMeta } from './model'
 
+const ROLE_ALTERNATION =
+  'Coordinator|Implementer|Reviewer|Fixer|Planner|Tester|Researcher|Explorer|Explore|Debugger|Architect|Writer|Verifier|Auditor'
+
 const ROLE_PATTERN =
   /\[(Coordinator|Implementer|Reviewer|Fixer|Planner|Tester|Researcher|Explorer|Explore|Debugger|Architect|Writer|Verifier|Lead|Coder|Auditor)(?:-R(\d+))?\]/i
 
-const PLAIN_ROLE_PATTERN =
-  /\b(Coordinator|Implementer|Reviewer|Fixer|Planner|Tester|Researcher|Explorer|Explore|Debugger|Architect|Writer|Verifier|Auditor)\b/i
+const PLAIN_ROLE_PATTERN = new RegExp(`\\b(${ROLE_ALTERNATION})\\b`, 'i')
 
-const SPEC_LEAD_ROLE_PATTERN =
-  /^(?:[#*\s\-•·]+)?(Coordinator|Implementer|Reviewer|Fixer|Planner|Tester|Researcher|Explorer|Explore|Debugger|Architect|Writer|Verifier|Auditor)\b/i
+const SPEC_LEAD_ROLE_PATTERN = new RegExp(
+  `^(?:[#*\\s\\-•·]+)?(${ROLE_ALTERNATION})\\b`,
+  'i'
+)
 
-const SPEC_SELF_ROLE_PATTERN =
-  /(?:你是|作为|You are (?:an? |the )?)(?:独立(?:只读)?\s*)?(Coordinator|Implementer|Reviewer|Fixer|Planner|Tester|Researcher|Explorer|Explore|Debugger|Architect|Writer|Verifier|Auditor)\b/i
+const SPEC_SELF_ROLE_PATTERN = new RegExp(
+  `(?:你是|作为|You are (?:an? |the )?)(?:独立(?:只读)?\\s*)?(${ROLE_ALTERNATION})\\b`,
+  'i'
+)
 
 const WORKFLOW_ORCA_PREFIX_PATTERN =
   /^\s*[$\/][a-z0-9_-]*workflow-orca\b/i
 
-const COORDINATOR_DISPATCH_ZH_PATTERN =
-  /(?:指?派|分配|安排|让|调度)\s*[^\s,，;；。:：]{0,24}\s*(?:为|作?为|做|当|担任|负责)\s*(?:Coordinator|Implementer|Reviewer|Fixer|Planner|Tester|Researcher|Explorer|Explore|Debugger|Architect|Writer|Verifier|Auditor)\b/i
+const COORDINATOR_DISPATCH_ZH_PATTERN = new RegExp(
+  `(?<!被)(?:指?派|分配|安排|让|调度)\\s*[^\\s,，;；。:：]{1,24}\\s*(?:为|作?为|做|当|担任|负责)\\s*(?:${ROLE_ALTERNATION})\\b`,
+  'i'
+)
 
-const COORDINATOR_DISPATCH_EN_PATTERN =
-  /\b(?:dispatch|assign|spawn|delegate|orchestrate|send)\s+(?:[a-z0-9_.-]+\s+){0,4}(?:as|to\s+be|for)\s+(?:Coordinator|Implementer|Reviewer|Fixer|Planner|Tester|Researcher|Explorer|Explore|Debugger|Architect|Writer|Verifier|Auditor)\b/i
+const COORDINATOR_DISPATCH_EN_PATTERN = new RegExp(
+  `\\b(?:dispatch|assign|spawn|delegate|orchestrate|send)\\s+(?:[a-z0-9_.-]+\\s+){0,4}(?:as|to\\s+be)\\s+(?:${ROLE_ALTERNATION})\\b`,
+  'i'
+)
 
 export function isCoordinatorDispatchTitle(title: string): boolean {
   if (!title) return false

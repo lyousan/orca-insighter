@@ -11,7 +11,7 @@ import type {
 } from '../protocol'
 import type { RunSnapshot } from '../worker/collectors/orca-cli'
 import type { RuntimeBindingsSnapshot } from '../worker/store/runtime-tracker'
-import { buildRunGraph, buildSessionLookup, isSessionRunId, resolveNormalizedParentId } from './join'
+import { buildRunGraph, buildSessionLookup, getGraphCoordinatorLinks, isSessionRunId, resolveNormalizedParentId } from './join'
 import { normalizeWorktreePath, type PricingEvalContext } from './metrics'
 import type { DispatchNode, LinkConfidence, ParsedSessionFile } from './model'
 import type { SessionLinkMeta } from './requests'
@@ -145,12 +145,7 @@ function collectCoordinatorLinksFromGraph(
 ): void {
   const runId = graph.run.runId
   if (isSessionRunId(runId)) return
-  const links =
-    graph.run.coordinatorLinks && graph.run.coordinatorLinks.length > 0
-      ? graph.run.coordinatorLinks
-      : graph.run.coordinatorLink?.sessionId
-        ? [graph.run.coordinatorLink]
-        : []
+  const links = getGraphCoordinatorLinks(graph.run)
   if (links.length === 0) return
   const tree = graph.tree
   const agentRole =

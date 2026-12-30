@@ -18,18 +18,17 @@ import {
 } from '../src/worker/retro-runner'
 import { RuntimeTracker } from '../src/worker/store/runtime-tracker'
 
-test('measureWindowChanges checks >6 workspace paths by default and honors maxPaths while deduplicating commit SHAs', async () => {
+test('measureWindowChanges defaults maxPaths to 6 and honors explicit maxPaths while deduplicating commit SHAs', async () => {
   const base = 1_700_600_000_000
   const nowMs = base + 120_000
   const paths = Array.from({ length: 8 }, (_, i) => `/repo/wt-${i + 1}`)
-  const checkedPaths: string[] = []
-
+  const defaultCheckedPaths: string[] = []
   const collector = new WorktreeSpaceCollector(async (_cmd, args) => {
     const cIdx = args.indexOf('-C')
     const ws = cIdx >= 0 ? args[cIdx + 1] : ''
     const joined = args.join(' ')
     if (joined.includes('rev-parse')) {
-      checkedPaths.push(ws)
+      defaultCheckedPaths.push(ws)
       return { ok: true, stdout: 'true\n' }
     }
     if (joined.includes('log')) {
@@ -44,15 +43,25 @@ test('measureWindowChanges checks >6 workspace paths by default and honors maxPa
     return { ok: true, stdout: '' }
   })
 
-  const res = await collector.measureWindowChanges(paths, {
+  const defaultRes = await collector.measureWindowChanges(paths, {
     sinceMs: base,
     untilMs: nowMs,
     includeUncommitted: false,
     attributionHint: 'worktree_window',
     force: true,
   })
+  assert.equal(defaultCheckedPaths.length, 6)
+  assert.equal(defaultRes.workspacesChecked, 6)
 
-  assert.equal(checkedPaths.length, 8)
+  const res = await collector.measureWindowChanges(paths, {
+    sinceMs: base,
+    untilMs: nowMs,
+    includeUncommitted: false,
+    attributionHint: 'worktree_window',
+    maxPaths: 8,
+    force: true,
+  })
+
   assert.equal(res.workspacesChecked, 8)
   assert.equal(res.commitsCount, 3)
   assert.equal(res.deduplicatedCommits, 1)
@@ -267,7 +276,7 @@ test('executeRetroQuery merges extraRepoPaths across run, session, and scope bra
   assert.equal(sessRetro.codeOutput.attribution, 'worktree_window')
   assert.deepEqual(sessRetro.subject.workspacePaths, [mainRepo, forkRepo])
 
-  // Run with 8 base worktrees + 6 extra repos must still include all 14 paths
+  // Run with 8 base worktrees + 6 extra repos keeps base cap at 6 and still checks all 6 extra repos (12 total)
   const manyWsGraph = {
     ...graph,
     tree: {
@@ -300,8 +309,8 @@ test('executeRetroQuery merges extraRepoPaths across run, session, and scope bra
       worktreeSpace: manyCollector,
     }
   )
-  assert.equal(manyRetro.subject.workspacePaths.length, 14)
-  assert.equal(seenMany.length, 14)
+  assert.equal(manyRetro.subject.workspacePaths.length, 12)
+  assert.equal(seenMany.length, 12)
   for (const ep of extraSix) {
     assert.ok(seenMany.includes(ep), `Expected extra repo ${ep} to be checked`)
   }
@@ -380,6 +389,7 @@ test('InsighterService.getRunDetail attaches codeOutput only when extraRepoPaths
     assert.equal(withExtra.codeOutput.deletions, 161)
     assert.equal(withExtra.codeOutput.attribution, 'worktree_window')
     assert.equal(withExtra.codeOutput.deduplicatedCommits, 1)
+    assert.equal(withExtra.codeOutput.tokensPer100Lines, null)
 
     // buildRunDetailResponse omits codeOutput when absent
     const fakeGraph = await svc.getRunGraph({ runId: 'run_d1', includeGraph: true })
@@ -514,6 +524,8 @@ test('MCP insight_run/insight_retro and CLI run/retro accept and forward extraRe
     })
     assert.equal(retroWithExtra.codeOutput.filesChanged, 19)
     assert.equal(retroWithExtra.codeOutput.attribution, 'worktree_window')
+    assert.equal(runWithExtra.codeOutput.tokensPer100Lines, Math.round((200_000 / (5968 + 161)) * 100))
+    assert.equal(runWithExtra.codeOutput.tokensPer100Lines, retroWithExtra.codeOutput.tokensPer100Lines)
     assert.equal(retroWithExtra.findings.some((f: { id: string }) => f.id === 'output_roi.zero_changes'), false)
 
     const cliRetro = await runCli(

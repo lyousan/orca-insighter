@@ -25,7 +25,7 @@ import {
   matchModelPricing,
   type PricingMatchResult,
 } from './pricing'
-import { dedupeSessionFilesBySession, isSessionRunId, resolveNormalizedParentId } from './join'
+import { dedupeSessionFilesBySession, getGraphCoordinatorLinks, isSessionRunId, resolveNormalizedParentId } from './join'
 export { dedupeSessionFilesBySession }
 import { renderRetroMarkdown } from './retro-markdown'
 import { resolveSessionSignals } from './retro-signals'
@@ -374,10 +374,7 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
     if (cl.sessionId) coordinatorSessionIds.add(cl.sessionId)
   }
   if (input.graph && !isSessionRunId(input.graph.run.runId)) {
-    if (input.graph.run.coordinatorLink?.sessionId) {
-      coordinatorSessionIds.add(input.graph.run.coordinatorLink.sessionId)
-    }
-    for (const cl of input.graph.run.coordinatorLinks ?? []) {
+    for (const cl of getGraphCoordinatorLinks(input.graph.run)) {
       if (cl.sessionId) coordinatorSessionIds.add(cl.sessionId)
     }
   }

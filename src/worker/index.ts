@@ -1833,9 +1833,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       const allFiles = getEffectiveFiles()
       const trackerSnapshot = tracker.snapshot()
       const resolvedLinks =
-        subjectType === 'scope' ||
-        subjectType === 'session' ||
-        (subjectType === 'run' && q.runId && !isSessionRunId(q.runId))
+        subjectType === 'scope' || subjectType === 'session' || Boolean(q.runId)
           ? await resolveWorkerSessionLinks(subjectType === 'scope' ? Boolean(q.force) : false)
           : null
       return executeRetroQuery(q, {

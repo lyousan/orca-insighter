@@ -12,6 +12,7 @@ import {
 } from '../domain/allocation'
 import {
   buildSessionSubagentGraph,
+  getGraphCoordinatorLinks,
   isSessionRunId,
 } from '../domain/join'
 import {
@@ -81,8 +82,7 @@ function collectCoordinatorSessionIds(
   const out = new Set<string>()
   const addFrom = (g: RunGraphResponse | null | undefined) => {
     if (!g || isSessionRunId(g.run.runId)) return
-    if (g.run.coordinatorLink?.sessionId) out.add(g.run.coordinatorLink.sessionId)
-    for (const cl of g.run.coordinatorLinks ?? []) {
+    for (const cl of getGraphCoordinatorLinks(g.run)) {
       if (cl.sessionId) out.add(cl.sessionId)
     }
   }
@@ -91,6 +91,31 @@ function collectCoordinatorSessionIds(
   }
   addFrom(extraGraph)
   return out
+}
+
+function buildCoordinatorSessionMetaMap(
+  files: readonly ParsedSessionFile[],
+  siblingRunGraphs: ReadonlyMap<string, RunGraphResponse> | undefined,
+  sessionLinks: ReadonlyMap<string, SessionLinkMeta>
+): Map<string, SemanticMeta> {
+  const coordSids = collectCoordinatorSessionIds(siblingRunGraphs)
+  const sessionMetaById = new Map<string, SemanticMeta>()
+  for (const f of files) {
+    const sid = f.session.sessionId
+    const link = sessionLinks.get(sid)
+    const isCoord =
+      coordSids.has(sid) ||
+      Boolean(f.session.coordinatedRunIds && f.session.coordinatedRunIds.length > 0) ||
+      Boolean(link && link.runId !== null && link.dispatchId === null && link.agentRole === 'coordinator')
+    if (!isCoord) continue
+    const resolved = resolveSemanticMeta({
+      title: f.session.title,
+      nativeRole: f.session.agentRole,
+      isCoordinator: true,
+    })
+    if (resolved) sessionMetaById.set(sid, resolved)
+  }
+  return sessionMetaById
 }
 
 function defaultMakeError(message: string, code: 'invalid_params' | 'not_found'): Error {
@@ -194,12 +219,7 @@ export async function executeRetroQuery(
     }
     walk(graph.tree)
     const confSet = new Set(confFilter)
-    const coordLinks =
-      graph.run.coordinatorLinks && graph.run.coordinatorLinks.length > 0
-        ? graph.run.coordinatorLinks
-        : graph.run.coordinatorLink?.sessionId
-          ? [graph.run.coordinatorLink]
-          : []
+    const coordLinks = getGraphCoordinatorLinks(graph.run)
     const rawCoordMeta = graph.tree.meta ?? graph.run.meta
     for (const cl of coordLinks) {
       if (!cl.sessionId || !confSet.has(cl.confidence)) continue
@@ -219,6 +239,15 @@ export async function executeRetroQuery(
     for (const f of matchedFiles) {
       const nw = normalizeWorktreePath(f.session.cwd)
       if (nw) wsSet.add(nw)
+    }
+    if (isSessionRunId(runId)) {
+      const coordMetaById = buildCoordinatorSessionMetaMap(matchedFiles, deps.siblingRunGraphs, deps.sessionLinks)
+      for (const [sid, coordMeta] of coordMetaById.entries()) {
+        const existing = metaBySid.get(sid)
+        if (!existing || !(existing.source === 'meta_comment' && existing.role)) {
+          metaBySid.set(sid, existing ? { ...existing, ...coordMeta } : coordMeta)
+        }
+      }
     }
 
     // I-04: Request-level allocation across overlapping/sibling Runs sharing any session (e.g. Coordinator across waves)
@@ -294,7 +323,7 @@ export async function executeRetroQuery(
       }
     }
 
-    const wsPaths = mergeWorkspacePathsWithExtra([...wsSet], extraRepos, 8)
+    const wsPaths = mergeWorkspacePathsWithExtra([...wsSet], extraRepos, 6)
     const endTs = graph.run.endedAt
     const codeOutput = await worktreeSpace.measureWindowChanges(wsPaths, {
       sinceMs: graph.run.startedAt,
@@ -377,24 +406,11 @@ export async function executeRetroQuery(
       force: Boolean(q.force),
     })
     const contextAnalyses = await deps.sampleContexts(matchedFiles, maxCtxSamples)
-    const coordSids = collectCoordinatorSessionIds(deps.siblingRunGraphs)
-    const sessionMetaById = new Map<string, SemanticMeta>()
-    for (const f of matchedFiles) {
-      const sid = f.session.sessionId
-      const link = deps.sessionLinks.get(sid)
-      const isCoord =
-        coordSids.has(sid) ||
-        Boolean(f.session.coordinatedRunIds && f.session.coordinatedRunIds.length > 0) ||
-        Boolean(link && link.runId !== null && link.dispatchId === null && link.agentRole === 'coordinator')
-      if (isCoord) {
-        const resolved = resolveSemanticMeta({
-          title: f.session.title,
-          nativeRole: f.session.agentRole,
-          isCoordinator: true,
-        })
-        if (resolved) sessionMetaById.set(sid, resolved)
-      }
-    }
+    const sessionMetaById = buildCoordinatorSessionMetaMap(
+      matchedFiles,
+      deps.siblingRunGraphs,
+      deps.sessionLinks
+    )
     return buildRetroReport({
       subjectType: 'session',
       subjectId: sessionId,
@@ -508,30 +524,11 @@ export async function executeRetroQuery(
     )
   }
 
-  const coordSids = collectCoordinatorSessionIds(deps.siblingRunGraphs)
-  const sessionMetaById = new Map<string, SemanticMeta>()
-  for (const f of filteredFiles) {
-    const sid = f.session.sessionId
-    const link = deps.sessionLinks.get(sid)
-    const isCoord =
-      coordSids.has(sid) ||
-      Boolean(f.session.coordinatedRunIds && f.session.coordinatedRunIds.length > 0) ||
-      Boolean(link && link.runId !== null && link.dispatchId === null && link.agentRole === 'coordinator')
-    if (isCoord) {
-      const resolved = resolveSemanticMeta({
-        title: f.session.title,
-        nativeRole: f.session.agentRole,
-        isCoordinator: true,
-      })
-      if (resolved) sessionMetaById.set(sid, resolved)
-    } else if (link?.agentRole) {
-      const resolved = resolveSemanticMeta({
-        title: f.session.title,
-        nativeRole: link.agentRole,
-      })
-      if (resolved) sessionMetaById.set(sid, resolved)
-    }
-  }
+  const sessionMetaById = buildCoordinatorSessionMetaMap(
+    filteredFiles,
+    deps.siblingRunGraphs,
+    deps.sessionLinks
+  )
 
   return buildRetroReport({
     subjectType: 'scope',

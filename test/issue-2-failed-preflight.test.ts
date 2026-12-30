@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildRunGraph, buildRunSummaries } from '../src/domain/join'
+import { buildRunGraph, buildRunSummaries, detectPreflightFailure } from '../src/domain/join'
 import type { ParsedSessionFile } from '../src/domain/model'
 import { renderRetroMarkdown } from '../src/domain/retro-markdown'
 import { buildRetroReport } from '../src/domain/retro'
 import { resolveSessionLinks } from '../src/domain/session-links'
-import type { RunSnapshot } from '../src/worker/collectors/orca-cli'
+import { OrcaCliCollector, type RunSnapshot } from '../src/worker/collectors/orca-cli'
 import { buildRunDetailResponse, buildSingleRunCoverage } from '../src/worker/link-resolver'
 import { RuntimeTracker } from '../src/worker/store/runtime-tracker'
 
@@ -684,4 +684,130 @@ test('buildRetroReport and renderRetroMarkdown report failedPreflight separately
   assert.deepEqual(cleanReport.subject.linkCounts, { exact: 1, inferred: 0, unlinked: 0 })
   assert.ok(!('failedPreflight' in cleanReport.subject.linkCounts))
   assert.ok(!renderRetroMarkdown(cleanReport).includes('failedPreflight='))
+})
+
+test('OrcaCliCollector.getRunSnapshot fetches worker-show lastError on failed workers and classifies preflight failure', async () => {
+  const baseTs = Date.parse('2026-12-30T06:00:00Z')
+  const startIso = new Date(baseTs).toISOString()
+  const endIso = new Date(baseTs + 30_000).toISOString()
+  const workerShowIds: string[] = []
+
+  const collector = new OrcaCliCollector(async (args) => {
+    if (args[1] === 'run-show') {
+      return { ok: true, result: { run: { id: 'run_ws_pf', objective: 'Worker-show failed error', created_at: startIso, updated_at: endIso } } }
+    }
+    if (args[1] === 'task-list') {
+      return {
+        ok: true,
+        result: {
+          tasks: [
+            { id: 't_pf_show', task_title: 'Failed preamble', status: 'failed', created_at: startIso, completed_at: endIso },
+            { id: 't_active', task_title: 'Active worker', status: 'in_progress', created_at: startIso },
+          ],
+        },
+      }
+    }
+    if (args[1] === 'gate-list') return { ok: true, result: { gates: [] } }
+    if (args[1] === 'worker-list') {
+      return {
+        ok: true,
+        result: {
+          workers: [
+            {
+              dispatchId: 'ctx_pf_show',
+              taskId: 't_pf_show',
+              runId: 'run_ws_pf',
+              workerState: 'stopped',
+              dispatchStatus: 'failed',
+              projection: { provider: { id: 'codex' }, workspace: { id: '/repo/pf' }, stage: { dispatch: 'failed', worker: 'stopped' } },
+            },
+            {
+              dispatchId: 'ctx_active',
+              taskId: 't_active',
+              runId: 'run_ws_pf',
+              workerState: 'working',
+              dispatchStatus: 'dispatched',
+              projection: { provider: { id: 'codex' }, workspace: { id: '/repo/pf' }, stage: { dispatch: 'dispatched', worker: 'working', activity: 'working' } },
+            },
+          ],
+          page: { hasMore: false, nextCursor: null },
+        },
+      }
+    }
+    if (args[1] === 'dispatch-show') {
+      const taskId = args[args.indexOf('--task') + 1]
+      const dispatchId = taskId === 't_pf_show' ? 'ctx_pf_show' : 'ctx_active'
+      return {
+        ok: true,
+        result: {
+          dispatch: {
+            id: dispatchId,
+            task_id: taskId,
+            run_id: 'run_ws_pf',
+            status: taskId === 't_pf_show' ? 'failed' : 'dispatched',
+            dispatched_at: startIso,
+            ...(taskId === 't_pf_show' ? { completed_at: endIso } : {}),
+          },
+        },
+      }
+    }
+    if (args[1] === 'worker-show') {
+      const dispatchId = args[args.indexOf('--dispatch') + 1]
+      workerShowIds.push(dispatchId)
+      if (dispatchId === 'ctx_pf_show') {
+        return {
+          ok: true,
+          result: {
+            state: 'stopped',
+            stage: 'preamble',
+            lastError: 'The dispatch preamble was not delivered to the worker session.',
+          },
+        }
+      }
+      return { ok: true, result: { state: 'working', stage: 'running', lastError: null } }
+    }
+    return { ok: true, result: {} }
+  })
+
+  const snap = await collector.getRunSnapshot('run_ws_pf', true)
+  assert.deepEqual(workerShowIds, ['ctx_active', 'ctx_pf_show'])
+  assert.equal(
+    snap.workerDetailsByDispatch.get('ctx_pf_show')?.lastError,
+    'The dispatch preamble was not delivered to the worker session.'
+  )
+
+  const graph = buildRunGraph(snap, [], emptyBindings(), 'all', baseTs + 40_000)
+  assertNoUndefined(graph)
+  assert.equal(graph.summary.failedPreflightCount, 1)
+  const pfDisp = graph.tree.children.find((c) => c.id === 'task:t_pf_show')?.children[0]
+  assert.ok(pfDisp)
+  assert.equal(pfDisp.status, 'failed_preflight')
+  assert.equal(pfDisp.failedPreflight, true)
+  assert.equal(pfDisp.waitMs, 0)
+})
+
+test('detectPreflightFailure does not misclassify "preflight passed; build failed"', () => {
+  const res = detectPreflightFailure({
+    worker: {
+      dispatchId: 'ctx_build_fail',
+      taskId: 't_build_fail',
+      runId: 'run_build_fail',
+      workerState: 'stopped',
+      dispatchStatus: 'failed',
+      projection: { provider: { id: 'codex' }, workspace: { id: '/repo/bf' }, stage: { dispatch: 'failed', worker: 'stopped' } },
+    },
+    detail: {
+      id: 'ctx_build_fail',
+      task_id: 't_build_fail',
+      run_id: 'run_build_fail',
+      status: 'failed',
+      last_failure: 'preflight passed; build failed',
+    },
+    workerDetail: {
+      dispatchId: 'ctx_build_fail',
+      lastError: 'preflight passed; build failed',
+    },
+    hasExactSession: false,
+  })
+  assert.deepEqual(res, { isPreflight: false, reason: null })
 })
