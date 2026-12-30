@@ -833,7 +833,6 @@
       .agent-logo.codex { color: var(--c-codex); }
       .agent-logo.agy { color: var(--c-agy); }
       .agent-logo.pi { color: var(--c-pi); }
-      .branch-node-bot .agent-logo { width: 11px; height: 11px; }
 
       /* Borderless agent · model tag (zero outer border/box!) */
       .agent-tag {
@@ -1004,49 +1003,89 @@
       .branch-svg { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; display: block; }
       .branch-node {
         position: absolute;
-        width: 144px;
-        height: 44px;
-        padding: calc(4px * var(--bz, 1)) calc(6px * var(--bz, 1));
-        border-radius: calc(6px * var(--bz, 1));
-        border: 1px solid var(--border-strong);
+        width: 216px;
+        height: 82px;
+        padding: calc(7px * var(--bz, 1)) calc(9px * var(--bz, 1)) calc(6px * var(--bz, 1));
+        border-radius: calc(8px * var(--bz, 1));
+        border: calc(1px * var(--bz, 1)) solid var(--border-strong);
+        border-left: calc(3.5px * var(--bz, 1)) solid var(--border-strong);
         background: var(--surface-elev);
         display: flex;
         flex-direction: column;
         justify-content: space-between;
+        gap: calc(3px * var(--bz, 1));
         cursor: pointer;
-        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+        box-shadow: 0 calc(2px * var(--bz, 1)) calc(7px * var(--bz, 1)) rgba(0, 0, 0, 0.16);
+        transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
       }
       .branch-node:hover { border-color: var(--accent); background: var(--surface-hover); }
-      .branch-node.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+      .branch-node.selected { border-color: var(--accent); box-shadow: 0 0 0 calc(2px * var(--bz, 1)) var(--accent-soft), 0 calc(3px * var(--bz, 1)) calc(10px * var(--bz, 1)) rgba(0, 0, 0, 0.22); }
       .branch-node.kind-run { border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong)); }
-      .branch-node.edge-rework { border-left: calc(2.5px * var(--bz, 1)) solid var(--c-output); }
-      .branch-node.edge-subagent { border-left: calc(2.5px * var(--bz, 1)) solid var(--c-subagent); }
-      .branch-node.edge-dep { border-left: calc(2.5px * var(--bz, 1)) solid var(--c-wait); }
+      .branch-node.live-working {
+        border-color: color-mix(in srgb, var(--lvl-good) 62%, var(--border-strong));
+        border-left-color: var(--lvl-good);
+        background: color-mix(in srgb, var(--lvl-good) 7%, var(--surface-elev));
+        box-shadow: 0 0 0 calc(1px * var(--bz, 1)) color-mix(in srgb, var(--lvl-good) 24%, transparent), 0 calc(2px * var(--bz, 1)) calc(10px * var(--bz, 1)) color-mix(in srgb, var(--lvl-good) 14%, transparent);
+      }
+      .branch-node.live-waiting {
+        border-color: color-mix(in srgb, var(--lvl-warn) 56%, var(--border-strong));
+        border-left-color: var(--lvl-warn);
+        background: color-mix(in srgb, var(--lvl-warn) 6%, var(--surface-elev));
+      }
+      .branch-node.live-error {
+        border-color: color-mix(in srgb, var(--lvl-err) 58%, var(--border-strong));
+        border-left-color: var(--lvl-err);
+        background: color-mix(in srgb, var(--lvl-err) 6%, var(--surface-elev));
+      }
+      .branch-node.live-parked {
+        border-left-color: var(--subtle);
+        background: color-mix(in srgb, var(--bg) 32%, var(--surface-elev));
+      }
+      .branch-node.live-parked .branch-node-title { color: var(--muted); }
+      .branch-node.live-done {
+        border-left-color: color-mix(in srgb, var(--c-exact) 72%, var(--border-strong));
+      }
+      .branch-node.selected.live-working,
+      .branch-node.selected.live-waiting,
+      .branch-node.selected.live-error,
+      .branch-node.selected.live-parked,
+      .branch-node.selected.live-done {
+        border-color: var(--accent);
+      }
+      .branch-node.edge-rework { border-top: calc(1.5px * var(--bz, 1)) dashed color-mix(in srgb, var(--c-output) 75%, transparent); }
+      .branch-node.edge-subagent { border-top: calc(1.5px * var(--bz, 1)) solid color-mix(in srgb, var(--c-subagent) 70%, transparent); }
+      .branch-node.edge-dep { border-top: calc(1.5px * var(--bz, 1)) dotted color-mix(in srgb, var(--c-wait) 80%, transparent); }
       .branch-node-top { display: flex; align-items: center; gap: calc(4px * var(--bz, 1)); min-width: 0; }
-      .branch-node-title { font-size: calc(9.5px * var(--bz, 1)); font-weight: 600; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
-      .branch-node-bot { display: flex; align-items: center; justify-content: space-between; gap: calc(4px * var(--bz, 1)); font-size: calc(9px * var(--bz, 1)); color: var(--subtle); min-width: 0; }
-      .branch-node-action { font-size: calc(8px * var(--bz, 1)); line-height: 1.2; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-      .branch-node.live-working { border-color: color-mix(in srgb, var(--lvl-good) 65%, var(--border-strong)); background: color-mix(in srgb, var(--lvl-good) 6%, var(--surface-elev)); }
-      .branch-node.live-waiting { border-color: color-mix(in srgb, var(--lvl-warn) 55%, var(--border-strong)); }
-      .branch-node.live-parked { opacity: 0.86; }
-      .branch-node.live-error { border-color: color-mix(in srgb, var(--lvl-err) 55%, var(--border-strong)); }
+      .branch-node-top-left { display: inline-flex; align-items: center; gap: calc(3.5px * var(--bz, 1)); min-width: 0; flex: 1; overflow: hidden; }
+      .branch-node-title { font-size: calc(11px * var(--bz, 1)); font-weight: 600; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fg); min-width: 0; }
+      .branch-node-action { font-size: calc(8.8px * var(--bz, 1)); line-height: 1.25; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; min-height: calc(11px * var(--bz, 1)); }
+      .branch-node.live-working .branch-node-action { color: color-mix(in srgb, var(--lvl-good) 85%, var(--fg)); }
+      .branch-node.live-waiting .branch-node-action { color: var(--lvl-warn); }
+      .branch-node.live-error .branch-node-action { color: var(--lvl-err); }
+      .branch-node-bot { display: flex; align-items: center; justify-content: space-between; gap: calc(5px * var(--bz, 1)); padding-top: calc(3.5px * var(--bz, 1)); border-top: calc(1px * var(--bz, 1)) solid color-mix(in srgb, var(--border) 75%, transparent); font-size: calc(9px * var(--bz, 1)); color: var(--subtle); min-width: 0; }
+      .branch-node-metrics { display: inline-flex; align-items: center; gap: calc(4px * var(--bz, 1)); flex: 0 0 auto; font-size: calc(8.5px * var(--bz, 1)); line-height: 1.2; white-space: nowrap; }
+      .branch-node .root-lane-tag { font-size: calc(9.5px * var(--bz, 1)); line-height: 1; }
       .branch-node .live-dot { width: calc(7px * var(--bz, 1)); height: calc(7px * var(--bz, 1)); }
-      .branch-node .live-badge { font-size: calc(7.5px * var(--bz, 1)); padding: 0 calc(4px * var(--bz, 1)); line-height: calc(13px * var(--bz, 1)); }
+      .branch-node .live-badge { font-size: calc(7.8px * var(--bz, 1)); padding: 0 calc(4.5px * var(--bz, 1)); line-height: calc(13.5px * var(--bz, 1)); border-width: calc(1px * var(--bz, 1)); }
       .branch-node .status-dot { width: calc(6px * var(--bz, 1)); height: calc(6px * var(--bz, 1)); }
       .branch-node .conf-dot { width: calc(6px * var(--bz, 1)); height: calc(6px * var(--bz, 1)); }
-      .branch-node .agent-logo { width: calc(11px * var(--bz, 1)); height: calc(11px * var(--bz, 1)); }
+      .branch-node .agent-tag { font-size: calc(9px * var(--bz, 1)); gap: calc(3.5px * var(--bz, 1)); max-width: calc(114px * var(--bz, 1)); line-height: 1.2; }
+      .branch-node .agent-tag-name,
+      .branch-node .agent-tag-model { font-size: inherit; }
+      .branch-node .agent-logo,
+      .branch-node-bot .agent-logo { width: calc(11px * var(--bz, 1)); height: calc(11px * var(--bz, 1)); }
       .branch-node .agent-logo svg { width: 100%; height: 100%; }
-      .branch-node .role-tag { font-size: calc(8.5px * var(--bz, 1)); max-width: calc(68px * var(--bz, 1)); padding: 0 calc(4px * var(--bz, 1)); }
-      .branch-node .meta-tag, .branch-node .seq-tag { font-size: calc(8.5px * var(--bz, 1)); }
+      .branch-node .role-tag { font-size: calc(8.2px * var(--bz, 1)); max-width: calc(68px * var(--bz, 1)); padding: 0 calc(4px * var(--bz, 1)); border-radius: calc(3px * var(--bz, 1)); line-height: calc(13px * var(--bz, 1)); }
+      .branch-node .meta-tag,
+      .branch-node .seq-tag { font-size: calc(8.2px * var(--bz, 1)); padding: 0 calc(3px * var(--bz, 1)); border-radius: calc(3px * var(--bz, 1)); line-height: calc(13px * var(--bz, 1)); }
+      .branch-node .rework-pill,
+      .branch-node .rel-pill { font-size: calc(7.8px * var(--bz, 1)); padding: 0 calc(3.5px * var(--bz, 1)); border-radius: calc(3px * var(--bz, 1)); line-height: calc(13px * var(--bz, 1)); }
 
-      /* Live Status Beacon, Swarm Flow Arcs & Activity Ticker */
+      /* Live Status Beacon, Reused-Edge Flow Dots & Activity Ticker */
       @keyframes live-pulse {
         0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--lvl-good) 52%, transparent); }
         70% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--lvl-good) 0%, transparent); }
         100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--lvl-good) 0%, transparent); }
-      }
-      @keyframes flow-march {
-        to { stroke-dashoffset: -24; }
       }
       .live-dot {
         display: inline-block;
@@ -1076,6 +1115,7 @@
       .live-badge.working { background: color-mix(in srgb, var(--lvl-good) 15%, transparent); color: var(--lvl-good); border-color: color-mix(in srgb, var(--lvl-good) 32%, transparent); }
       .live-badge.waiting { background: color-mix(in srgb, var(--lvl-warn) 15%, transparent); color: var(--lvl-warn); border-color: color-mix(in srgb, var(--lvl-warn) 32%, transparent); }
       .live-badge.parked { background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--muted); border-color: var(--border); }
+      .live-badge.done { background: color-mix(in srgb, var(--c-exact) 12%, transparent); color: var(--c-exact); border-color: color-mix(in srgb, var(--c-exact) 25%, transparent); }
       .live-badge.error { background: color-mix(in srgb, var(--lvl-err) 15%, transparent); color: var(--lvl-err); border-color: color-mix(in srgb, var(--lvl-err) 32%, transparent); }
 
       .branch-live-bar {
@@ -1091,8 +1131,10 @@
         background: color-mix(in srgb, var(--fg) 2.5%, var(--bg));
         font-size: 10.5px;
       }
-      .branch-live-counts { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--muted); }
-      .branch-live-stat { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+      .branch-live-counts { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--muted); }
+      .branch-live-stat { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; padding: 1px 5px; border-radius: 999px; border: 1px solid transparent; background: transparent; color: inherit; font: inherit; }
+      .branch-live-stat.is-jump { cursor: pointer; border-color: color-mix(in srgb, var(--border) 80%, transparent); background: var(--bg); transition: border-color 120ms ease, background-color 120ms ease; }
+      .branch-live-stat.is-jump:hover { border-color: var(--accent); background: var(--surface-hover); }
       .branch-live-stat.working { color: var(--fg); font-weight: 600; }
       .branch-live-stat.waiting { color: var(--lvl-warn); font-weight: 500; }
       .branch-live-stat.error { color: var(--lvl-err); font-weight: 600; }
@@ -1115,52 +1157,43 @@
       .branch-flow-toggle:hover { border-color: var(--border-strong); color: var(--fg); }
       .branch-flow-toggle.active { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: var(--accent-soft); color: var(--fg); font-weight: 600; }
 
-      .branch-flow-path {
-        fill: none;
-        stroke: var(--accent);
-        stroke-width: 1.5;
-        opacity: 0.62;
-        transition: opacity 120ms ease, stroke-width 120ms ease;
+      .branch-edge-line {
+        transition: stroke 120ms ease, stroke-width 120ms ease, opacity 120ms ease;
       }
-      .branch-flow-path.is-active {
+      .branch-edge-line.has-active-flow {
         stroke: var(--lvl-good);
         stroke-width: 1.9;
-        stroke-dasharray: 6 5;
         opacity: 0.92;
-        animation: flow-march 1.1s linear infinite;
       }
-      .branch-flow-path.is-hot {
+      .branch-edge-line.is-dimmed {
+        opacity: 0.24;
+      }
+      .branch-edge-line.is-hot {
         stroke: var(--accent);
-        stroke-width: 2.3;
+        stroke-width: 2.4;
         opacity: 1;
       }
-      .branch-flow-badge {
-        position: absolute;
-        transform: translate(-50%, -50%);
-        padding: calc(1px * var(--bz, 1)) calc(5px * var(--bz, 1));
-        border-radius: 999px;
-        border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
-        background: var(--surface-elev);
-        color: var(--fg);
-        font-size: calc(8.5px * var(--bz, 1));
-        font-weight: 600;
-        line-height: 1.3;
-        white-space: nowrap;
+      .branch-edge-hit {
+        pointer-events: stroke;
         cursor: pointer;
-        z-index: 4;
-        user-select: none;
       }
-      .branch-flow-badge.is-active {
-        border-color: color-mix(in srgb, var(--lvl-good) 58%, var(--border));
-        color: var(--lvl-good);
+      .branch-flow-packet { pointer-events: none; }
+      .branch-flow-packet .flow-dot-halo { fill: var(--lvl-good); opacity: 0.24; }
+      .branch-flow-packet .flow-dot-core { fill: var(--lvl-good); stroke: var(--bg); stroke-width: 1; }
+      .branch-flow-packet.is-idle .flow-dot-halo { fill: var(--accent); opacity: 0.2; }
+      .branch-flow-packet.is-idle .flow-dot-core { fill: var(--accent); }
+      .branch-flow-packet.is-hot .flow-dot-halo { fill: var(--accent); opacity: 0.34; }
+      .branch-flow-packet.is-hot .flow-dot-core { fill: var(--accent); stroke: var(--bg); stroke-width: 1.1; }
+      .bl-flow-dot {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        vertical-align: middle;
+        margin-right: 4px;
+        background: var(--lvl-good);
+        box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--lvl-good) 26%, transparent);
       }
-      .branch-flow-badge:hover, .branch-flow-badge.is-hot {
-        border-color: var(--accent);
-        background: var(--accent-soft);
-        color: var(--fg);
-        z-index: 5;
-      }
-      .bl-line.handoff { border-top-style: dashed; border-top-color: var(--lvl-good); }
 
       .branch-flow-ticker {
         margin-top: 6px;
@@ -1206,6 +1239,9 @@
       .branch-ticker-row:last-child { border-bottom: 0; }
       .branch-ticker-row:hover, .branch-ticker-row.is-hot { background: var(--surface-hover); }
       .branch-ticker-ts { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9.5px; color: var(--subtle); flex: 0 0 auto; }
+      .branch-ticker-kind { font-size: 8.5px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--accent); flex: 0 0 auto; white-space: nowrap; }
+      .branch-ticker-kind.rework, .branch-ticker-kind.retry { background: color-mix(in srgb, var(--c-output) 15%, transparent); color: var(--c-output); }
+      .branch-ticker-kind.message { background: color-mix(in srgb, var(--c-subagent) 15%, transparent); color: var(--c-subagent); }
       .branch-ticker-route { font-weight: 600; color: var(--fg); white-space: nowrap; flex: 0 0 auto; }
       .branch-ticker-done { font-size: 8.5px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--lvl-good) 14%, transparent); color: var(--lvl-good); flex: 0 0 auto; }
       .branch-ticker-sum { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
@@ -1428,22 +1464,40 @@
       .tl-ov-stats { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10px; color: var(--muted); flex-wrap: wrap; }
       .tl-ov-svg { width: 100%; height: 18px; display: block; border-radius: 3px; background: color-mix(in srgb, var(--fg) 5%, transparent); }
 
-      .flow-main-grid {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        gap: 7px;
-        align-items: start;
+      .flow-tab-card { gap: 8px; }
+      .flow-card-tabs {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        border-bottom: 1px solid var(--border);
+        margin: 0 -1px 1px;
         min-width: 0;
       }
-      @media (min-width: 960px) {
-        .flow-main-grid {
-          grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
-          gap: 14px;
-        }
-        .flow-main-grid.no-breakdown > .tree-card,
-        .flow-main-grid:has(> #flow-breakdown-card.hidden) > .tree-card {
-          grid-column: 1 / -1;
-        }
+      .flow-card-tab {
+        border: 0;
+        border-bottom: 2px solid transparent;
+        background: transparent;
+        color: var(--muted);
+        font: inherit;
+        font-size: 11px;
+        font-weight: 500;
+        padding: 3px 9px 6px;
+        margin-bottom: -1px;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: color 120ms ease, border-color 120ms ease;
+      }
+      .flow-card-tab:hover { color: var(--fg); }
+      .flow-card-tab.active {
+        color: var(--fg);
+        font-weight: 600;
+        border-bottom-color: var(--accent);
+      }
+      .flow-tab-panel {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        min-width: 0;
       }
 
       .tl-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 5px; flex-wrap: wrap; }
@@ -1955,7 +2009,7 @@
         .collapsible, .dir-chev, .sub-chev, .req-card, .sess-card, .ov-card, .drawer, .drawer-backdrop {
           transition: none !important;
         }
-        .req-card.is-new, .live-dot.working, .branch-flow-path.is-active { animation: none !important; }
+        .req-card.is-new, .live-dot.working, .branch-flow-packet { animation: none !important; }
       }
     </style>
   </head>
@@ -2429,77 +2483,78 @@
           </div>
         </div>
 
-        <!-- Tab 2: Flow (Merged Tree + Timeline with shared filters & retrospective) -->
+        <!-- Tab 2: Flow (Merged Tree + Timeline + Breakdown tab card) -->
         <section id="view-flow" class="hidden" style="display:flex;flex-direction:column;gap:7px;min-width:0;">
-          <div id="flow-main-grid" class="flow-main-grid no-breakdown">
-            <div class="card tree-card">
-            <div class="flow-toolbar">
-              <div class="flow-toolbar-row">
-                <div class="dim-tabs" role="group" data-i18n-aria="orchViewAria" aria-label="编排视图">
-                  <button class="dim-btn active" data-orchview="dir" type="button" data-i18n="viewDir">目录树</button>
-                  <button class="dim-btn" data-orchview="branch" type="button" data-i18n="viewBranch">分支图</button>
-                  <button class="dim-btn" data-orchview="feed" type="button" data-i18n="viewFeed">时间流</button>
-                  <button class="dim-btn" data-orchview="gantt" type="button" data-i18n="viewGantt">甘特图</button>
-                </div>
-                <div id="tree-dir-actions" class="tree-toolbar-actions">
-                  <button id="btn-tree-expand" class="btn-xs" type="button" data-i18n="btnExpand">展开</button>
-                  <button id="btn-tree-collapse" class="btn-xs" type="button" data-i18n="btnCollapse">收起</button>
-                </div>
-                <div id="tree-branch-actions" class="tree-toolbar-actions hidden">
-                  <button id="btn-branch-out" class="btn-xs" type="button" data-i18n-aria="branchZoomOut" aria-label="缩小">−</button>
-                  <span id="branch-zoom-pct" class="branch-zoom-pct num">100%</span>
-                  <button id="btn-branch-in" class="btn-xs" type="button" data-i18n-aria="branchZoomIn" aria-label="放大">+</button>
-                  <button id="btn-branch-fit" class="btn-xs" type="button" data-i18n="btnFit">适配</button>
-                  <button id="btn-branch-expand" class="btn-xs" type="button" data-i18n="btnExpand">展开</button>
-                </div>
-                <div id="tl-gantt-actions" class="tree-toolbar-actions hidden">
-                  <button id="btn-gantt-out" class="btn-xs" type="button" data-i18n-aria="ganttZoomOut" aria-label="缩小时间轴">−</button>
-                  <span id="gantt-zoom-pct" class="branch-zoom-pct num">100%</span>
-                  <button id="btn-gantt-in" class="btn-xs" type="button" data-i18n-aria="ganttZoomIn" aria-label="放大时间轴">+</button>
-                  <button id="btn-gantt-reset" class="btn-xs" type="button" data-i18n="btnFit">适配</button>
+          <div id="flow-tab-card" class="card tree-card flow-tab-card">
+            <div class="flow-card-tabs" role="tablist" data-i18n-aria="flowCardTabAria" aria-label="编排内容">
+              <button class="flow-card-tab active" data-flowtab="chart" role="tab" aria-selected="true" type="button" data-i18n="flowTabChart">图表</button>
+              <button id="flow-tab-breakdown" class="flow-card-tab" data-flowtab="breakdown" role="tab" aria-selected="false" type="button" data-i18n="flowTabBreakdown">维度拆解</button>
+            </div>
+            <div id="flow-chart-panel" class="flow-tab-panel" role="tabpanel">
+              <div class="flow-toolbar">
+                <div class="flow-toolbar-row">
+                  <div class="dim-tabs" role="group" data-i18n-aria="orchViewAria" aria-label="编排视图">
+                    <button class="dim-btn active" data-orchview="dir" type="button" data-i18n="viewDir">目录树</button>
+                    <button class="dim-btn" data-orchview="branch" type="button" data-i18n="viewBranch">分支图</button>
+                    <button class="dim-btn" data-orchview="feed" type="button" data-i18n="viewFeed">时间流</button>
+                    <button class="dim-btn" data-orchview="gantt" type="button" data-i18n="viewGantt">甘特图</button>
+                  </div>
+                  <div id="tree-dir-actions" class="tree-toolbar-actions">
+                    <button id="btn-tree-expand" class="btn-xs" type="button" data-i18n="btnExpand">展开</button>
+                    <button id="btn-tree-collapse" class="btn-xs" type="button" data-i18n="btnCollapse">收起</button>
+                  </div>
+                  <div id="tree-branch-actions" class="tree-toolbar-actions hidden">
+                    <button id="btn-branch-out" class="btn-xs" type="button" data-i18n-aria="branchZoomOut" aria-label="缩小">−</button>
+                    <span id="branch-zoom-pct" class="branch-zoom-pct num">100%</span>
+                    <button id="btn-branch-in" class="btn-xs" type="button" data-i18n-aria="branchZoomIn" aria-label="放大">+</button>
+                    <button id="btn-branch-fit" class="btn-xs" type="button" data-i18n="branchCamOverview">全貌</button>
+                    <button id="btn-branch-expand" class="btn-xs" type="button" data-i18n="branchFoldAll">折叠</button>
+                  </div>
+                  <div id="tl-gantt-actions" class="tree-toolbar-actions hidden">
+                    <button id="btn-gantt-out" class="btn-xs" type="button" data-i18n-aria="ganttZoomOut" aria-label="缩小时间轴">−</button>
+                    <span id="gantt-zoom-pct" class="branch-zoom-pct num">100%</span>
+                    <button id="btn-gantt-in" class="btn-xs" type="button" data-i18n-aria="ganttZoomIn" aria-label="放大时间轴">+</button>
+                    <button id="btn-gantt-reset" class="btn-xs" type="button" data-i18n="btnFit">适配</button>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div id="flow-tree-pane">
-              <div id="branch-live-bar" class="branch-live-bar num hidden">
-                <div id="branch-live-counts" class="branch-live-counts"></div>
-                <button id="btn-branch-flow" class="branch-flow-toggle active hidden" type="button" data-i18n-title="branchFlowToggleTitle" title="显示或隐藏 Agent 间流转连线"></button>
-              </div>
-              <div id="tree-root"></div>
-              <div id="branch-flow-ticker" class="branch-flow-ticker hidden">
-                <div id="branch-ticker-head" class="branch-ticker-head">
-                  <span id="branch-ticker-title"></span>
-                  <span id="branch-ticker-chev" class="dir-chev open">▸</span>
+              <div id="flow-tree-pane">
+                <div id="branch-live-bar" class="branch-live-bar num hidden">
+                  <div id="branch-live-counts" class="branch-live-counts"></div>
+                  <button id="btn-branch-flow" class="branch-flow-toggle active hidden" type="button" data-i18n-title="branchFlowToggleTitle" title="切换显示关系线上的流向圆点动画"></button>
                 </div>
-                <div id="branch-ticker-list" class="branch-ticker-list"></div>
+                <div id="tree-root"></div>
+                <div id="branch-flow-ticker" class="branch-flow-ticker hidden">
+                  <div id="branch-ticker-head" class="branch-ticker-head">
+                    <span id="branch-ticker-title"></span>
+                    <span id="branch-ticker-chev" class="dir-chev open">▸</span>
+                  </div>
+                  <div id="branch-ticker-list" class="branch-ticker-list"></div>
+                </div>
+                <div id="branch-legend" class="branch-legend hidden">
+                  <span><span class="bl-line"></span><span data-i18n="legContains">包含</span></span>
+                  <span><span class="bl-line rework"></span><span data-i18n="legRework">返修/重试</span></span>
+                  <span><span class="bl-line subagent"></span><span data-i18n="legSubagent">子代理</span></span>
+                  <span><span class="bl-line dep"></span><span data-i18n="legDep">依赖</span></span>
+                  <span id="leg-handoff-wrap" class="hidden"><span class="bl-flow-dot"></span><span data-i18n="legHandoff">流向</span></span>
+                  <span style="margin-left:auto;" data-i18n="legBranchHint">拖动平移 · 捏合 / Ctrl+滚轮缩放</span>
+                </div>
               </div>
-              <div id="branch-legend" class="branch-legend hidden">
-                <span><span class="bl-line"></span><span data-i18n="legContains">包含</span></span>
-                <span><span class="bl-line rework"></span><span data-i18n="legRework">返修/重试</span></span>
-                <span><span class="bl-line subagent"></span><span data-i18n="legSubagent">子代理</span></span>
-                <span><span class="bl-line dep"></span><span data-i18n="legDep">依赖</span></span>
-                <span id="leg-handoff-wrap" class="hidden"><span class="bl-line handoff"></span><span data-i18n="legHandoff">流转/交接</span></span>
-                <span style="margin-left:auto;" data-i18n="legBranchHint">拖动 / 双指自由滑动 · 捏合缩放</span>
-              </div>
-            </div>
 
-            <div id="flow-tl-pane" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
-              <div id="tl-container"></div>
-              <div class="tl-legend">
-                <span><span class="dot" style="background:var(--c-active)"></span> <span data-i18n="legActive">工作中</span></span>
-                <span><span class="dot" style="background:var(--c-subagent)"></span> <span data-i18n="legSubagentActive">子代理工作</span></span>
-                <span><span class="dot" style="background:var(--c-wait)"></span> <span data-i18n="legWait">等待/排队（斜纹）</span></span>
-                <span id="tl-gantt-hint" class="hidden" data-i18n="legGanttHint">捏合 / Ctrl+滚轮缩放 · 拖动平移</span>
-                <span data-i18n="legClickDetail">点击查看详情</span>
+              <div id="flow-tl-pane" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
+                <div id="tl-container"></div>
+                <div class="tl-legend">
+                  <span><span class="dot" style="background:var(--c-active)"></span> <span data-i18n="legActive">工作中</span></span>
+                  <span><span class="dot" style="background:var(--c-subagent)"></span> <span data-i18n="legSubagentActive">子代理工作</span></span>
+                  <span><span class="dot" style="background:var(--c-wait)"></span> <span data-i18n="legWait">等待/排队（斜纹）</span></span>
+                  <span id="tl-gantt-hint" class="hidden" data-i18n="legGanttHint">捏合 / Ctrl+滚轮缩放 · 拖动平移</span>
+                  <span data-i18n="legClickDetail">点击查看详情</span>
+                </div>
               </div>
             </div>
-            </div>
-            <div id="flow-breakdown-card" class="card flow-breakdown-card hidden">
-              <div class="card-head" style="flex-direction:column;align-items:stretch;gap:4px;">
-                <span class="card-title" data-i18n="retroBreakdownTitle">动态维度拆解</span>
-                <div id="flow-retro-dim-tabs" class="retro-dim-scroll" role="group" data-i18n-aria="retroDimAria" aria-label="复盘维度"></div>
-              </div>
+            <div id="flow-breakdown-panel" class="flow-tab-panel hidden" role="tabpanel">
+              <div id="flow-retro-dim-tabs" class="retro-dim-scroll" role="group" data-i18n-aria="retroDimAria" aria-label="复盘维度"></div>
               <div id="flow-retro-dim-list" class="rank-list"></div>
             </div>
           </div>
@@ -2948,12 +3003,23 @@
           branchZoomIn: '放大',
           ganttZoomOut: '缩小时间轴',
           ganttZoomIn: '放大时间轴',
+          flowCardTabAria: '编排内容',
+          flowTabChart: '图表',
+          flowTabBreakdown: '维度拆解',
+          branchCamFocus: '当前',
+          branchCamFocusTitle: '聚焦到当前运行节点',
+          branchCamOverview: '全貌',
+          branchCamOverviewTitle: '适配显示完整分支图',
+          branchFoldAll: '折叠',
+          branchFoldAllTitle: '折叠全部节点',
+          branchExpandAll: '展开',
+          branchExpandAllTitle: '展开所有节点',
           legContains: '包含',
           legRework: '返修/重试',
           legSubagent: '子代理',
           legDep: '依赖',
-          legHandoff: '流转/交接',
-          legBranchHint: '拖动 / 双指自由滑动 · 捏合缩放',
+          legHandoff: '流向',
+          legBranchHint: '拖动平移 · 捏合 / Ctrl+滚轮缩放',
           liveWorking: '{count} 运行中',
           liveWaiting: '{count} 等待',
           liveParked: '{count} 待命',
@@ -2962,10 +3028,18 @@
           liveBadgeWorking: '运行中',
           liveBadgeWaiting: '等待',
           liveBadgeParked: '待命',
+          liveBadgeDone: '完成',
           liveBadgeError: '错误',
-          branchFlowToggle: '流转连线',
-          branchFlowToggleCount: '流转连线 ({count})',
-          branchFlowToggleTitle: '切换显示 Agent 间消息与交接流转连线',
+          liveStatJumpTitle: '点击跳转并切换聚焦节点',
+          flowKindHandoff: '交接',
+          flowKindMessage: '消息',
+          flowKindRework: '返修',
+          flowKindRetry: '重试',
+          branchNodeLastOut: '→ 交给 {to}: {sum}',
+          branchNodeLastIn: '← 来自 {from}: {sum}',
+          branchFlowToggle: '流向动画',
+          branchFlowToggleCount: '流向 ({count})',
+          branchFlowToggleTitle: '切换显示关系线上的流向圆点动画',
           branchTickerTitle: '最近流转 ({count})',
           branchFlowTooltipCount: '{count} 次交接',
           branchFlowDoneTag: '完成',
@@ -3559,12 +3633,23 @@
           branchZoomIn: 'Zoom in',
           ganttZoomOut: 'Zoom out timeline',
           ganttZoomIn: 'Zoom in timeline',
+          flowCardTabAria: 'Flow content',
+          flowTabChart: 'Charts',
+          flowTabBreakdown: 'Breakdowns',
+          branchCamFocus: 'Current',
+          branchCamFocusTitle: 'Focus on active node',
+          branchCamOverview: 'Overview',
+          branchCamOverviewTitle: 'Fit entire graph in view',
+          branchFoldAll: 'Collapse',
+          branchFoldAllTitle: 'Collapse all nodes',
+          branchExpandAll: 'Expand',
+          branchExpandAllTitle: 'Expand all nodes',
           legContains: 'Contains',
           legRework: 'Rework/Retry',
           legSubagent: 'Subagent',
           legDep: 'Dep',
-          legHandoff: 'Handoff',
-          legBranchHint: 'Drag / scroll to pan · Pinch to zoom',
+          legHandoff: 'Flow',
+          legBranchHint: 'Drag to pan · Pinch / Ctrl+wheel zoom',
           liveWorking: '{count} working',
           liveWaiting: '{count} waiting',
           liveParked: '{count} standby',
@@ -3573,10 +3658,18 @@
           liveBadgeWorking: 'Running',
           liveBadgeWaiting: 'Waiting',
           liveBadgeParked: 'Standby',
+          liveBadgeDone: 'Done',
           liveBadgeError: 'Error',
+          liveStatJumpTitle: 'Click to focus matching nodes',
+          flowKindHandoff: 'Handoff',
+          flowKindMessage: 'Message',
+          flowKindRework: 'Rework',
+          flowKindRetry: 'Retry',
+          branchNodeLastOut: '→ to {to}: {sum}',
+          branchNodeLastIn: '← from {from}: {sum}',
           branchFlowToggle: 'Flow',
           branchFlowToggleCount: 'Flow ({count})',
-          branchFlowToggleTitle: 'Toggle inter-agent handoff & message flow arcs',
+          branchFlowToggleTitle: 'Toggle moving flow direction dots along relation lines',
           branchTickerTitle: 'Recent Flow ({count})',
           branchFlowTooltipCount: '{count} handoffs',
           branchFlowDoneTag: 'done',
@@ -4051,10 +4144,14 @@
         branchCollapsed: new Set(),
         treeView: 'dir',
         flowMode: 'tree',
+        flowCardTab: 'chart',
         branchZoom: 1,
         branchTx: 0,
         branchTy: 0,
-        branchAutoFit: true,
+        branchCameraMode: 'focus',
+        branchFocusCursor: 0,
+        branchHoverNodeId: null,
+        branchHoverEdge: null,
         branchShowFlow: true,
         branchHighlightEdge: null,
         dispToTopoId: new Map(),
@@ -5276,7 +5373,7 @@
           `<div class="tm-tt-top"><span class="dot" style="background:${info.color}"></span><span>${escHtml(info.title)}</span>` +
             (info.badge ? `<span class="badge" style="font-size:8.5px;padding:0 4px;">${escHtml(info.badge)}</span>` : '') +
             `</div>`,
-          `<div class="tm-tt-val num">${escHtml(info.valueText)} <span style="font-weight:500;color:var(--muted);">(${escHtml(info.shareText)})</span></div>`,
+          `<div class="tm-tt-val num">${escHtml(info.valueText)}${info.shareText ? ` <span style="font-weight:500;color:var(--muted);">(${escHtml(info.shareText)})</span>` : ''}</div>`,
         ]
         if (info.diffStats && (info.diffStats.insertions > 0 || info.diffStats.deletions > 0)) {
           parts.push(`<div class="tm-tt-diff num"><span class="diff-add">+${info.diffStats.insertions}</span> / <span class="diff-del">-${info.diffStats.deletions}</span></div>`)
@@ -5795,7 +5892,11 @@
         state.branchCollapsed.clear()
         state.branchTx = 0
         state.branchTy = 0
-        state.branchAutoFit = true
+        state.branchCameraMode = 'focus'
+        state.branchFocusCursor = 0
+        state.branchHoverNodeId = null
+        state.branchHoverEdge = null
+        state.branchHighlightEdge = null
         state.sessItems = []
         state.sessTotal = 0
         state.sessStatusCounts = { active: 0, waiting: 0, completed: 0, error: 0 }
@@ -8106,7 +8207,7 @@
         container.appendChild(item)
       }
 
-      // ---------- Tree View 2: Left-to-Right Branching Graph with Free 4-Way Pan & Pinch-to-Zoom ----------
+      // ---------- Tree View 2: Left-to-Right Branching Graph (Reused-Edge Flow Dots, Focus Camera, Drag-Only Pan) ----------
       let branchDrag = null
       let branchViewCtx = null
       let branchGestureBaseZoom = 1
@@ -8124,8 +8225,27 @@
           'Reading files': '读取文件',
           'Spawning subagent': '启动子代理',
           'Managing swarm': '调度群组',
+          Working: '运行中',
+          'Waiting for input': '等待输入',
+          Error: '执行报错',
         }
         return map[action] || action
+      }
+
+      function edgeKindBadgeLabel(edgeKind) {
+        if (edgeKind === 'rework') return t('tagRework')
+        if (edgeKind === 'retry') return t('tagRetry')
+        if (edgeKind === 'subagent') return t('legSubagent')
+        if (edgeKind === 'dep') return t('tagDep')
+        return ''
+      }
+
+      function flowKindLabel(kind) {
+        if (kind === 'handoff') return t('flowKindHandoff')
+        if (kind === 'message') return t('flowKindMessage')
+        if (kind === 'rework') return t('flowKindRework')
+        if (kind === 'retry') return t('flowKindRetry')
+        return kind || ''
       }
 
       function destroyBranchCtx() {
@@ -8138,6 +8258,8 @@
         }
         branchViewCtx = null
         branchDrag = null
+        state.branchHoverNodeId = null
+        state.branchHoverEdge = null
         hideTmTooltip()
       }
 
@@ -8153,6 +8275,43 @@
         return {
           tx: Math.max(minTx, Math.min(maxTx, tx)),
           ty: Math.max(minTy, Math.min(maxTy, ty)),
+        }
+      }
+
+      function hasCollapsibleBranchNodes(topoRoot) {
+        let found = false
+        const walk = (n) => {
+          if (!n || found) return
+          if (n.children && n.children.length > 0) {
+            found = true
+            return
+          }
+          for (const ch of n.children || []) walk(ch)
+        }
+        walk(topoRoot)
+        return found
+      }
+
+      function syncBranchToolbarButtons() {
+        const fitBtn = $('btn-branch-fit')
+        if (fitBtn) {
+          const isFocus = state.branchCameraMode === 'focus'
+          fitBtn.textContent = isFocus ? t('branchCamOverview') : t('branchCamFocus')
+          fitBtn.title = isFocus ? t('branchCamOverviewTitle') : t('branchCamFocusTitle')
+        }
+        const expBtn = $('btn-branch-expand')
+        if (expBtn) {
+          const hasCollapsed = state.branchCollapsed.size > 0
+          const hasCollapsible = hasCollapsibleBranchNodes(state.topoRoot)
+          if (hasCollapsed) {
+            expBtn.textContent = t('branchExpandAll')
+            expBtn.title = t('branchExpandAllTitle')
+            expBtn.disabled = false
+          } else {
+            expBtn.textContent = t('branchFoldAll')
+            expBtn.title = t('branchFoldAllTitle')
+            expBtn.disabled = !hasCollapsible
+          }
         }
       }
 
@@ -8183,12 +8342,6 @@
           item.el.style.width = (item.w * z).toFixed(1) + 'px'
           item.el.style.height = (item.h * z).toFixed(1) + 'px'
         }
-        if (branchViewCtx.flowBadges) {
-          for (const b of branchViewCtx.flowBadges) {
-            b.el.style.left = (b.x * z).toFixed(1) + 'px'
-            b.el.style.top = (b.y * z).toFixed(1) + 'px'
-          }
-        }
         const gs = Math.max(8, 16 * z)
         vp.style.backgroundSize = `${gs.toFixed(1)}px ${gs.toFixed(1)}px`
         vp.style.backgroundPosition = `${Math.round(clamped.tx)}px ${Math.round(clamped.ty)}px`
@@ -8216,13 +8369,14 @@
         if (!vp.clientWidth || !vp.clientHeight) return false
         const vw = vp.clientWidth
         const vh = vp.clientHeight
-        const fitW = (vw - 16) / Math.max(1, totalW)
-        const fitH = (vh - 16) / Math.max(1, totalH)
-        const fit = Math.max(0.45, Math.min(1, Math.min(fitW, fitH)))
+        const fitW = (vw - 24) / Math.max(1, totalW)
+        const fitH = (vh - 24) / Math.max(1, totalH)
+        const fit = Math.max(0.35, Math.min(1.0, Math.min(fitW, fitH)))
         state.branchZoom = fit
         state.branchTx = (vw - totalW * fit) / 2
         state.branchTy = Math.max(12, (vh - totalH * fit) / 2)
         applyBranchTransform()
+        syncBranchToolbarButtons()
         return true
       }
 
@@ -8241,8 +8395,215 @@
         if (ls === 'working') return t('liveBadgeWorking')
         if (ls === 'waiting') return t('liveBadgeWaiting')
         if (ls === 'parked') return t('liveBadgeParked')
+        if (ls === 'done') return t('liveBadgeDone')
         if (ls === 'error') return t('liveBadgeError')
         return ''
+      }
+
+      function nodeActivityTs(n) {
+        if (!n) return 0
+        if (typeof n.lastActiveAt === 'number' && Number.isFinite(n.lastActiveAt)) return n.lastActiveAt
+        if (typeof n.endedAt === 'number' && Number.isFinite(n.endedAt)) return n.endedAt
+        if (typeof n.startedAt === 'number' && Number.isFinite(n.startedAt)) return n.startedAt
+        return 0
+      }
+
+      function findBranchFocusTargets(topoRoot, graph) {
+        if (!topoRoot) return []
+        const concrete = []
+        const walk = (n) => {
+          if (!n) return
+          if (!(n.kind === 'run' && topoRoot.children && topoRoot.children.length > 0)) {
+            concrete.push(n)
+          }
+          for (const ch of n.children || []) walk(ch)
+        }
+        walk(topoRoot)
+        const pool = concrete.length > 0 ? concrete : [topoRoot]
+        const byRecency = (a, b) => nodeActivityTs(b) - nodeActivityTs(a)
+
+        const working = pool.filter((n) => resolveNodeLiveState(n) === 'working').sort(byRecency)
+        if (working.length > 0) return working
+
+        const waiting = pool.filter((n) => resolveNodeLiveState(n) === 'waiting' || Boolean(n.waitingOnHuman)).sort(byRecency)
+        if (waiting.length > 0) return waiting
+
+        const errored = pool.filter((n) => resolveNodeLiveState(n) === 'error').sort(byRecency)
+        if (errored.length > 0) return errored
+
+        const events = graph && Array.isArray(graph.flowEvents) ? graph.flowEvents : []
+        if (events.length > 0) {
+          const sortedEv = [...events].sort((a, b) => (b.ts || 0) - (a.ts || 0))
+          for (const ev of sortedEv) {
+            const targetId = (state.dispToTopoId && state.dispToTopoId.get(ev.toNodeId)) || ev.toNodeId
+            const target = state.nodeById.get(targetId) || state.nodeById.get(ev.toNodeId)
+            if (target) return [target]
+          }
+        }
+
+        const latest = [...pool].sort(byRecency)[0]
+        return latest ? [latest] : [topoRoot]
+      }
+
+      function expandAncestorsForNodes(nodeIds) {
+        let changed = false
+        for (const id of nodeIds || []) {
+          let p = state.displayParentById.get(id)
+          while (p) {
+            if (state.branchCollapsed.delete(p)) changed = true
+            p = state.displayParentById.get(p)
+          }
+        }
+        return changed
+      }
+
+      function focusBranchNodes(nodeIds, opts) {
+        if (!branchViewCtx) return false
+        const { vp, nodes } = branchViewCtx
+        if (!vp.clientWidth || !vp.clientHeight) return false
+        const wanted = new Set(nodeIds || [])
+        const matched = nodes.filter((it) => wanted.has(it.id) || (it.mergedId && wanted.has(it.mergedId)))
+        if (matched.length === 0) return false
+        const vw = vp.clientWidth
+        const vh = vp.clientHeight
+        const ordered = (nodeIds || [])
+          .map((id) => matched.find((it) => it.id === id || it.mergedId === id))
+          .filter(Boolean)
+        const primary = ordered[0] || matched[0]
+        let z
+        let cx
+        let cy
+        if (matched.length === 1) {
+          z = Math.max(0.72, Math.min(1.0, (vw - 40) / (primary.w * 1.35)))
+          cx = primary.x + primary.w / 2
+          cy = primary.y + primary.h / 2
+        } else {
+          let minX = Infinity
+          let minY = Infinity
+          let maxX = -Infinity
+          let maxY = -Infinity
+          for (const it of matched) {
+            if (it.x < minX) minX = it.x
+            if (it.y < minY) minY = it.y
+            if (it.x + it.w > maxX) maxX = it.x + it.w
+            if (it.y + it.h > maxY) maxY = it.y + it.h
+          }
+          const boxW = Math.max(1, maxX - minX)
+          const boxH = Math.max(1, maxY - minY)
+          const fitZoom = Math.min((vw - 44) / boxW, (vh - 44) / boxH)
+          if (fitZoom >= 0.65) {
+            z = Math.min(1.0, fitZoom)
+            cx = (minX + maxX) / 2
+            cy = (minY + maxY) / 2
+          } else {
+            z = Math.max(0.72, Math.min(1.0, (vw - 40) / (primary.w * 1.35)))
+            cx = primary.x + primary.w / 2
+            cy = primary.y + primary.h / 2
+          }
+        }
+        state.branchZoom = z
+        state.branchTx = vw / 2 - cx * z
+        state.branchTy = vh / 2 - cy * z
+        if (opts && opts.setMode) state.branchCameraMode = opts.setMode
+        applyBranchTransform()
+        syncBranchToolbarButtons()
+        return true
+      }
+
+      function focusCurrentBranch(opts) {
+        if (!state.topoRoot) return false
+        const shouldExpand = Boolean(opts && opts.expand)
+        const targets = findBranchFocusTargets(state.topoRoot, state.lastGraph)
+        const targetIds = targets.map((n) => n.id)
+        if (shouldExpand) {
+          if (expandAncestorsForNodes(targetIds)) {
+            state.branchCameraMode = 'focus'
+            renderTreeView()
+            return true
+          }
+          return focusBranchNodes(targetIds, { setMode: 'focus' })
+        }
+        const visibleSet = new Set(branchViewCtx ? branchViewCtx.nodes.map((it) => it.id) : [])
+        const visibleIds = []
+        const seen = new Set()
+        for (const id of targetIds) {
+          let cur = id
+          const walked = new Set()
+          while (cur && !walked.has(cur) && !visibleSet.has(cur)) {
+            walked.add(cur)
+            cur = state.displayParentById.get(cur) || null
+          }
+          const resolved = cur && visibleSet.has(cur) ? cur : state.topoRoot.id
+          if (!seen.has(resolved)) {
+            seen.add(resolved)
+            visibleIds.push(resolved)
+          }
+        }
+        return focusBranchNodes(visibleIds, { setMode: 'focus' })
+      }
+
+      function applyBranchCameraOrTransform() {
+        if (!branchViewCtx) return
+        if (state.branchCameraMode === 'focus') {
+          focusCurrentBranch({ expand: false })
+        } else if (state.branchCameraMode === 'fit') {
+          fitAndCenterBranch()
+        } else {
+          applyBranchTransform()
+          syncBranchToolbarButtons()
+        }
+      }
+
+      function cycleBranchFocusByState(targetState) {
+        if (!state.topoRoot) return
+        const pool = []
+        const walk = (n) => {
+          if (!n) return
+          if (!(n.kind === 'run' && state.topoRoot.children && state.topoRoot.children.length > 0)) {
+            if (resolveNodeLiveState(n) === targetState) pool.push(n)
+          }
+          for (const ch of n.children || []) walk(ch)
+        }
+        walk(state.topoRoot)
+        if (pool.length === 0) return
+        pool.sort((a, b) => nodeActivityTs(b) - nodeActivityTs(a))
+        const idx = state.branchFocusCursor % pool.length
+        const picked = pool[idx]
+        state.branchFocusCursor = idx + 1
+        state.selectedNodeId = picked.id
+        state.branchHighlightEdge = null
+        state.branchCameraMode = 'manual'
+        const didExpand = expandAncestorsForNodes([picked.id])
+        if (didExpand) renderTreeView()
+        focusBranchNodes([picked.id], { setMode: 'manual' })
+        updateTreeSelectionInPlace()
+      }
+
+      function syncFlowCardTabUI() {
+        const active = state.flowCardTab === 'breakdown' ? 'breakdown' : 'chart'
+        document.querySelectorAll('.flow-card-tab[data-flowtab]').forEach((btn) => {
+          const isAct = btn.dataset.flowtab === active
+          btn.classList.toggle('active', isAct)
+          btn.setAttribute('aria-selected', isAct ? 'true' : 'false')
+        })
+        const chartPanel = $('flow-chart-panel')
+        const bdPanel = $('flow-breakdown-panel')
+        if (chartPanel) chartPanel.classList.toggle('hidden', active !== 'chart')
+        if (bdPanel) bdPanel.classList.toggle('hidden', active !== 'breakdown')
+      }
+
+      function setFlowCardTab(nextTab) {
+        const resolved = nextTab === 'breakdown' ? 'breakdown' : 'chart'
+        state.flowCardTab = resolved
+        hideTmTooltip()
+        syncFlowCardTabUI()
+        if (resolved === 'chart' && state.tab === 'flow') {
+          if (state.flowMode !== 'timeline' && state.treeView === 'branch' && branchViewCtx) {
+            requestAnimationFrame(() => applyBranchCameraOrTransform())
+          } else if (state.flowMode === 'timeline' && state.tlView === 'gantt' && ganttViewCtx) {
+            requestAnimationFrame(() => renderGanttScale(ganttViewCtx, true))
+          }
+        }
       }
 
       function computeBranchLiveSummary(topoRoot, graph) {
@@ -8271,7 +8632,103 @@
         })
       }
 
-      function renderBranchLiveBar(topoRoot, graph, flowEdgeCount) {
+      function buildTreePathBetween(fromVisId, toVisId, visibleParentEdge) {
+        if (!fromVisId || !toVisId || fromVisId === toVisId) return []
+        const fromAnc = []
+        const fromDepth = new Map([[fromVisId, 0]])
+        let cur = fromVisId
+        const seenFrom = new Set([cur])
+        while (visibleParentEdge.has(cur)) {
+          const e = visibleParentEdge.get(cur)
+          if (!e || seenFrom.has(e.from.id)) break
+          seenFrom.add(e.from.id)
+          fromAnc.push(e)
+          cur = e.from.id
+          fromDepth.set(cur, fromAnc.length)
+        }
+        const toAnc = []
+        cur = toVisId
+        const seenTo = new Set([cur])
+        let lca = null
+        while (true) {
+          if (fromDepth.has(cur)) {
+            lca = cur
+            break
+          }
+          if (!visibleParentEdge.has(cur)) break
+          const e = visibleParentEdge.get(cur)
+          if (!e || seenTo.has(e.from.id)) break
+          seenTo.add(e.from.id)
+          toAnc.push(e)
+          cur = e.from.id
+        }
+        if (!lca) return []
+        const revHops = fromAnc.slice(0, fromDepth.get(lca)).map((edge) => ({ edge, dir: 'rev' }))
+        const fwdHops = toAnc.reverse().map((edge) => ({ edge, dir: 'fwd' }))
+        return [...revHops, ...fwdHops]
+      }
+
+      function composeMotionPath(hops) {
+        if (!hops || hops.length === 0) return null
+        let d = ''
+        let length = 0
+        let curEnd = null
+        const edgeIds = []
+        for (let i = 0; i < hops.length; i++) {
+          const { edge, dir } = hops[i]
+          edgeIds.push(edge.edgeId)
+          const seg = dir === 'fwd' ? edge.dFwd : edge.dRev
+          const segStart = dir === 'fwd' ? edge.start : edge.end
+          const segEnd = dir === 'fwd' ? edge.end : edge.start
+          if (i === 0) {
+            d = seg
+          } else {
+            const bridge = Math.hypot(segStart[0] - curEnd[0], segStart[1] - curEnd[1])
+            if (bridge > 0.5) {
+              d += ` L ${segStart[0].toFixed(1)} ${segStart[1].toFixed(1)}`
+              length += bridge
+            }
+            const segBody = seg.replace(/^M\s+[-0-9.]+\s+[-0-9.]+\s*/, '')
+            d += ' ' + segBody
+          }
+          length += edge.len || 60
+          curEnd = segEnd
+        }
+        const first = hops[0].edge
+        const staticPoint = [(first.start[0] + first.end[0]) / 2, (first.start[1] + first.end[1]) / 2]
+        return { d, length: Math.max(24, length), edgeIds, staticPoint }
+      }
+
+      function createFlowPacketEl(motion, variant, beginOffsetSec) {
+        const SVG_NS = 'http://www.w3.org/2000/svg'
+        const g = document.createElementNS(SVG_NS, 'g')
+        g.setAttribute('class', 'branch-flow-packet' + (variant === 'hot' ? ' is-hot' : variant === 'idle' ? ' is-idle' : ''))
+        const isHot = variant === 'hot'
+        const halo = document.createElementNS(SVG_NS, 'circle')
+        halo.setAttribute('class', 'flow-dot-halo')
+        halo.setAttribute('r', isHot ? '7' : '5.8')
+        const core = document.createElementNS(SVG_NS, 'circle')
+        core.setAttribute('class', 'flow-dot-core')
+        core.setAttribute('r', isHot ? '3.8' : '3.2')
+        g.append(halo, core)
+
+        if (REDUCED_MOTION_MQ && REDUCED_MOTION_MQ.matches) {
+          const pt = motion.staticPoint || [0, 0]
+          g.setAttribute('transform', `translate(${pt[0].toFixed(1)}, ${pt[1].toFixed(1)})`)
+        } else {
+          const baseDur = Math.max(1.3, Math.min(3.4, (motion.length || 120) / 155))
+          const dur = (isHot ? baseDur * 0.82 : baseDur).toFixed(2)
+          const anim = document.createElementNS(SVG_NS, 'animateMotion')
+          anim.setAttribute('path', motion.d)
+          anim.setAttribute('dur', `${dur}s`)
+          anim.setAttribute('begin', `${(beginOffsetSec || 0).toFixed(2)}s`)
+          anim.setAttribute('repeatCount', 'indefinite')
+          g.appendChild(anim)
+        }
+        return g
+      }
+
+      function renderBranchLiveBar(topoRoot, graph, flowDotCount) {
         const bar = $('branch-live-bar')
         const countsEl = $('branch-live-counts')
         const toggleBtn = $('btn-branch-flow')
@@ -8281,36 +8738,38 @@
           return
         }
         const sum = computeBranchLiveSummary(topoRoot, graph)
-        const parts = []
-        if (sum.working > 0) {
-          parts.push(`<span class="branch-live-stat working"><span class="live-dot working"></span>${escHtml(t('liveWorking', { count: sum.working }))}</span>`)
+        countsEl.innerHTML = ''
+        const appendStat = (cls, txt, jumpState) => {
+          const el = document.createElement(jumpState ? 'button' : 'span')
+          if (jumpState) {
+            el.type = 'button'
+            el.title = t('liveStatJumpTitle')
+            el.addEventListener('click', () => cycleBranchFocusByState(jumpState))
+          }
+          el.className = 'branch-live-stat' + (cls ? ' ' + cls : '') + (jumpState ? ' is-jump' : '')
+          const dot = document.createElement('span')
+          dot.className = 'live-dot ' + (cls || 'done')
+          el.append(dot, document.createTextNode(txt))
+          countsEl.appendChild(el)
         }
-        if (sum.waiting > 0) {
-          parts.push(`<span class="branch-live-stat waiting"><span class="live-dot waiting"></span>${escHtml(t('liveWaiting', { count: sum.waiting }))}</span>`)
-        }
-        if (sum.parked > 0) {
-          parts.push(`<span class="branch-live-stat"><span class="live-dot parked"></span>${escHtml(t('liveParked', { count: sum.parked }))}</span>`)
-        }
-        if (sum.done > 0 || parts.length === 0) {
-          parts.push(`<span class="branch-live-stat"><span class="live-dot done"></span>${escHtml(t('liveDone', { count: sum.done }))}</span>`)
-        }
-        if (sum.error > 0) {
-          parts.push(`<span class="branch-live-stat error"><span class="live-dot error"></span>${escHtml(t('liveError', { count: sum.error }))}</span>`)
-        }
-        countsEl.innerHTML = parts.join('')
+        if (sum.working > 0) appendStat('working', t('liveWorking', { count: sum.working }), 'working')
+        if (sum.waiting > 0) appendStat('waiting', t('liveWaiting', { count: sum.waiting }), 'waiting')
+        if (sum.parked > 0) appendStat('parked', t('liveParked', { count: sum.parked }), '')
+        if (sum.done > 0 || countsEl.childElementCount === 0) appendStat('done', t('liveDone', { count: sum.done }), '')
+        if (sum.error > 0) appendStat('error', t('liveError', { count: sum.error }), 'error')
         bar.classList.remove('hidden')
 
         if (toggleBtn) {
-          if (flowEdgeCount > 0) {
+          if (flowDotCount > 0) {
             toggleBtn.classList.remove('hidden')
             toggleBtn.classList.toggle('active', Boolean(state.branchShowFlow))
-            toggleBtn.textContent = t('branchFlowToggleCount', { count: flowEdgeCount })
+            toggleBtn.textContent = t('branchFlowToggleCount', { count: flowDotCount })
           } else {
             toggleBtn.classList.add('hidden')
           }
         }
         const legH = $('leg-handoff-wrap')
-        if (legH) legH.classList.toggle('hidden', !(flowEdgeCount > 0 && state.branchShowFlow))
+        if (legH) legH.classList.toggle('hidden', !(flowDotCount > 0 && state.branchShowFlow))
       }
 
       function renderBranchFlowTicker(graph) {
@@ -8330,7 +8789,7 @@
         listEl.classList.toggle('hidden', state.branchTickerCollapsed)
         listEl.innerHTML = ''
 
-        const recent = [...events].sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 12)
+        const recent = [...events].sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 14)
         for (const ev of recent) {
           const btn = document.createElement('button')
           btn.type = 'button'
@@ -8340,25 +8799,36 @@
           const edgeKey = `${fromKey}->${toKey}`
           btn.dataset.edgeKey = edgeKey
           if (state.branchHighlightEdge === edgeKey) btn.classList.add('is-hot')
+          const kindCls = ev.kind === 'rework' || ev.kind === 'retry' || ev.kind === 'message' ? ' ' + ev.kind : ''
+          const kindTxt = flowKindLabel(ev.kind)
+          const kindHtml = kindTxt ? `<span class="branch-ticker-kind${kindCls}">${escHtml(kindTxt)}</span>` : ''
           const doneTag = ev.isDone ? `<span class="branch-ticker-done">${escHtml(t('branchFlowDoneTag'))}</span>` : ''
           btn.innerHTML =
             `<span class="branch-ticker-ts">${escHtml(fmtTimeShort(ev.ts))}</span>` +
+            kindHtml +
             `<span class="branch-ticker-route">${escHtml(ev.fromLabel)} → ${escHtml(ev.toLabel)}</span>` +
             doneTag +
             `<span class="branch-ticker-sum" title="${escHtml(ev.summary || '')}">${escHtml(ev.summary || '')}</span>`
+          btn.addEventListener('pointerenter', () => {
+            state.branchHoverEdge = edgeKey
+            updateTreeSelectionInPlace()
+          })
+          btn.addEventListener('pointerleave', () => {
+            if (state.branchHoverEdge === edgeKey) {
+              state.branchHoverEdge = null
+              updateTreeSelectionInPlace()
+            }
+          })
           btn.addEventListener('click', () => {
             state.branchHighlightEdge = state.branchHighlightEdge === edgeKey ? null : edgeKey
             const target = state.nodeById.get(toKey) || state.nodeById.get(fromKey) || state.nodeById.get(ev.toNodeId) || state.nodeById.get(ev.fromNodeId)
-            if (target) {
-              state.selectedNodeId = target.id
-              let p = state.displayParentById.get(target.id)
-              let changedCollapse = false
-              while (p) {
-                if (state.branchCollapsed.delete(p)) changedCollapse = true
-                p = state.displayParentById.get(p)
-              }
-              if (changedCollapse) renderTreeView()
-            }
+            const focusIds = [fromKey, toKey].filter((id) => state.nodeById.has(id))
+            const didExpand = expandAncestorsForNodes(focusIds.length > 0 ? focusIds : (target ? [target.id] : []))
+            if (target) state.selectedNodeId = target.id
+            state.branchCameraMode = 'manual'
+            if (didExpand) renderTreeView()
+            if (focusIds.length > 0) focusBranchNodes(focusIds, { setMode: 'manual' })
+            else if (target) focusBranchNodes([target.id], { setMode: 'manual' })
             updateTreeSelectionInPlace()
           })
           listEl.appendChild(btn)
@@ -8367,62 +8837,95 @@
 
       function updateTreeSelectionInPlace() {
         const selId = state.selectedNodeId
-        const hotEdgeKey = state.branchHighlightEdge
+        const hoverNodeId = state.branchHoverNodeId
+        const activeEdgeKey = state.branchHoverEdge || state.branchHighlightEdge
+        const activeNodeId = hoverNodeId || selId
+
         document.querySelectorAll('#tree-root .dir-row, #tree-root .branch-node').forEach((el) => {
           const hit = selId && (el.dataset.nodeId === selId || (el.dataset.mergedId && el.dataset.mergedId === selId))
           el.classList.toggle('selected', Boolean(hit))
         })
+
+        const hotEdgeIds = new Set()
+        const hotFlowRecords = []
+        const seenHotFlowKeys = new Set()
+        const pushHotFlow = (rec) => {
+          if (!rec || !rec.motion || seenHotFlowKeys.has(rec.key)) return
+          seenHotFlowKeys.add(rec.key)
+          hotFlowRecords.push(rec)
+          for (const eid of rec.motion.edgeIds || []) hotEdgeIds.add(eid)
+        }
+
+        if (branchViewCtx) {
+          const { flowRecordByKey, hotFlowLayer } = branchViewCtx
+          if (activeEdgeKey && flowRecordByKey) {
+            const direct = flowRecordByKey.get(activeEdgeKey)
+            if (direct) {
+              pushHotFlow(direct)
+            } else {
+              for (const rec of flowRecordByKey.values()) {
+                if (rec.rawEdgeKeys && rec.rawEdgeKeys.has(activeEdgeKey)) pushHotFlow(rec)
+              }
+            }
+          }
+          if (activeNodeId && flowRecordByKey && !state.branchHoverEdge) {
+            for (const rec of flowRecordByKey.values()) {
+              if (rec.fromId === activeNodeId || rec.toId === activeNodeId) {
+                pushHotFlow(rec)
+              }
+            }
+          }
+          if (hotFlowLayer) {
+            hotFlowLayer.innerHTML = ''
+            hotFlowRecords.slice(0, 6).forEach((rec, i) => {
+              hotFlowLayer.appendChild(createFlowPacketEl(rec.motion, 'hot', (i % 3) * 0.25))
+            })
+          }
+        }
+
+        const dimUnrelated = Boolean(activeEdgeKey || hoverNodeId)
         document.querySelectorAll('#tree-root .branch-svg path[data-edge-layer="tree"]').forEach((p) => {
-          const isHot = selId && (p.dataset.from === selId || p.dataset.to === selId)
-          p.setAttribute('stroke', isHot ? 'var(--accent)' : (p.dataset.baseStroke || 'var(--border-strong)'))
-          p.setAttribute('stroke-width', isHot ? '2' : '1.4')
-          p.setAttribute('opacity', isHot ? '0.95' : '0.82')
-        })
-        document.querySelectorAll('#tree-root .branch-svg path.branch-flow-path').forEach((p) => {
+          const eid = p.dataset.edgeId || ''
           const isHot =
-            (hotEdgeKey && p.dataset.edgeKey === hotEdgeKey) ||
-            (selId && (p.dataset.from === selId || p.dataset.to === selId))
-          p.classList.toggle('is-hot', Boolean(isHot))
-          if (isHot) p.setAttribute('marker-end', 'url(#branch-arrow-hot)')
-          else p.setAttribute('marker-end', p.classList.contains('is-active') ? 'url(#branch-arrow-active)' : 'url(#branch-arrow-flow)')
+            hotEdgeIds.has(eid) ||
+            Boolean(activeNodeId && !state.branchHoverEdge && (p.dataset.from === activeNodeId || p.dataset.to === activeNodeId))
+          p.classList.toggle('is-hot', isHot)
+          p.classList.toggle('is-dimmed', dimUnrelated && !isHot)
+          if (isHot) {
+            p.setAttribute('stroke', 'var(--accent)')
+            p.setAttribute('stroke-width', '2.4')
+            p.setAttribute('opacity', '1')
+          } else if (p.classList.contains('has-active-flow')) {
+            p.setAttribute('stroke', 'var(--lvl-good)')
+            p.setAttribute('stroke-width', '1.9')
+            p.setAttribute('opacity', dimUnrelated ? '0.28' : '0.92')
+          } else {
+            p.setAttribute('stroke', p.dataset.baseStroke || 'var(--border-strong)')
+            p.setAttribute('stroke-width', '1.5')
+            p.setAttribute('opacity', dimUnrelated ? '0.24' : '0.86')
+          }
         })
-        document.querySelectorAll('#tree-root .branch-flow-badge').forEach((b) => {
+        document.querySelectorAll('#tree-root .branch-svg polygon[data-edge-id]').forEach((tri) => {
+          const eid = tri.dataset.edgeId || ''
           const isHot =
-            (hotEdgeKey && b.dataset.edgeKey === hotEdgeKey) ||
-            (selId && (b.dataset.from === selId || b.dataset.to === selId))
-          b.classList.toggle('is-hot', Boolean(isHot))
+            hotEdgeIds.has(eid) ||
+            Boolean(activeNodeId && !state.branchHoverEdge && (tri.dataset.from === activeNodeId || tri.dataset.to === activeNodeId))
+          tri.setAttribute('fill', isHot ? 'var(--accent)' : (tri.dataset.baseStroke || 'var(--border-strong)'))
+          tri.setAttribute('opacity', isHot ? '1' : dimUnrelated ? '0.24' : '0.86')
         })
         document.querySelectorAll('#branch-ticker-list .branch-ticker-row').forEach((r) => {
-          r.classList.toggle('is-hot', Boolean(hotEdgeKey && r.dataset.edgeKey === hotEdgeKey))
+          r.classList.toggle('is-hot', Boolean(activeEdgeKey && r.dataset.edgeKey === activeEdgeKey))
         })
       }
 
       function renderTreeBranch(topoRoot) {
-        const hasLiveMeta = (() => {
-          let found = false
-          const scan = (n) => {
-            if (!n || found) return
-            if (n.currentAction || n.liveState === 'working' || n.liveState === 'waiting' || n.liveState === 'parked') {
-              found = true
-              return
-            }
-            for (const ch of n.children || []) scan(ch)
-          }
-          scan(topoRoot)
-          return found
-        })()
-        const rawFlowEdges = extractFlowEdges(state.lastGraph)
-        const showFlow = Boolean(state.branchShowFlow && rawFlowEdges.length > 0)
-        renderBranchLiveBar(topoRoot, state.lastGraph, rawFlowEdges.length)
-        renderBranchFlowTicker(state.lastGraph)
-
-        const NODE_W = hasLiveMeta ? 166 : 148
-        const NODE_H = hasLiveMeta ? 56 : 44
-        const H_GAP = showFlow ? 40 : 28
-        const V_GAP = 10
-        const CHAIN_V_GAP = 16
-        const FOLD_INDENT = 18
-        const PAD = 18
+        const NODE_W = 216
+        const NODE_H = 82
+        const H_GAP = 48
+        const V_GAP = 16
+        const CHAIN_V_GAP = 24
+        const FOLD_INDENT = 24
+        const PAD = 28
 
         const layoutNodes = []
         const layoutEdges = []
@@ -8460,6 +8963,28 @@
           return n._box
         }
 
+        function makeEdgeRecord(type, from, to, x1, y1, x2, y2, kind) {
+          const edgeId = `${from.id}->${to.id}`
+          let dFwd
+          let dRev
+          let len
+          if (type === 'lr') {
+            const midX = (x1 + x2) / 2
+            dFwd = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${midX.toFixed(1)} ${y1.toFixed(1)}, ${midX.toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`
+            dRev = `M ${x2.toFixed(1)} ${y2.toFixed(1)} C ${midX.toFixed(1)} ${y2.toFixed(1)}, ${midX.toFixed(1)} ${y1.toFixed(1)}, ${x1.toFixed(1)} ${y1.toFixed(1)}`
+            len = Math.hypot(x2 - x1, y2 - y1) * 1.18
+          } else if (type === 'chain') {
+            dFwd = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`
+            dRev = `M ${x2.toFixed(1)} ${y2.toFixed(1)} L ${x1.toFixed(1)} ${y1.toFixed(1)}`
+            len = Math.hypot(x2 - x1, y2 - y1)
+          } else {
+            dFwd = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x1.toFixed(1)} ${y2.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`
+            dRev = `M ${x2.toFixed(1)} ${y2.toFixed(1)} L ${x1.toFixed(1)} ${y2.toFixed(1)} L ${x1.toFixed(1)} ${y1.toFixed(1)}`
+            len = Math.abs(y2 - y1) + Math.abs(x2 - x1)
+          }
+          return { edgeId, type, from, to, x1, y1, x2, y2, start: [x1, y1], end: [x2, y2], dFwd, dRev, len, kind }
+        }
+
         function place(n, leftX, topY, col) {
           const kids = visibleChildren(n)
           const box = n._box
@@ -8470,16 +8995,9 @@
             let curY = topY + (box.h - kidsH) / 2
             for (const k of kids) {
               const childPos = place(k, leftX + NODE_W + H_GAP, curY, col + 1)
-              layoutEdges.push({
-                type: 'lr',
-                from: n,
-                to: k,
-                x1: leftX + NODE_W,
-                y1: nodeY + NODE_H / 2,
-                x2: childPos.x,
-                y2: childPos.y + NODE_H / 2,
-                kind: k._edgeKind || 'run',
-              })
+              layoutEdges.push(
+                makeEdgeRecord('lr', n, k, leftX + NODE_W, nodeY + NODE_H / 2, childPos.x, childPos.y + NODE_H / 2, k._edgeKind || 'run')
+              )
               curY += k._box.h + V_GAP
             }
             return { x: leftX, y: nodeY }
@@ -8487,43 +9005,142 @@
           layoutNodes.push({ node: n, x: leftX, y: topY, fold: true })
           if (kids.length === 1) {
             const childPos = place(kids[0], leftX, topY + NODE_H + CHAIN_V_GAP, col)
-            layoutEdges.push({
-              type: 'chain',
-              from: n,
-              to: kids[0],
-              x1: leftX + NODE_W / 2,
-              y1: topY + NODE_H,
-              x2: leftX + NODE_W / 2,
-              y2: childPos.y,
-              kind: kids[0]._edgeKind || 'run',
-            })
+            layoutEdges.push(
+              makeEdgeRecord('chain', n, kids[0], leftX + NODE_W / 2, topY + NODE_H, leftX + NODE_W / 2, childPos.y, kids[0]._edgeKind || 'run')
+            )
             return { x: leftX, y: topY }
           }
           let curY = topY + NODE_H + CHAIN_V_GAP
-          const trunkX = leftX + 7
+          const trunkX = leftX + 10
           for (const k of kids) {
             const childPos = place(k, leftX + FOLD_INDENT, curY, col)
-            layoutEdges.push({
-              type: 'elbow',
-              from: n,
-              to: k,
-              x1: trunkX,
-              y1: topY + NODE_H,
-              x2: childPos.x,
-              y2: childPos.y + NODE_H / 2,
-              kind: k._edgeKind || 'run',
-            })
+            layoutEdges.push(
+              makeEdgeRecord('elbow', n, k, trunkX, topY + NODE_H, childPos.x, childPos.y + NODE_H / 2, k._edgeKind || 'run')
+            )
             curY += k._box.h + V_GAP
           }
           return { x: leftX, y: topY }
         }
 
         const rootBox = measure(topoRoot, 0)
-        const flowPadRight = showFlow ? 78 : 0
-        const flowPadVert = showFlow ? 26 : 0
-        place(topoRoot, PAD, PAD + flowPadVert, 0)
-        const totalW = rootBox.w + PAD * 2 + flowPadRight
-        const totalH = rootBox.h + PAD * 2 + flowPadVert * 2
+        place(topoRoot, PAD, PAD, 0)
+        const totalW = rootBox.w + PAD * 2
+        const totalH = rootBox.h + PAD * 2
+
+        // Map all nodes (including collapsed descendants, merged dispatches, and session IDs) to nearest visible node ID
+        const visibleParentEdge = new Map()
+        for (const e of layoutEdges) visibleParentEdge.set(e.to.id, e)
+        const resolveVisibleId = new Map()
+        const registerVisibleTree = (n, nearestVisId) => {
+          resolveVisibleId.set(n.id, nearestVisId)
+          if (n._mergedDispatchId) resolveVisibleId.set(n._mergedDispatchId, nearestVisId)
+          if (n.sessionId) resolveVisibleId.set(n.sessionId, nearestVisId)
+          const isCollapsed = state.branchCollapsed.has(n.id)
+          for (const ch of n.children || []) {
+            registerVisibleTree(ch, isCollapsed ? nearestVisId : ch.id)
+          }
+        }
+        registerVisibleTree(topoRoot, topoRoot.id)
+
+        // Resolve & aggregate directed flow entries onto reused tree relation lines
+        const rawFlowEdges = extractFlowEdges(state.lastGraph)
+        const flowRecordByKey = new Map()
+        for (const fe of rawFlowEdges) {
+          const visFrom = resolveVisibleId.get(fe.from)
+          const visTo = resolveVisibleId.get(fe.to)
+          if (!visFrom || !visTo || visFrom === visTo) continue
+          const key = `${visFrom}->${visTo}`
+          const rawKey = `${(state.dispToTopoId && state.dispToTopoId.get(fe.from)) || fe.from}->${(state.dispToTopoId && state.dispToTopoId.get(fe.to)) || fe.to}`
+          const existing = flowRecordByKey.get(key)
+          const cnt = typeof fe.count === 'number' && fe.count > 0 ? fe.count : 1
+          const ts = typeof fe.latestAt === 'number' ? fe.latestAt : 0
+          const summary = typeof fe.latestSummary === 'string' ? fe.latestSummary : ''
+          const hasDone = Boolean(fe.hasDone) || /\[done\]/i.test(summary)
+          if (!existing) {
+            const hops = buildTreePathBetween(visFrom, visTo, visibleParentEdge)
+            const motion = composeMotionPath(hops)
+            if (!motion) continue
+            const fromNode = state.nodeById.get(visFrom)
+            const toNode = state.nodeById.get(visTo)
+            flowRecordByKey.set(key, {
+              key,
+              fromId: visFrom,
+              toId: visTo,
+              fromLabel: fromNode ? localizeJoinTitle(fromNode.title) : visFrom,
+              toLabel: toNode ? localizeJoinTitle(toNode.title) : visTo,
+              count: cnt,
+              latestAt: ts,
+              latestSummary: summary,
+              active: Boolean(fe.active),
+              hasDone,
+              rawEdgeKeys: new Set([rawKey, key]),
+              hops,
+              motion,
+            })
+          } else {
+            existing.count += cnt
+            existing.active = existing.active || Boolean(fe.active)
+            existing.hasDone = existing.hasDone || hasDone
+            existing.rawEdgeKeys.add(rawKey)
+            if (ts >= existing.latestAt) {
+              existing.latestAt = ts
+              if (summary) existing.latestSummary = summary
+            }
+          }
+        }
+
+        const edgeFlowsByEdgeId = new Map()
+        const activeExplicitTargetIds = new Set()
+        const activeFlowEdgeIds = new Set()
+        for (const rec of flowRecordByKey.values()) {
+          for (const eid of rec.motion.edgeIds) {
+            let list = edgeFlowsByEdgeId.get(eid)
+            if (!list) {
+              list = []
+              edgeFlowsByEdgeId.set(eid, list)
+            }
+            list.push(rec)
+            if (rec.active) activeFlowEdgeIds.add(eid)
+          }
+          if (rec.active) activeExplicitTargetIds.add(rec.toId)
+        }
+
+        // Synthesize live running pulses on parent -> working child edges not already covered by an explicit flow
+        const liveWorkingPulses = []
+        for (const ln of layoutNodes) {
+          const n = ln.node
+          if (resolveNodeLiveState(n) !== 'working') continue
+          if (activeExplicitTargetIds.has(n.id)) continue
+          const pe = visibleParentEdge.get(n.id)
+          if (!pe) continue
+          const motion = composeMotionPath([{ edge: pe, dir: 'fwd' }])
+          if (!motion) continue
+          liveWorkingPulses.push({ key: `live:${pe.edgeId}`, motion })
+          activeFlowEdgeIds.add(pe.edgeId)
+        }
+
+        const flowDotCount = flowRecordByKey.size + liveWorkingPulses.length
+        const showFlow = Boolean(state.branchShowFlow && flowDotCount > 0)
+        renderBranchLiveBar(topoRoot, state.lastGraph, flowDotCount)
+        renderBranchFlowTicker(state.lastGraph)
+
+        // Build per-node latest incoming/outgoing narrative context from graph.flowEvents
+        const nodeFlowContextById = new Map()
+        const allFlowEvents = state.lastGraph && Array.isArray(state.lastGraph.flowEvents) ? state.lastGraph.flowEvents : []
+        for (const ev of [...allFlowEvents].sort((a, b) => (a.ts || 0) - (b.ts || 0))) {
+          const vf = resolveVisibleId.get(ev.fromNodeId)
+          const vt = resolveVisibleId.get(ev.toNodeId)
+          if (vf && vf !== vt) {
+            let ctx = nodeFlowContextById.get(vf)
+            if (!ctx) { ctx = { lastIn: null, lastOut: null }; nodeFlowContextById.set(vf, ctx) }
+            ctx.lastOut = ev
+          }
+          if (vt && vf !== vt) {
+            let ctx = nodeFlowContextById.get(vt)
+            if (!ctx) { ctx = { lastIn: null, lastOut: null }; nodeFlowContextById.set(vt, ctx) }
+            ctx.lastIn = ev
+          }
+        }
 
         destroyBranchCtx()
         const root = $('tree-root')
@@ -8536,30 +9153,23 @@
         stage.style.width = totalW + 'px'
         stage.style.height = totalH + 'px'
         const branchNodeRefs = []
-        const branchFlowBadges = []
 
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+        const SVG_NS = 'http://www.w3.org/2000/svg'
+        const svg = document.createElementNS(SVG_NS, 'svg')
         svg.setAttribute('class', 'branch-svg')
         svg.setAttribute('width', String(totalW))
         svg.setAttribute('height', String(totalH))
         svg.setAttribute('viewBox', `0 0 ${totalW} ${totalH}`)
 
-        if (showFlow) {
-          const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs')
-          const mkMarker = (id, color) =>
-            `<marker id="${id}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">` +
-            `<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="${color}" />` +
-            `</marker>`
-          defs.innerHTML =
-            mkMarker('branch-arrow-flow', 'var(--accent)') +
-            mkMarker('branch-arrow-active', 'var(--lvl-good)') +
-            mkMarker('branch-arrow-hot', 'var(--accent)')
-          svg.appendChild(defs)
-        }
+        const edgesLayer = document.createElementNS(SVG_NS, 'g')
+        edgesLayer.setAttribute('class', 'branch-edges-layer')
+        const ambientFlowLayer = document.createElementNS(SVG_NS, 'g')
+        ambientFlowLayer.setAttribute('class', 'branch-flow-ambient-layer')
+        const hotFlowLayer = document.createElementNS(SVG_NS, 'g')
+        hotFlowLayer.setAttribute('class', 'branch-flow-hot-layer')
+        svg.append(edgesLayer, ambientFlowLayer, hotFlowLayer)
 
-        const selId = state.selectedNodeId
         for (const e of layoutEdges) {
-          const isHot = selId && (e.from.id === selId || e.to.id === selId)
           let stroke = 'var(--border-strong)'
           let dash = ''
           if (e.kind === 'rework' || e.kind === 'retry') {
@@ -8571,163 +9181,89 @@
             stroke = 'var(--c-wait)'
             dash = '2 2'
           }
-          const baseStroke = stroke
-          if (isHot) stroke = 'var(--accent)'
-
-          const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+          const hasActFlow = showFlow && activeFlowEdgeIds.has(e.edgeId)
+          const path = document.createElementNS(SVG_NS, 'path')
+          path.setAttribute('class', 'branch-edge-line' + (hasActFlow ? ' has-active-flow' : ''))
           path.dataset.edgeLayer = 'tree'
+          path.dataset.edgeId = e.edgeId
           path.dataset.from = e.from.id
           path.dataset.to = e.to.id
-          path.dataset.baseStroke = baseStroke
-          if (e.type === 'lr') {
-            const midX = (e.x1 + e.x2) / 2
-            path.setAttribute('d', `M ${e.x1} ${e.y1} C ${midX} ${e.y1}, ${midX} ${e.y2}, ${e.x2} ${e.y2}`)
-          } else if (e.type === 'chain') {
-            path.setAttribute('d', `M ${e.x1} ${e.y1} L ${e.x2} ${e.y2 - 3}`)
-          } else {
-            path.setAttribute('d', `M ${e.x1} ${e.y1} L ${e.x1} ${e.y2} L ${e.x2} ${e.y2}`)
-          }
+          path.dataset.baseStroke = stroke
+          path.setAttribute('d', e.dFwd)
           path.setAttribute('fill', 'none')
-          path.setAttribute('stroke', stroke)
-          path.setAttribute('stroke-width', isHot ? '2' : '1.4')
+          path.setAttribute('stroke', hasActFlow ? 'var(--lvl-good)' : stroke)
+          path.setAttribute('stroke-width', hasActFlow ? '1.9' : '1.5')
+          path.setAttribute('stroke-linecap', 'round')
+          path.setAttribute('stroke-linejoin', 'round')
           if (dash) path.setAttribute('stroke-dasharray', dash)
-          path.setAttribute('opacity', isHot ? '0.95' : '0.82')
-          svg.appendChild(path)
+          path.setAttribute('opacity', hasActFlow ? '0.92' : '0.86')
+          edgesLayer.appendChild(path)
 
           if (e.type === 'chain') {
-            const tri = document.createElementNS('http://www.w3.org/2000/svg', 'polygon')
+            const tri = document.createElementNS(SVG_NS, 'polygon')
+            tri.dataset.edgeId = e.edgeId
+            tri.dataset.from = e.from.id
+            tri.dataset.to = e.to.id
+            tri.dataset.baseStroke = stroke
             tri.setAttribute('points', `${e.x2 - 3},${e.y2 - 5} ${e.x2 + 3},${e.y2 - 5} ${e.x2},${e.y2}`)
-            tri.setAttribute('fill', stroke)
-            tri.setAttribute('opacity', isHot ? '0.95' : '0.82')
-            svg.appendChild(tri)
+            tri.setAttribute('fill', hasActFlow ? 'var(--lvl-good)' : stroke)
+            tri.setAttribute('opacity', hasActFlow ? '0.92' : '0.86')
+            edgesLayer.appendChild(tri)
           }
-        }
 
-        // Map laid-out nodes for directed Swarm Board handoff/message arcs
-        const nodeBoxById = new Map()
-        for (const ln of layoutNodes) {
-          const box = { node: ln.node, x: ln.x, y: ln.y, w: NODE_W, h: NODE_H, cx: ln.x + NODE_W / 2, cy: ln.y + NODE_H / 2 }
-          nodeBoxById.set(ln.node.id, box)
-          if (ln.node._mergedDispatchId) nodeBoxById.set(ln.node._mergedDispatchId, box)
-          if (ln.node.sessionId) nodeBoxById.set(ln.node.sessionId, box)
+          const edgeFlows = edgeFlowsByEdgeId.get(e.edgeId)
+          if (edgeFlows && edgeFlows.length > 0) {
+            const sortedEdgeFlows = [...edgeFlows].sort((a, b) => (b.latestAt || 0) - (a.latestAt || 0))
+            const primaryFlow = sortedEdgeFlows[0]
+            const totalCnt = sortedEdgeFlows.reduce((acc, r) => acc + r.count, 0)
+            const hit = document.createElementNS(SVG_NS, 'path')
+            hit.setAttribute('class', 'branch-edge-hit')
+            hit.setAttribute('d', e.dFwd)
+            hit.setAttribute('fill', 'none')
+            hit.setAttribute('stroke', 'transparent')
+            hit.setAttribute('stroke-width', '12')
+            hit.addEventListener('pointerenter', () => {
+              if (branchDrag && branchDrag.moved) return
+              state.branchHoverEdge = primaryFlow.key
+              updateTreeSelectionInPlace()
+            })
+            hit.addEventListener('pointerleave', () => {
+              if (state.branchHoverEdge === primaryFlow.key) state.branchHoverEdge = null
+              updateTreeSelectionInPlace()
+            })
+            hit.addEventListener('click', (ev) => {
+              ev.stopPropagation()
+              if (Date.now() < branchSuppressClickUntil) return
+              state.branchHighlightEdge = state.branchHighlightEdge === primaryFlow.key ? null : primaryFlow.key
+              updateTreeSelectionInPlace()
+            })
+            edgesLayer.appendChild(hit)
+          }
         }
 
         if (showFlow) {
-          const pairSet = new Set(rawFlowEdges.map((fe) => `${fe.from}->${fe.to}`))
-          let rightLaneIdx = 0
-          let topLaneIdx = 0
-          let botLaneIdx = 0
-          const hotEdgeKey = state.branchHighlightEdge
-
-          for (const fe of rawFlowEdges) {
-            const a = nodeBoxById.get(fe.from)
-            const b = nodeBoxById.get(fe.to)
-            if (!a || !b || a.node.id === b.node.id) continue
-
-            const isReversePaired = pairSet.has(`${fe.to}->${fe.from}`)
-            let x0, y0, cx1, cy1, cx2, cy2, x1, y1
-            if (Math.abs(a.x - b.x) < NODE_W * 0.6) {
-              // Same-column vertical siblings: clean right-side curved arc (fanned out cleanly)
-              const goingDown = a.cy <= b.cy
-              const bow = 32 + (rightLaneIdx % 4) * 16 + (isReversePaired && !goingDown ? 18 : 0)
-              rightLaneIdx++
-              const edgeX = Math.max(a.x + a.w, b.x + b.w)
-              const anchorOff = isReversePaired ? (goingDown ? -5 : 5) : 0
-              x0 = a.x + a.w
-              y0 = a.cy + anchorOff
-              x1 = b.x + b.w
-              y1 = b.cy + anchorOff
-              cx1 = edgeX + bow
-              cy1 = y0
-              cx2 = edgeX + bow
-              cy2 = y1
-            } else if (a.x < b.x) {
-              // Left-to-right (e.g. coordinator -> worker): arc cleanly over top
-              const lift = 18 + (topLaneIdx % 3) * 12
-              topLaneIdx++
-              x0 = a.cx + a.w * 0.18
-              y0 = a.y
-              x1 = b.cx - b.w * 0.18
-              y1 = b.y
-              const arcY = Math.min(a.y, b.y) - lift
-              cx1 = x0 + (x1 - x0) * 0.3
-              cy1 = arcY
-              cx2 = x0 + (x1 - x0) * 0.7
-              cy2 = arcY
-            } else {
-              // Right-to-left return (e.g. worker -> coordinator): arc cleanly underneath
-              const drop = 18 + (botLaneIdx % 3) * 12
-              botLaneIdx++
-              x0 = a.cx - a.w * 0.18
-              y0 = a.y + a.h
-              x1 = b.cx + b.w * 0.18
-              y1 = b.y + b.h
-              const arcY = Math.max(a.y + a.h, b.y + b.h) + drop
-              cx1 = x0 + (x1 - x0) * 0.3
-              cy1 = arcY
-              cx2 = x0 + (x1 - x0) * 0.7
-              cy2 = arcY
-            }
-
-            const mx = 0.125 * x0 + 0.375 * cx1 + 0.375 * cx2 + 0.125 * x1
-            const my = 0.125 * y0 + 0.375 * cy1 + 0.375 * cy2 + 0.125 * y1
-            const edgeKey = `${a.node.id}->${b.node.id}`
-            const isHot =
-              (hotEdgeKey && hotEdgeKey === edgeKey) ||
-              (selId && (a.node.id === selId || b.node.id === selId))
-            const isAct = Boolean(fe.active)
-
-            const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
-            path.setAttribute('class', 'branch-flow-path' + (isAct ? ' is-active' : '') + (isHot ? ' is-hot' : ''))
-            path.setAttribute('d', `M ${x0.toFixed(1)} ${y0.toFixed(1)} C ${cx1.toFixed(1)} ${cy1.toFixed(1)}, ${cx2.toFixed(1)} ${cy2.toFixed(1)}, ${x1.toFixed(1)} ${y1.toFixed(1)}`)
-            path.setAttribute('marker-end', isHot ? 'url(#branch-arrow-hot)' : isAct ? 'url(#branch-arrow-active)' : 'url(#branch-arrow-flow)')
-            path.dataset.edgeLayer = 'flow'
-            path.dataset.edgeKey = edgeKey
-            path.dataset.from = a.node.id
-            path.dataset.to = b.node.id
-            svg.appendChild(path)
-
-            const cnt = typeof fe.count === 'number' && fe.count > 0 ? fe.count : 1
-            const summary = typeof fe.latestSummary === 'string' ? fe.latestSummary : ''
-            const hasDone = Boolean(fe.hasDone) || /\[done\]/i.test(summary)
-            const badge = document.createElement('button')
-            badge.type = 'button'
-            badge.className = 'branch-flow-badge num' + (isAct ? ' is-active' : '') + (isHot ? ' is-hot' : '')
-            badge.dataset.edgeKey = edgeKey
-            badge.dataset.from = a.node.id
-            badge.dataset.to = b.node.id
-            badge.textContent = cnt > 1 ? `×${cnt}` : hasDone ? '✓' : '→'
-            const fromLbl = localizeJoinTitle(a.node.title)
-            const toLbl = localizeJoinTitle(b.node.title)
-            const tipInfo = {
-              color: isAct ? 'var(--lvl-good)' : 'var(--accent)',
-              title: `${fromLbl} → ${toLbl}`,
-              badge: hasDone ? t('branchFlowDoneTag') : '',
-              valueText: t('branchFlowTooltipCount', { count: cnt }),
-              shareText: fe.latestAt ? fmtTimeShort(fe.latestAt) : '',
-              detail: summary,
-            }
-            badge.addEventListener('pointerenter', (ev) => {
-              path.classList.add('is-hot')
-              showTmTooltip(ev, tipInfo)
+          const allRecs = [...flowRecordByKey.values()].sort((a, b) => (b.latestAt || 0) - (a.latestAt || 0))
+          const activeRecs = allRecs.filter((r) => r.active).slice(0, 5)
+          let usedDots = 0
+          activeRecs.forEach((rec, i) => {
+            ambientFlowLayer.appendChild(createFlowPacketEl(rec.motion, 'active', (i % 4) * 0.45))
+            usedDots++
+          })
+          const remain = Math.max(0, 8 - usedDots)
+          liveWorkingPulses.slice(0, remain).forEach((p, i) => {
+            ambientFlowLayer.appendChild(createFlowPacketEl(p.motion, 'active', ((i + usedDots) % 4) * 0.42))
+            usedDots++
+          })
+          if (usedDots === 0 && allRecs.length > 0) {
+            allRecs.slice(0, 2).forEach((rec, i) => {
+              ambientFlowLayer.appendChild(createFlowPacketEl(rec.motion, 'idle', i * 0.7))
             })
-            badge.addEventListener('pointermove', moveTmTooltip)
-            badge.addEventListener('pointerleave', () => {
-              hideTmTooltip()
-              updateTreeSelectionInPlace()
-            })
-            badge.addEventListener('click', (ev) => {
-              ev.stopPropagation()
-              state.branchHighlightEdge = state.branchHighlightEdge === edgeKey ? null : edgeKey
-              state.selectedNodeId = b.node.id
-              updateTreeSelectionInPlace()
-            })
-            stage.appendChild(badge)
-            branchFlowBadges.push({ el: badge, x: mx, y: my })
           }
         }
+
         stage.appendChild(svg)
 
+        const selId = state.selectedNodeId
         for (const ln of layoutNodes) {
           const n = ln.node
           const ls = resolveNodeLiveState(n)
@@ -8741,26 +9277,54 @@
           el.style.top = ln.y + 'px'
           el.dataset.nodeId = n.id
           if (n._mergedDispatchId) el.dataset.mergedId = n._mergedDispatchId
+
           const branchTitle = localizeJoinTitle(n.title)
           const localizedAction = localizeFriendlyAction(n.currentAction)
-          el.title = localizedAction ? `${branchTitle}\n${localizedAction}` : branchTitle
+          const flowCtx = nodeFlowContextById.get(n.id)
+          let narrativeTxt = ''
+          if (ls === 'working') {
+            narrativeTxt = `▸ ${localizedAction || t('liveBadgeWorking')}`
+          } else if (ls === 'waiting') {
+            narrativeTxt = `⏸ ${localizedAction || t('liveBadgeWaiting')}`
+          } else if (ls === 'error') {
+            narrativeTxt = `✕ ${localizedAction || t('liveBadgeError')}`
+          } else if (flowCtx && flowCtx.lastOut) {
+            narrativeTxt = t('branchNodeLastOut', { to: flowCtx.lastOut.toLabel, sum: flowCtx.lastOut.summary || '' })
+          } else if (flowCtx && flowCtx.lastIn) {
+            narrativeTxt = t('branchNodeLastIn', { from: flowCtx.lastIn.fromLabel, sum: flowCtx.lastIn.summary || '' })
+          } else if (localizedAction) {
+            narrativeTxt = ls === 'done' ? `✓ ${localizedAction}` : localizedAction
+          } else if (ls === 'parked') {
+            narrativeTxt = t('liveBadgeParked')
+          } else if (ls === 'done') {
+            narrativeTxt = `✓ ${t('liveBadgeDone')}`
+          }
 
+          // Row 1: Header (live dot + root mark + seq + group + role + edge chip + right-aligned live badge)
           const top = document.createElement('div')
           top.className = 'branch-node-top'
+          const topLeft = document.createElement('div')
+          topLeft.className = 'branch-node-top-left'
           const st = document.createElement('span')
           st.className = 'live-dot ' + ls
-          top.appendChild(st)
+          topLeft.appendChild(st)
+          if (n.kind === 'run') {
+            const rm = document.createElement('span')
+            rm.className = 'root-lane-tag'
+            rm.textContent = '◈'
+            topLeft.appendChild(rm)
+          }
           if (n._seq) {
             const sq = document.createElement('span')
             sq.className = 'seq-tag num'
             sq.textContent = n._seq
-            top.appendChild(sq)
+            topLeft.appendChild(sq)
           }
           if (n.meta && n.meta.group !== undefined) {
             const gt = document.createElement('span')
             gt.className = 'meta-tag group num'
             gt.textContent = String(n.meta.group)
-            top.appendChild(gt)
+            topLeft.appendChild(gt)
           }
           if (n.meta && n.meta.role) {
             const rp = document.createElement('span')
@@ -8768,12 +9332,16 @@
             rp.className = roleTagClass(n.meta.role)
             rp.textContent = rl
             rp.title = rl
-            top.appendChild(rp)
+            topLeft.appendChild(rp)
           }
-          const tEl = document.createElement('span')
-          tEl.className = 'branch-node-title'
-          tEl.textContent = n._dispLabel ? `${n._dispLabel}` : branchTitle
-          top.appendChild(tEl)
+          const edgeChipTxt = edgeKindBadgeLabel(n._edgeKind)
+          if (edgeChipTxt) {
+            const ec = document.createElement('span')
+            ec.className = n._edgeKind === 'rework' || n._edgeKind === 'retry' ? 'rework-pill' : 'rel-pill'
+            ec.textContent = edgeChipTxt
+            topLeft.appendChild(ec)
+          }
+          top.appendChild(topLeft)
           const badgeTxt = liveStateBadgeLabel(ls)
           if (badgeTxt) {
             const lb = document.createElement('span')
@@ -8782,27 +9350,43 @@
             top.appendChild(lb)
           }
 
+          // Row 2: Dedicated full-width title
+          const tEl = document.createElement('div')
+          tEl.className = 'branch-node-title'
+          tEl.textContent = n._dispLabel ? `${n._dispLabel} · ${branchTitle}` : branchTitle
+
+          // Row 3: Live action / flow context narrative
+          const actEl = document.createElement('div')
+          actEl.className = 'branch-node-action'
+          actEl.textContent = narrativeTxt
+
+          // Row 4: Footer (scaled agent icon+name | duration + tokens + confidence dot)
           const bot = document.createElement('div')
           bot.className = 'branch-node-bot num'
-          const agentHtml = n.provider ? agentTagHtml(n.provider, '', false) : `<span>${escHtml(n.kind === 'run' ? t('branchRootLabel') : statusLabel(n.status))}</span>`
-          const rightValHtml = n.tokens > 0
-            ? escHtml(fmtTokens(n.tokens))
-            : (() => {
-                const dCls = lvlCls(n.kind === 'run' ? '' : orchDurationLevel(n.wallMs), 'val-').trim()
-                return dCls ? `<span class="${dCls}">${escHtml(fmtDuration(n.wallMs))}</span>` : escHtml(fmtDuration(n.wallMs))
-              })()
+          const agentHtml = n.provider
+            ? agentTagHtml(n.provider, '', false)
+            : `<span>${escHtml(n.kind === 'run' ? t('branchRootLabel') : statusLabel(n.status))}</span>`
+          const metricParts = []
+          if (n.wallMs > 0) {
+            const dCls = lvlCls(n.kind === 'run' ? '' : orchDurationLevel(n.wallMs), 'val-').trim()
+            metricParts.push(dCls ? `<span class="${dCls}">${escHtml(fmtDuration(n.wallMs))}</span>` : escHtml(fmtDuration(n.wallMs)))
+          }
+          if (n.tokens > 0) metricParts.push(escHtml(fmtTokens(n.tokens)))
           bot.innerHTML =
             `<span style="display:inline-flex;align-items:center;min-width:0;overflow:hidden">${agentHtml}</span>` +
-            `<span style="display:inline-flex;align-items:center;gap:3px;flex:0 0 auto">${rightValHtml}<span class="conf-dot ${n.confidence}"></span></span>`
+            `<span class="branch-node-metrics">${metricParts.join(' · ')}<span class="conf-dot ${n.confidence}"></span></span>`
 
-          el.append(top)
-          if (hasLiveMeta) {
-            const actEl = document.createElement('div')
-            actEl.className = 'branch-node-action'
-            actEl.textContent = localizeFriendlyAction(n.currentAction) || (ls === 'parked' ? t('liveBadgeParked') : '')
-            el.append(actEl)
-          }
-          el.append(bot)
+          el.append(top, tEl, actEl, bot)
+
+          el.addEventListener('pointerenter', () => {
+            if (branchDrag && branchDrag.moved) return
+            state.branchHoverNodeId = n.id
+            updateTreeSelectionInPlace()
+          })
+          el.addEventListener('pointerleave', () => {
+            if (state.branchHoverNodeId === n.id) state.branchHoverNodeId = null
+            updateTreeSelectionInPlace()
+          })
           el.addEventListener('click', (e) => {
             e.stopPropagation()
             if (Date.now() < branchSuppressClickUntil) return
@@ -8829,7 +9413,7 @@
           }
 
           stage.appendChild(el)
-          branchNodeRefs.push({ el, x: ln.x, y: ln.y, w: NODE_W, h: NODE_H })
+          branchNodeRefs.push({ id: n.id, mergedId: n._mergedDispatchId || null, el, x: ln.x, y: ln.y, w: NODE_W, h: NODE_H })
         }
 
         vp.appendChild(stage)
@@ -8837,39 +9421,33 @@
         const resizeObs = typeof ResizeObserver === 'function'
           ? new ResizeObserver(() => {
               if (!branchViewCtx || branchViewCtx.vp !== vp || !vp.clientWidth || !vp.clientHeight) return
-              if (state.branchAutoFit) {
-                if (fitAndCenterBranch()) state.branchAutoFit = false
-              } else {
-                applyBranchTransform()
-              }
+              applyBranchCameraOrTransform()
             })
           : null
         if (resizeObs) resizeObs.observe(vp)
-        branchViewCtx = { vp, stage, svg, nodes: branchNodeRefs, flowBadges: branchFlowBadges, totalW, totalH, resizeObs }
+        branchViewCtx = { vp, stage, svg, nodes: branchNodeRefs, flowRecordByKey, hotFlowLayer, totalW, totalH, resizeObs }
 
-        if (state.branchAutoFit) {
+        if (state.branchCameraMode === 'focus' || state.branchCameraMode === 'fit') {
           requestAnimationFrame(() => {
-            if (fitAndCenterBranch()) state.branchAutoFit = false
+            applyBranchCameraOrTransform()
           })
         } else {
           applyBranchTransform()
+          syncBranchToolbarButtons()
         }
+        updateTreeSelectionInPlace()
 
-        // Unified wheel: Ctrl/Meta = cursor-anchored pinch zoom; plain wheel/2-finger = free 2D pan
+        // Drag to pan; Ctrl/Meta+wheel (trackpad pinch) zooms. Plain wheel / 2-finger scroll bubbles to scroll page.
         vp.addEventListener(
           'wheel',
           (e) => {
-            e.preventDefault()
             if (e.ctrlKey || e.metaKey) {
+              e.preventDefault()
               const clamped = Math.max(-80, Math.min(80, e.deltaY))
               const factor = Math.exp(-clamped * 0.008)
-              state.branchAutoFit = false
+              state.branchCameraMode = 'manual'
               applyBranchZoom(state.branchZoom * factor, e.clientX, e.clientY)
-            } else {
-              state.branchAutoFit = false
-              state.branchTx -= e.deltaX
-              state.branchTy -= e.deltaY
-              applyBranchTransform()
+              syncBranchToolbarButtons()
             }
           },
           { passive: false }
@@ -8883,8 +9461,9 @@
         vp.addEventListener('gesturechange', (e) => {
           e.preventDefault()
           if (typeof e.scale === 'number' && Number.isFinite(e.scale)) {
-            state.branchAutoFit = false
+            state.branchCameraMode = 'manual'
             applyBranchZoom(branchGestureBaseZoom * e.scale)
+            syncBranchToolbarButtons()
           }
         })
 
@@ -8897,14 +9476,16 @@
           else if (e.key === 'ArrowDown') state.branchTy -= step
           else return
           e.preventDefault()
-          state.branchAutoFit = false
+          state.branchCameraMode = 'manual'
           applyBranchTransform()
+          syncBranchToolbarButtons()
         })
 
         // Free 4-way Pointer drag anywhere (4px threshold preserves node click)
         vp.addEventListener('pointerdown', (e) => {
           if (e.pointerType === 'mouse' && e.button !== 0) return
           if (e.target.closest('.branch-toggle')) return
+          hideTmTooltip()
           branchDrag = {
             id: e.pointerId,
             startX: e.clientX,
@@ -8922,7 +9503,8 @@
           if (!branchDrag.moved) {
             if (Math.hypot(dx, dy) < 4) return
             branchDrag.moved = true
-            state.branchAutoFit = false
+            state.branchCameraMode = 'manual'
+            syncBranchToolbarButtons()
             try {
               vp.setPointerCapture(branchDrag.id)
               branchDrag.captured = true
@@ -8948,6 +9530,17 @@
           branchDrag = null
           vp.classList.remove('panning')
         }
+        vp.addEventListener('click', (e) => {
+          if (Date.now() < branchSuppressClickUntil) return
+          if (e.target.closest('.branch-node, .branch-toggle, .branch-edge-hit')) return
+          if (state.selectedNodeId || state.branchHighlightEdge || state.branchHoverEdge || state.branchHoverNodeId) {
+            state.selectedNodeId = null
+            state.branchHighlightEdge = null
+            state.branchHoverEdge = null
+            state.branchHoverNodeId = null
+            updateTreeSelectionInPlace()
+          }
+        })
         vp.addEventListener('pointerup', finishDrag)
         vp.addEventListener('pointercancel', finishDrag)
       }
@@ -8970,6 +9563,8 @@
         $('tree-branch-actions').classList.toggle('hidden', !isTree || state.treeView !== 'branch')
         $('tl-gantt-actions').classList.toggle('hidden', !isGantt)
         $('tl-gantt-hint').classList.toggle('hidden', !isGantt)
+        syncFlowCardTabUI()
+        if (isTree && state.treeView === 'branch') syncBranchToolbarButtons()
         if (!isGantt) destroyGanttCtx()
       }
 
@@ -9842,21 +10437,23 @@
         return t('retroSevNotice')
       }
 
-      function jumpFromFlowRetroEvidence(ev) {
+      function jumpFromFlowRetroEvidence(ev, opts) {
         if (!ev) return
+        const switchToChart = !opts || opts.switchToChart !== false
         if (ev.nodeId && state.nodeById.has(ev.nodeId)) {
           const target = state.nodeById.get(ev.nodeId)
           state.selectedNodeId = target.id
-          if (state.flowMode !== 'timeline') {
-            let p = state.displayParentById.get(state.selectedNodeId)
-            while (p) {
-              state.dirExpanded.add(p)
-              state.branchCollapsed.delete(p)
-              p = state.displayParentById.get(p)
+          if (switchToChart) {
+            setFlowCardTab('chart')
+            if (state.flowMode !== 'timeline') {
+              expandAncestorsForNodes([target.id])
+              renderTreeView()
+              if (state.treeView === 'branch') {
+                requestAnimationFrame(() => focusBranchNodes([target.id], { setMode: 'manual' }))
+              }
+            } else {
+              updateTimelineSelectionInPlace()
             }
-            renderTreeView()
-          } else {
-            updateTimelineSelectionInPlace()
           }
           openDrawer(target)
           return
@@ -9873,15 +10470,17 @@
       function hideFlowRetroCards() {
         const retroCard = $('flow-retro-card')
         if (retroCard) retroCard.classList.add('hidden')
-        const bdCard = $('flow-breakdown-card')
-        if (bdCard) bdCard.classList.add('hidden')
-        const mainGrid = $('flow-main-grid')
-        if (mainGrid) mainGrid.classList.add('no-breakdown')
+        const tabWrap = $('flow-retro-dim-tabs')
+        if (tabWrap) {
+          tabWrap.innerHTML = ''
+          tabWrap.classList.add('hidden')
+        }
+        const dList = $('flow-retro-dim-list')
+        if (dList) dList.innerHTML = `<div class="note">${escHtml(t('retroEmpty'))}</div>`
       }
 
       function renderFlowRetroCard(report) {
         const card = $('flow-retro-card')
-        const bdCard = $('flow-breakdown-card')
         if (!report) {
           hideFlowRetroCards()
           return
@@ -9940,7 +10539,7 @@
                 chip.className = 'retro-ev-chip'
                 chip.type = 'button'
                 chip.textContent = ev.label
-                chip.addEventListener('click', () => jumpFromFlowRetroEvidence(ev))
+                chip.addEventListener('click', () => jumpFromFlowRetroEvidence(ev, { switchToChart: true }))
                 evRow.appendChild(chip)
               }
               box.appendChild(evRow)
@@ -9953,12 +10552,9 @@
         if (dims.length > 0 && !dims.includes(state.flowRetroDim)) {
           state.flowRetroDim = dims[0]
         }
-        const noBreakdown = dims.length === 0
-        if (bdCard) bdCard.classList.toggle('hidden', noBreakdown)
-        const mainGrid = $('flow-main-grid')
-        if (mainGrid) mainGrid.classList.toggle('no-breakdown', noBreakdown)
         const tabWrap = $('flow-retro-dim-tabs')
         tabWrap.innerHTML = ''
+        tabWrap.classList.toggle('hidden', dims.length === 0)
         for (const key of dims) {
           const b = document.createElement('button')
           b.className = 'dim-btn' + (key === state.flowRetroDim ? ' active' : '')
@@ -10003,11 +10599,14 @@
               `<div class="rank-sub num">${escHtml(sub)}</div>`
             if (clickable) {
               el.addEventListener('click', () =>
-                jumpFromFlowRetroEvidence({
-                  nodeId: row.nodeId,
-                  sessionId: row.sessionId,
-                  label: row.label,
-                })
+                jumpFromFlowRetroEvidence(
+                  {
+                    nodeId: row.nodeId,
+                    sessionId: row.sessionId,
+                    label: row.label,
+                  },
+                  { switchToChart: false }
+                )
               )
             }
             dList.appendChild(el)
@@ -10087,15 +10686,27 @@
           state.topoRoot = buildTopologyTree(graph)
           if (isNewRun) {
             state.branchHighlightEdge = null
+            state.branchHoverEdge = null
+            state.branchHoverNodeId = null
             state.dirExpanded.clear()
             state.branchCollapsed.clear()
             state.branchTx = 0
             state.branchTy = 0
-            state.branchAutoFit = true
+            state.branchCameraMode = 'focus'
+            state.branchFocusCursor = 0
             state.ganttZoom = 1
             state.dirExpanded.add(state.topoRoot.id)
+            const focusTargets = findBranchFocusTargets(state.topoRoot, graph)
+            const keepExpanded = new Set([state.topoRoot.id])
+            for (const ft of focusTargets) {
+              let p = state.displayParentById.get(ft.id)
+              while (p) {
+                keepExpanded.add(p)
+                p = state.displayParentById.get(p)
+              }
+            }
             const collapseDeep = (n, depth) => {
-              if (depth >= 1 && n.children && n.children.length > 5) {
+              if (depth >= 1 && n.children && n.children.length > 5 && !keepExpanded.has(n.id)) {
                 state.branchCollapsed.add(n.id)
               }
               for (const ch of n.children || []) collapseDeep(ch, depth + 1)
@@ -10360,7 +10971,11 @@
         }
         const target = path[path.length - 1]
         state.selectedNodeId = target.id
+        setFlowCardTab('chart')
         renderTreeView()
+        if (state.treeView === 'branch') {
+          requestAnimationFrame(() => focusBranchNodes([target.id], { setMode: 'manual' }))
+        }
         openDrawer(target)
       }
 
@@ -11693,6 +12308,7 @@
             if (state.flowMode !== 'timeline') renderTreeView()
             else renderTimeline(state.lastGraph)
           }
+          syncBranchToolbarButtons()
           if (state.lastFlowRetro) void loadFlowRetro(state.lastGraph.run.runId, false)
         }
         if (state.reqLoaded) renderRequests()
@@ -12319,6 +12935,10 @@
         $('flow-retro-chev').classList.toggle('open', !state.flowRetroCollapsed)
         setCollapsibleOpen($('flow-retro-collapse'), !state.flowRetroCollapsed)
       })
+      // Merged Flow card tabs (图表 | 维度拆解)
+      document.querySelectorAll('.flow-card-tab[data-flowtab]').forEach((btn) => {
+        btn.addEventListener('click', () => setFlowCardTab(btn.dataset.flowtab))
+      })
       // Merged Flow view toggles (目录树 | 分支图 | 时间流 | 甘特图)
       document.querySelectorAll('.dim-btn[data-orchview]').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -12326,7 +12946,7 @@
           if (v === 'dir' || v === 'branch') {
             state.flowMode = 'tree'
             state.treeView = v
-            if (v === 'branch') state.branchAutoFit = true
+            if (v === 'branch') state.branchCameraMode = 'focus'
             renderTreeView()
           } else {
             state.flowMode = 'timeline'
@@ -12350,26 +12970,43 @@
         renderTreeView()
       })
       $('btn-branch-out').addEventListener('click', () => {
-        state.branchAutoFit = false
+        state.branchCameraMode = 'manual'
         applyBranchZoom(state.branchZoom - 0.15)
+        syncBranchToolbarButtons()
       })
       $('btn-branch-in').addEventListener('click', () => {
-        state.branchAutoFit = false
+        state.branchCameraMode = 'manual'
         applyBranchZoom(state.branchZoom + 0.15)
+        syncBranchToolbarButtons()
       })
       $('btn-branch-fit').addEventListener('click', () => {
         if (!branchViewCtx) {
-          state.branchAutoFit = true
+          state.branchCameraMode = state.branchCameraMode === 'focus' ? 'fit' : 'focus'
           renderTreeView()
           return
         }
-        state.branchAutoFit = false
-        fitAndCenterBranch()
+        if (state.branchCameraMode === 'focus') {
+          state.branchCameraMode = 'fit'
+          fitAndCenterBranch()
+        } else {
+          state.branchCameraMode = 'focus'
+          focusCurrentBranch({ expand: true })
+        }
+        syncBranchToolbarButtons()
       })
       $('btn-branch-expand').addEventListener('click', () => {
-        state.branchCollapsed.clear()
-        state.branchAutoFit = true
+        if (!state.topoRoot) return
+        if (state.branchCollapsed.size > 0) {
+          state.branchCollapsed.clear()
+        } else {
+          const walk = (n) => {
+            if (n.children && n.children.length > 0) state.branchCollapsed.add(n.id)
+            for (const ch of n.children || []) walk(ch)
+          }
+          walk(state.topoRoot)
+        }
         renderTreeView()
+        syncBranchToolbarButtons()
       })
       // Gantt free zoom controls
       $('btn-gantt-out').addEventListener('click', () => {
@@ -12448,7 +13085,6 @@
       if (btnBranchFlow) {
         btnBranchFlow.addEventListener('click', () => {
           state.branchShowFlow = !state.branchShowFlow
-          state.branchAutoFit = false
           if (state.topoRoot && state.treeView === 'branch') renderTreeBranch(state.topoRoot)
         })
       }
@@ -12490,6 +13126,7 @@
           }
         }
         state.flowMode = nextMode
+        setFlowCardTab('chart')
         closeDrawer()
         switchTab('flow')
       })
@@ -13074,6 +13711,8 @@
             if (state.lastActivity) renderTokenActivity(state.lastActivity)
           } else if (state.tab === 'flow' && state.flowMode === 'timeline' && state.lastGraph) {
             if (typeof ganttViewCtx !== 'undefined' && ganttViewCtx) renderGanttScale(ganttViewCtx, false)
+          } else if (state.tab === 'flow' && state.flowMode !== 'timeline' && state.treeView === 'branch' && branchViewCtx) {
+            applyBranchCameraOrTransform()
           }
         },
         subscribe: (cb) => {

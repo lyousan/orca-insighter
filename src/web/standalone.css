@@ -860,36 +860,21 @@ html[data-surface="standalone"] #orch-run-strip .tl-ov-stats {
   font-size: 11.5px;
 }
 
-html[data-surface="standalone"] #flow-main-grid {
-  gap: 14px;
-}
-
-html[data-surface="standalone"] #flow-retro-findings {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-  gap: 8px;
-}
-
-html[data-surface="standalone"] .retro-finding {
-  padding: 9px 11px;
-  gap: 4px;
-}
-
-html[data-surface="standalone"] .retro-finding-title {
-  font-size: 12px;
-}
-
-html[data-surface="standalone"] .retro-finding-detail,
-html[data-surface="standalone"] .retro-finding-sug {
-  font-size: 11px;
-}
-
-html[data-surface="standalone"] #view-flow {
-  gap: 12px !important;
-}
-
 html[data-surface="standalone"] #view-flow .tree-card {
   padding: 12px 14px;
+  gap: 10px;
+}
+
+html[data-surface="standalone"] .flow-card-tabs {
+  gap: 6px;
+}
+
+html[data-surface="standalone"] .flow-card-tab {
+  font-size: 12.5px;
+  padding: 4px 12px 8px;
+}
+
+html[data-surface="standalone"] .flow-tab-panel {
   gap: 10px;
 }
 

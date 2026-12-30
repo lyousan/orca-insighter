@@ -560,7 +560,8 @@ test('panel inline script parses cleanly, removes legacy preset/bodapi symbols, 
   for (const sym of [
     'flow-retro-card',
     'flow-retro-findings',
-    'flow-breakdown-card',
+    'flow-tab-card',
+    'flow-breakdown-panel',
     'flowRetroCollapsed: true',
     'hideFlowRetroCards',
     'insight.retro',
@@ -588,12 +589,18 @@ test('panel inline script parses cleanly, removes legacy preset/bodapi symbols, 
   const flowEnd = html.indexOf('id="view-requests"', flowStart)
   assert.ok(flowStart >= 0 && flowEnd > flowStart, 'Expected #view-flow section')
   const flowHtml = html.slice(flowStart, flowEnd)
-  const gridIdx = flowHtml.indexOf('id="flow-main-grid"')
-  const treeCardIdx = flowHtml.indexOf('class="card tree-card"')
-  const bdIdx = flowHtml.indexOf('id="flow-breakdown-card"')
-  assert.ok(gridIdx >= 0 && treeCardIdx > gridIdx && bdIdx > treeCardIdx, 'Expected .tree-card before #flow-breakdown-card inside #flow-main-grid')
-  const bdSlice = flowHtml.slice(bdIdx)
-  assert.ok(bdSlice.includes('id="flow-retro-dim-tabs"') && bdSlice.includes('id="flow-retro-dim-list"'), 'Expected breakdown tabs and list inside #flow-breakdown-card')
+  assert.ok(!flowHtml.includes('id="flow-main-grid"'), 'Expected obsolete 2-column #flow-main-grid to be removed')
+  assert.ok(flowHtml.includes('id="flow-tab-card"'), 'Expected unified #flow-tab-card inside #view-flow')
+  assert.ok(
+    /class="flow-card-tab active"[^>]*data-flowtab="chart"/.test(flowHtml),
+    'Expected chart tab to be active by default inside #flow-tab-card'
+  )
+  assert.ok(flowHtml.includes('data-flowtab="breakdown"'), 'Expected breakdown tab inside #flow-tab-card')
+  const chartPanelIdx = flowHtml.indexOf('id="flow-chart-panel"')
+  const bdPanelIdx = flowHtml.indexOf('id="flow-breakdown-panel"')
+  assert.ok(chartPanelIdx >= 0 && bdPanelIdx > chartPanelIdx, 'Expected #flow-chart-panel and #flow-breakdown-panel inside #flow-tab-card')
+  const bdSlice = flowHtml.slice(bdPanelIdx)
+  assert.ok(bdSlice.includes('id="flow-retro-dim-tabs"') && bdSlice.includes('id="flow-retro-dim-list"'), 'Expected breakdown tabs and list inside #flow-breakdown-panel')
 
   assert.ok(html.includes('.drawer.open') && html.includes('translate3d(0, 100%, 0)') && html.includes('.drawer-backdrop.open'), 'Expected drawer slide/fade animation CSS')
   assert.ok(html.includes('function roleTagClass('), 'Expected roleTagClass helper')
@@ -649,7 +656,7 @@ test('diagnostics unify severity labels into calm 提醒/Notice and standalone b
   const renderWarnMatch = html.match(/function renderWarnings\(\)\s*\{[\s\S]*?\n      \}/)
   assert.ok(renderWarnMatch && renderWarnMatch[0].includes('notifyStandaloneHooks()'), 'Expected renderWarnings to notify standalone hooks')
 
-  // Skills & MCP invocation stats + Branch Graph live status & Swarm Board flow arcs
+  // Skills & MCP invocation stats + Branch Graph live status, reused-edge flow dots, focus camera, zoom scaling, drag-only pan
   for (const key of [
     'invCardTitle',
     'invMcpTitle',
@@ -662,6 +669,12 @@ test('diagnostics unify severity labels into calm 提醒/Notice and standalone b
     'branchFlowToggle',
     'branchTickerTitle',
     'legHandoff',
+    'flowTabChart',
+    'flowTabBreakdown',
+    'branchCamFocus',
+    'branchCamOverview',
+    'branchFoldAll',
+    'branchExpandAll',
   ]) {
     assert.ok(key in zh && key in en, `Expected new i18n key ${key} in zh and en`)
   }
@@ -675,9 +688,57 @@ test('diagnostics unify severity labels into calm 提醒/Notice and standalone b
     'function renderBranchFlowTicker(',
     'function extractFlowEdges(',
     'function scheduleFlowAutoRefresh(',
-    'branch-flow-path',
-    'branch-flow-badge',
+    'function buildTreePathBetween(',
+    'function composeMotionPath(',
+    'branch-flow-packet',
+    'animateMotion',
+    "branchCameraMode: 'focus'",
+    'function findBranchFocusTargets(',
+    'function focusCurrentBranch(',
+    'function syncBranchToolbarButtons(',
   ]) {
     assert.ok(html.includes(sym), `Expected ${sym} in src/panel/index.html`)
   }
+  assert.ok(!html.includes('branch-flow-path'), 'Expected extra curved branch-flow-path arcs to be removed')
+  assert.ok(!html.includes('branch-flow-badge'), 'Expected floating branch-flow-badge overlays to be removed')
+
+  // Zoom-scaled agent name & logo inside branch graph nodes
+  assert.ok(
+    /\.branch-node \.agent-tag\s*\{[^}]*var\(--bz,\s*1\)/.test(html),
+    'Expected .branch-node .agent-tag to scale with var(--bz, 1)'
+  )
+  assert.ok(
+    !/\.branch-node-bot \.agent-logo\s*\{\s*width:\s*11px;\s*height:\s*11px;\s*\}/.test(html),
+    'Expected fixed 11px .branch-node-bot .agent-logo override to be removed'
+  )
+
+  // Drag-only panning: wheel handler must not pan via plain wheel / 2-finger deltaX/deltaY
+  const wheelBlockMatch = html.match(/vp\.addEventListener\(\s*'wheel',[\s\S]*?\{ passive: false \}\s*\)/)
+  assert.ok(wheelBlockMatch, 'Expected wheel event listener in renderTreeBranch')
+  assert.ok(wheelBlockMatch![0].includes('e.ctrlKey || e.metaKey'), 'Expected wheel listener to intercept only Ctrl/Meta zoom')
+  assert.ok(!wheelBlockMatch![0].includes('e.deltaX'), 'Expected wheel listener not to hijack 2-finger horizontal pan')
+  assert.ok(!wheelBlockMatch![0].includes('state.branchTx -='), 'Expected wheel listener not to mutate branchTx')
+  assert.ok(!wheelBlockMatch![0].includes('state.branchTy -='), 'Expected wheel listener not to mutate branchTy')
+  assert.ok(!zh.legBranchHint.includes('双指'), `Expected zh.legBranchHint to drop two-finger pan hint, got: ${zh.legBranchHint}`)
+  assert.ok(!/scroll to pan/i.test(en.legBranchHint), `Expected en.legBranchHint to drop scroll-to-pan hint, got: ${en.legBranchHint}`)
+
+  // No hover floating tooltip cards inside renderTreeBranch; click blank canvas clears active state
+  const renderBranchStart = html.indexOf('function renderTreeBranch(')
+  const renderBranchEnd = html.indexOf('function currentOrchView(', renderBranchStart)
+  assert.ok(renderBranchStart >= 0 && renderBranchEnd > renderBranchStart, 'Expected renderTreeBranch function bounds')
+  const renderBranchBody = html.slice(renderBranchStart, renderBranchEnd)
+  assert.ok(!renderBranchBody.includes('showTmTooltip('), 'Expected renderTreeBranch not to show hover floating tooltips')
+  const blankClickMatch = renderBranchBody.match(/vp\.addEventListener\('click',[\s\S]*?\n        \}\)/)
+  assert.ok(blankClickMatch, 'Expected blank-canvas click handler in renderTreeBranch')
+  assert.ok(blankClickMatch![0].includes('state.selectedNodeId = null'), 'Expected blank-canvas click to clear selectedNodeId')
+  assert.ok(blankClickMatch![0].includes('state.branchHighlightEdge = null'), 'Expected blank-canvas click to clear branchHighlightEdge')
+
+  // Symmetric fold/expand all & non-destructive passive focusCurrentBranch
+  assert.ok(html.includes('function hasCollapsibleBranchNodes('), 'Expected hasCollapsibleBranchNodes helper')
+  assert.ok(!html.includes('hasNestedCollapsibleBranchNodes'), 'Expected hasNestedCollapsibleBranchNodes to be removed')
+  const expandBtnMatch = html.match(/\$\('btn-branch-expand'\)\.addEventListener\('click',[\s\S]*?\n      \}\)/)
+  assert.ok(expandBtnMatch, 'Expected btn-branch-expand click handler')
+  assert.ok(!expandBtnMatch![0].includes('depth >= 1'), 'Expected fold-all to collapse all parent nodes symmetrically')
+  assert.ok(html.includes('focusCurrentBranch({ expand: false })'), 'Expected passive camera update not to undo manual collapse')
+  assert.ok(html.includes('focusCurrentBranch({ expand: true })'), 'Expected explicit Current trigger to expand ancestors')
 })
