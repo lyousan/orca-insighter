@@ -54,6 +54,8 @@ Common Options:
   --scope <workspace|project|all>  Query scope (default: workspace when cwd is known)
   --project <id|name>       Filter Orca project ID or name (implies --scope project)
   --workspace <path>        Override workspace path (default: cwd)
+  --extra-repo <path>       Include external Git repo path for run/retro codeOutput (repeatable)
+  --extra-repos <csv>       Comma-separated external Git repo paths for run/retro (alias: --extra-repo-paths)
   --range <preset>          Date range: today|24h|yesterday|7d|30d|all
   --tz-offset <min>         Local timezone offset minutes (JS getTimezoneOffset convention)
   --days <n>                History window in days (default: 14)
@@ -89,12 +91,28 @@ Common Options:
 interface ParsedArgs {
   positionals: string[]
   flags: Map<string, string | boolean>
+  multiFlags: Map<string, string[]>
 }
+
+const REPEATABLE_FLAGS = new Set(['extra-repo', 'extra-repos', 'extra-repo-paths'])
 
 function parseArgs(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = []
   const flags = new Map<string, string | boolean>()
+  const multiFlags = new Map<string, string[]>()
   const boolFlags = new Set(['json', 'disk', 'full', 'force', 'help', 'h', 'agent-prompt', 'no-open', 'orca'])
+
+  const recordFlag = (key: string, value: string | boolean) => {
+    flags.set(key, value)
+    if (typeof value === 'string' && REPEATABLE_FLAGS.has(key)) {
+      let arr = multiFlags.get(key)
+      if (!arr) {
+        arr = []
+        multiFlags.set(key, arr)
+      }
+      arr.push(value)
+    }
+  }
 
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]
@@ -109,14 +127,14 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     if (token.startsWith('--')) {
       const eq = token.indexOf('=')
       if (eq > 0) {
-        flags.set(token.slice(2, eq), token.slice(eq + 1))
+        recordFlag(token.slice(2, eq), token.slice(eq + 1))
         continue
       }
       const key = token.slice(2)
       if (boolFlags.has(key)) {
         flags.set(key, true)
       } else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
-        flags.set(key, argv[++i])
+        recordFlag(key, argv[++i])
       } else {
         flags.set(key, true)
       }
@@ -124,7 +142,35 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     }
     positionals.push(token)
   }
-  return { positionals, flags }
+  return { positionals, flags, multiFlags }
+}
+
+function getExtraRepoPaths(
+  flags: Map<string, string | boolean>,
+  multiFlags?: Map<string, string[]>
+): string[] | undefined {
+  const out: string[] = []
+  const singleValues = multiFlags?.get('extra-repo')
+  if (singleValues) {
+    for (const v of singleValues) {
+      const trimmed = v.trim()
+      if (trimmed) out.push(trimmed)
+    }
+  } else {
+    const v = getStr(flags, 'extra-repo')
+    if (v) out.push(v)
+  }
+  for (const key of ['extra-repos', 'extra-repo-paths']) {
+    const csvValues = multiFlags?.get(key)
+    const rawList = csvValues ?? (getStr(flags, key) ? [getStr(flags, key)!] : [])
+    for (const raw of rawList) {
+      for (const item of raw.split(',')) {
+        const trimmed = item.trim()
+        if (trimmed) out.push(trimmed)
+      }
+    }
+  }
+  return out.length > 0 ? out : undefined
 }
 
 function getStr(flags: Map<string, string | boolean>, key: string): string | undefined {
@@ -248,6 +294,7 @@ export async function runCli(
   }
   const tzOffsetMin = getInt(parsed.flags, 'tz-offset')
   const workspacePath = getStr(parsed.flags, 'workspace')
+  const extraRepoPaths = getExtraRepoPaths(parsed.flags, parsed.multiFlags)
   const days = getInt(parsed.flags, 'days')
   const globalDirRaw = getStr(parsed.flags, 'global-dir')
 
@@ -637,8 +684,9 @@ export async function runCli(
           for (const r of res.runs.slice(0, 15)) {
             const srcBadge = r.source === 'session' ? '[session] ' : ''
             const sub = r.subagentCount ? ` subagents=${r.subagentCount}` : ''
+            const pf = r.failedPreflightCount && r.failedPreflightCount > 0 ? `, failedPreflight=${r.failedPreflightCount}` : ''
             lines.push(
-              `  ${srcBadge}${r.runId} · ${r.objective} · workers=${r.workerCount}${sub} (exact=${r.exactCount}, inferred=${r.inferredCount}, unlinked=${r.unlinkedCount})`
+              `  ${srcBadge}${r.runId} · ${r.objective} · workers=${r.workerCount}${sub} (exact=${r.exactCount}, inferred=${r.inferredCount}, unlinked=${r.unlinkedCount}${pf})`
             )
           }
           return lines.join('\n')
@@ -653,6 +701,7 @@ export async function runCli(
           runId,
           detail: parsed.flags.get('full') === true || getStr(parsed.flags, 'detail') === 'full' ? 'full' : 'compact',
           confidences: getCsvEnum<LinkConfidence>(parsed.flags, 'confidences', VALID_CONFS),
+          extraRepoPaths,
           force: parsed.flags.get('force') === true,
           days,
         })
@@ -665,7 +714,7 @@ export async function runCli(
           const lines = [
             `Run ${res.run.runId}${metaSuffix}: ${res.run.objective}`,
             `  tasks=${s.taskCount} dispatches=${s.dispatchCount} subagents=${s.subagentCount} tokens=${formatTokensCompact(s.tokens)} wall=${fmtDur(s.wallMs)} active=${fmtDur(s.activeMs)} wait=${fmtDur(s.waitMs)}`,
-            `  links(dispatch): exact=${s.exactCount} inferred=${s.inferredCount} unlinked=${s.unlinkedCount} | followUp=${s.followUpCount} retry=${s.retryCount} maxDepth=${s.maxChainDepth ?? 0} gates=${s.gateCount} | source=${res.coverage.orcaSourceStatus}`,
+            `  links(dispatch): exact=${s.exactCount} inferred=${s.inferredCount} unlinked=${s.unlinkedCount}${s.failedPreflightCount && s.failedPreflightCount > 0 ? ` failedPreflight=${s.failedPreflightCount}` : ''} | followUp=${s.followUpCount} retry=${s.retryCount} maxDepth=${s.maxChainDepth ?? 0} gates=${s.gateCount} | source=${res.coverage.orcaSourceStatus}`,
           ]
           if (res.run.coordinatorLink) {
             const cl = res.run.coordinatorLink
@@ -688,6 +737,10 @@ export async function runCli(
           if (res.liveSummary) {
             const lv = res.liveSummary
             lines.push(`  live: working=${lv.working} waiting=${lv.waiting} parked=${lv.parked} done=${lv.done} error=${lv.error}`)
+          }
+          if (res.codeOutput) {
+            const c = res.codeOutput
+            lines.push(`  code: files=${c.filesChanged} (+${c.insertions}/-${c.deletions}) commits=${c.commitsCount} [${c.attribution}]`)
           }
           return lines.join('\n')
         })
@@ -737,6 +790,7 @@ export async function runCli(
           scope,
           projectId,
           workspacePath,
+          extraRepoPaths,
           dateRange,
           tzOffsetMin,
           days,
@@ -759,7 +813,7 @@ export async function runCli(
         const lines = [
           `Retro [${report.subject.type}] ${report.subject.label}`,
           `  tokens=${formatTokensCompact(f.totalTokens)} cost=${f.estimatedCostUsd !== null ? formatUsdCompact(f.estimatedCostUsd) : '—'} cache=${f.cacheHitRate !== null ? `${(f.cacheHitRate * 100).toFixed(1)}%` : '—'} wall=${fmtDur(f.wallMs)} wait=${f.waitRatioPct !== null ? `${f.waitRatioPct.toFixed(1)}%` : '—'}`,
-          `  links(${report.subject.linkUnit ?? 'session'}): exact=${report.subject.linkCounts.exact} inferred=${report.subject.linkCounts.inferred} unlinked=${report.subject.linkCounts.unlinked} | followUp=${f.followUpCount} retry=${f.retryCount} depth=${f.maxChainDepth ?? 0} toolErr=${f.toolErrorCount} compact=${f.compactionCount}${report.subject.linkCoverage ? ` | source=${report.subject.linkCoverage.orcaSourceStatus}` : ''}`,
+          `  links(${report.subject.linkUnit ?? 'session'}): exact=${report.subject.linkCounts.exact} inferred=${report.subject.linkCounts.inferred} unlinked=${report.subject.linkCounts.unlinked}${report.subject.linkCounts.failedPreflight && report.subject.linkCounts.failedPreflight > 0 ? ` failedPreflight=${report.subject.linkCounts.failedPreflight}` : ''} | followUp=${f.followUpCount} retry=${f.retryCount} depth=${f.maxChainDepth ?? 0} toolErr=${f.toolErrorCount} compact=${f.compactionCount}${report.subject.linkCoverage ? ` | source=${report.subject.linkCoverage.orcaSourceStatus}` : ''}`,
         ]
         if (report.subject.coordinatorLink) {
           const cl = report.subject.coordinatorLink

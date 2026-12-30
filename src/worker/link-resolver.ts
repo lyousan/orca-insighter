@@ -29,6 +29,7 @@ import type {
   DateRangePreset,
   LinkCoverageDto,
   OverviewScope,
+  RetroCodeOutputDto,
   RunDetailCompactDispatchDto,
   RunDetailResponse,
   RunGraphResponse,
@@ -133,6 +134,7 @@ export function buildSingleRunCoverage(
       linkedExact: graph.summary.exactCount,
       linkedInferred: graph.summary.inferredCount,
       checkedUnmatched: graph.summary.unlinkedCount,
+      failedPreflight: graph.summary.failedPreflightCount ?? 0,
       standaloneSession: 0,
       unresolvedSourceUnavailable: 0,
       notResolved: 0,
@@ -377,6 +379,7 @@ export function buildRunDetailResponse(
     includeTimeline?: boolean
     liveBindingsIncluded?: boolean
     orcaSourceStatus?: 'available' | 'partial' | 'unavailable'
+    codeOutput?: RetroCodeOutputDto
   }
 ): RunDetailResponse {
   const detail = opts?.detail === 'full' ? 'full' : 'compact'
@@ -398,6 +401,7 @@ export function buildRunDetailResponse(
         provider: node.provider ?? null,
         model: node.model ?? null,
         status: node.status,
+        ...(node.failedPreflight ? { failedPreflight: true } : {}),
         liveState: node.liveState ?? null,
         sessionId: node.sessionId,
         confidence: node.confidence,
@@ -451,6 +455,7 @@ export function buildRunDetailResponse(
   if (graph.flowEvents && graph.flowEvents.length > 0) {
     out.recentFlowEvents = graph.flowEvents.slice(-(detail === 'full' ? 40 : 10))
   }
+  if (opts?.codeOutput) out.codeOutput = opts.codeOutput
   if (includeTree) out.tree = graph.tree
   if (includeTimeline) out.timeline = graph.timeline
   if (includeTree) out.edges = graph.edges

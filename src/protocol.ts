@@ -326,6 +326,7 @@ export interface RunSummary {
   exactCount: number
   inferredCount: number
   unlinkedCount: number
+  failedPreflightCount?: number
   workspacePaths: string[]
   meta?: SemanticMeta
 }
@@ -373,6 +374,7 @@ export interface LinkCoverageDto {
     linkedExact: number
     linkedInferred: number
     checkedUnmatched: number
+    failedPreflight?: number
     standaloneSession: number
     unresolvedSourceUnavailable: number
     notResolved: number
@@ -380,7 +382,7 @@ export interface LinkCoverageDto {
   notes: string[]
 }
 
-export type IdentityLinkStatus = 'bound_exact' | 'inferred' | 'ambiguous' | 'unlinked' | 'missing'
+export type IdentityLinkStatus = 'bound_exact' | 'inferred' | 'ambiguous' | 'unlinked' | 'missing' | 'failed_preflight'
 
 export interface LinkEvidenceDto {
   identityEvidence: {
@@ -418,6 +420,7 @@ export type UsageAttributionStatus =
   | 'shared_session_rolled_up'
   | 'zero_requests'
   | 'unlinked_no_session'
+  | 'failed_preflight'
   | 'pricing_unavailable'
 
 export type PricingCoverageStatus = 'full' | 'partial' | 'unavailable' | 'not_applicable'
@@ -481,6 +484,7 @@ export interface TreeNodeDto {
   title: string
   subtitle?: string
   status: string
+  failedPreflight?: boolean
   provider?: AgentProvider
   model?: string
   confidence: LinkConfidence
@@ -742,6 +746,7 @@ export interface RetroSubjectDto {
     exact: number
     inferred: number
     unlinked: number
+    failedPreflight?: number
   }
   linkUnit?: 'session' | 'dispatch'
   linkCoverage?: LinkCoverageDto
@@ -785,6 +790,7 @@ export interface RetroQuery {
   scope?: OverviewScope
   projectId?: string | null
   workspacePath?: string | null
+  extraRepoPaths?: string[]
   dateRange?: DateRangePreset
   tzOffsetMin?: number
   days?: number
@@ -818,6 +824,7 @@ export interface RunGraphResponse {
     exactCount: number
     inferredCount: number
     unlinkedCount: number
+    failedPreflightCount?: number
     followUpCount: number
     retryCount: number
     maxChainDepth?: number
@@ -857,6 +864,7 @@ export interface RunDetailCompactDispatchDto {
   provider: AgentProvider | null
   model: string | null
   status: string
+  failedPreflight?: boolean
   liveState: NodeLiveState | null
   sessionId: string | null
   confidence: LinkConfidence
@@ -897,6 +905,7 @@ export interface RunDetailResponse {
   liveSummary?: RunGraphResponse['liveSummary']
   recentFlowEvents?: RunFlowEventDto[]
   warnings: string[]
+  codeOutput?: RetroCodeOutputDto
   tree?: TreeNodeDto
   timeline?: RunGraphResponse['timeline']
   edges?: RelationEdge[]

@@ -6,17 +6,45 @@
  */
 import type { SemanticMeta } from './model'
 
+const ROLE_ALTERNATION =
+  'Coordinator|Implementer|Reviewer|Fixer|Planner|Tester|Researcher|Explorer|Explore|Debugger|Architect|Writer|Verifier|Auditor'
+
 const ROLE_PATTERN =
   /\[(Coordinator|Implementer|Reviewer|Fixer|Planner|Tester|Researcher|Explorer|Explore|Debugger|Architect|Writer|Verifier|Lead|Coder|Auditor)(?:-R(\d+))?\]/i
 
-const PLAIN_ROLE_PATTERN =
-  /\b(Coordinator|Implementer|Reviewer|Fixer|Planner|Tester|Researcher|Explorer|Explore|Debugger|Architect|Writer|Verifier|Auditor)\b/i
+const PLAIN_ROLE_PATTERN = new RegExp(`\\b(${ROLE_ALTERNATION})\\b`, 'i')
 
-const SPEC_LEAD_ROLE_PATTERN =
-  /^(?:[#*\s\-•·]+)?(Coordinator|Implementer|Reviewer|Fixer|Planner|Tester|Researcher|Explorer|Explore|Debugger|Architect|Writer|Verifier|Auditor)\b/i
+const SPEC_LEAD_ROLE_PATTERN = new RegExp(
+  `^(?:[#*\\s\\-•·]+)?(${ROLE_ALTERNATION})\\b`,
+  'i'
+)
 
-const SPEC_SELF_ROLE_PATTERN =
-  /(?:你是|作为|You are (?:an? |the )?)(?:独立(?:只读)?\s*)?(Coordinator|Implementer|Reviewer|Fixer|Planner|Tester|Researcher|Explorer|Explore|Debugger|Architect|Writer|Verifier|Auditor)\b/i
+const SPEC_SELF_ROLE_PATTERN = new RegExp(
+  `(?:你是|作为|You are (?:an? |the )?)(?:独立(?:只读)?\\s*)?(${ROLE_ALTERNATION})\\b`,
+  'i'
+)
+
+const WORKFLOW_ORCA_PREFIX_PATTERN =
+  /^\s*[$\/][a-z0-9_-]*workflow-orca\b/i
+
+const COORDINATOR_DISPATCH_ZH_PATTERN = new RegExp(
+  `(?<!被)(?:指?派|分配|安排|让|调度)\\s*[^\\s,，;；。:：]{1,24}\\s*(?:为|作?为|做|当|担任|负责)\\s*(?:${ROLE_ALTERNATION})\\b`,
+  'i'
+)
+
+const COORDINATOR_DISPATCH_EN_PATTERN = new RegExp(
+  `\\b(?:dispatch|assign|spawn|delegate|orchestrate|send)\\s+(?:[a-z0-9_.-]+\\s+){0,4}(?:as|to\\s+be)\\s+(?:${ROLE_ALTERNATION})\\b`,
+  'i'
+)
+
+export function isCoordinatorDispatchTitle(title: string): boolean {
+  if (!title) return false
+  return (
+    WORKFLOW_ORCA_PREFIX_PATTERN.test(title) ||
+    COORDINATOR_DISPATCH_ZH_PATTERN.test(title) ||
+    COORDINATOR_DISPATCH_EN_PATTERN.test(title)
+  )
+}
 
 const GENERIC_ROLES = new Set(['default', 'worker', 'agent', 'subagent'])
 
@@ -238,6 +266,9 @@ export function extractTitleFallbackMeta(title: string): SemanticMeta | null {
       const r = Number(roleM[2])
       if (Number.isFinite(r) && r > 0) out.round = r
     }
+  } else if (isCoordinatorDispatchTitle(title)) {
+    out.role = 'coordinator'
+    hasField = true
   } else {
     const plainRoleM = title.match(PLAIN_ROLE_PATTERN)
     if (plainRoleM) {
@@ -329,12 +360,13 @@ function mergeMeta(base: SemanticMeta | null, override: SemanticMeta | null): Se
 }
 
 /**
- * Precedence: title_fallback < native (projection.role / agentRole) < meta_comment.
+ * Precedence: title_fallback < native (projection.role / agentRole) < isCoordinator < meta_comment.
  */
 export function resolveSemanticMeta(input: {
   spec?: string | null
   title?: string | null
   nativeRole?: string | null
+  isCoordinator?: boolean
 }): SemanticMeta | null {
   let fromTitle = input.title ? extractTitleFallbackMeta(input.title) : null
   if (!fromTitle?.role && (input.spec || input.title)) {
@@ -347,6 +379,9 @@ export function resolveSemanticMeta(input: {
   const fromNative: SemanticMeta | null = normNativeRole
     ? { source: 'native', role: normNativeRole }
     : null
+  const fromCoordinator: SemanticMeta | null = input.isCoordinator
+    ? { source: 'native', role: 'coordinator' }
+    : null
   const fromComment = input.spec ? extractMetaComment(input.spec) : null
-  return mergeMeta(mergeMeta(fromTitle, fromNative), fromComment)
+  return mergeMeta(mergeMeta(mergeMeta(fromTitle, fromNative), fromCoordinator), fromComment)
 }

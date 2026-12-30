@@ -25,7 +25,7 @@ import {
   matchModelPricing,
   type PricingMatchResult,
 } from './pricing'
-import { dedupeSessionFilesBySession, resolveNormalizedParentId } from './join'
+import { dedupeSessionFilesBySession, getGraphCoordinatorLinks, isSessionRunId, resolveNormalizedParentId } from './join'
 export { dedupeSessionFilesBySession }
 import { renderRetroMarkdown } from './retro-markdown'
 import { resolveSessionSignals } from './retro-signals'
@@ -87,7 +87,7 @@ export interface BuildRetroInput {
   endedAt?: number | null
   files: readonly ParsedSessionFile[]
   graph?: RunGraphResponse | null
-  linkCounts?: { exact: number; inferred: number; unlinked: number }
+  linkCounts?: { exact: number; inferred: number; unlinked: number; failedPreflight?: number }
   linkUnit?: 'session' | 'dispatch'
   linkCoverage?: LinkCoverageDto
   allocation?: RetroAllocationSummaryDto
@@ -368,6 +368,17 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
   // Deduplicate files by sessionId and merge unique requests so duplicate filePaths never double-bill
   const uniqueFiles = dedupeSessionFilesBySession(input.files)
 
+  const coordinatorSessionIds = new Set<string>()
+  if (input.coordinatorLink?.sessionId) coordinatorSessionIds.add(input.coordinatorLink.sessionId)
+  for (const cl of input.coordinatorLinks ?? []) {
+    if (cl.sessionId) coordinatorSessionIds.add(cl.sessionId)
+  }
+  if (input.graph && !isSessionRunId(input.graph.run.runId)) {
+    for (const cl of getGraphCoordinatorLinks(input.graph.run)) {
+      if (cl.sessionId) coordinatorSessionIds.add(cl.sessionId)
+    }
+  }
+
   const graphInfo = input.graph ? collectGraphLeafNodes(input.graph.tree) : null
   if (graphInfo && input.graph?.run.coordinatorLinks) {
     const runMeta = input.graph.tree.meta ?? input.graph.run.meta
@@ -567,10 +578,17 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
     }
 
     const normalizedRole = normalizeSemanticRole(f.session.agentRole)
-    const meta =
+    const baseMeta =
       input.sessionMetaById?.get(f.session.sessionId) ??
       graphInfo?.metaBySessionId.get(f.session.sessionId) ??
       (normalizedRole ? { source: 'native' as const, role: normalizedRole } : null)
+    const isLinkedCoord =
+      coordinatorSessionIds.has(f.session.sessionId) ||
+      Boolean(f.session.coordinatedRunIds && f.session.coordinatedRunIds.length > 0)
+    const meta: SemanticMeta | null =
+      isLinkedCoord && baseMeta?.source !== 'meta_comment'
+        ? { ...(baseMeta ?? {}), source: 'native', role: 'coordinator' }
+        : baseMeta
 
     sessionEvals.push({
       file: f,
@@ -816,6 +834,7 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
     }
     const allocBilledLanes = new Set<string>()
     for (const lane of laneSource) {
+      if (lane.status === 'failed_preflight') continue
       const laneSid = sidByNodeId.get(lane.nodeId) ?? null
       const allocEv = useAllocatedTiming && laneSid ? evalBySid.get(laneSid) : undefined
       const useAllocForLane = Boolean(allocEv && laneSid && !allocBilledLanes.has(laneSid))
@@ -842,6 +861,7 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
 
     const billedSids = new Set<string>()
     for (const d of graphInfo.dispatches) {
+      if (d.failedPreflight) continue
       const ev = d.sessionId ? evalBySid.get(d.sessionId) : undefined
       const canBill = Boolean(d.sessionId && ev && !billedSids.has(d.sessionId))
       const useAllocForDisp = Boolean(useAllocatedTiming && canBill && ev)
@@ -867,22 +887,28 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
       })
     }
     // Also attach session-level semantic meta for standalone subagent runs with 0 dispatches
-    if (graphInfo.dispatches.length === 0) {
-      for (const ev of sessionEvals) {
-        addSemanticItem(ev.meta, {
-          provider: ev.file.provider,
-          model: ev.file.session.models[ev.file.session.models.length - 1] ?? null,
-          tokens: ev.tokens,
-          costUsd: ev.costUsd,
-          activeMs: ev.activeMs,
-          wallMs: ev.wallMs,
-          waitMs: ev.waitMs,
-          reworkCount: 0,
-          isDispatch: false,
-          nodeId: graphInfo.nodeIdBySessionId.get(ev.file.session.sessionId) ?? null,
-          sessionId: ev.file.session.sessionId,
-        })
+    // and for linked coordinator sessions that are not already represented by a dispatch node.
+    const dispatchSessionIds = new Set(
+      graphInfo.dispatches.map((d) => d.sessionId).filter((sid): sid is string => Boolean(sid))
+    )
+    for (const ev of sessionEvals) {
+      const sid = ev.file.session.sessionId
+      if (graphInfo.dispatches.length > 0 && (dispatchSessionIds.has(sid) || !coordinatorSessionIds.has(sid))) {
+        continue
       }
+      addSemanticItem(ev.meta, {
+        provider: ev.file.provider,
+        model: ev.file.session.models[ev.file.session.models.length - 1] ?? null,
+        tokens: ev.tokens,
+        costUsd: ev.costUsd,
+        activeMs: ev.activeMs,
+        wallMs: ev.wallMs,
+        waitMs: ev.waitMs,
+        reworkCount: 0,
+        isDispatch: false,
+        nodeId: graphInfo.nodeIdBySessionId.get(sid) ?? input.graph.tree.id,
+        sessionId: sid,
+      })
     }
   } else {
     for (const ev of sessionEvals) {
@@ -956,6 +982,7 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
         exact: input.graph.summary.exactCount,
         inferred: input.graph.summary.inferredCount,
         unlinked: input.graph.summary.unlinkedCount,
+        ...(input.graph.summary.failedPreflightCount ? { failedPreflight: input.graph.summary.failedPreflightCount } : {}),
       }
     : { exact: 0, inferred: 0, unlinked: uniqueFiles.length })
 
@@ -1527,6 +1554,7 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
       exact: linkCounts.exact,
       inferred: linkCounts.inferred,
       unlinked: linkCounts.unlinked,
+      ...(linkCounts.failedPreflight ? { failedPreflight: linkCounts.failedPreflight } : {}),
     },
     linkUnit: resolvedLinkUnit,
     ...(input.linkCoverage ? { linkCoverage: input.linkCoverage } : {}),

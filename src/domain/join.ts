@@ -47,7 +47,7 @@ import type {
   UsageAttributionDto,
   WaitBreakdownDto,
 } from '../protocol'
-import type { RawRun, RawWorker, RunSnapshot } from '../worker/collectors/orca-cli'
+import type { RawDispatchDetail, RawRun, RawWorker, RawWorkerDetail, RunSnapshot } from '../worker/collectors/orca-cli'
 import { formatFriendlyAction } from '../worker/collectors/parsers/invocations'
 import { parseTimestampMs } from '../worker/collectors/parsers/jsonl-stream'
 import { normalizePiParentSessionId } from '../worker/collectors/parsers/pi'
@@ -70,6 +70,12 @@ export function isSessionRunId(runId: string): boolean {
 
 export function extractSessionIdFromRunId(runId: string): string | null {
   return isSessionRunId(runId) ? runId.slice(SESSION_RUN_PREFIX.length) : null
+}
+
+export function getGraphCoordinatorLinks(run: RunGraphResponse['run']): CoordinatorLinkDto[] {
+  if (run.coordinatorLinks && run.coordinatorLinks.length > 0) return run.coordinatorLinks
+  if (run.coordinatorLink?.sessionId) return [run.coordinatorLink]
+  return []
 }
 
 export function parseSpecMeta(spec: string | null | undefined, title: string | null | undefined, nativeRole?: string | null): SemanticMeta | null {
@@ -1019,6 +1025,98 @@ function pickPrimaryAgyFile(
   })[0]
 }
 
+const PREFLIGHT_STAGE_DETAILS = new Set([
+  'dispatch_input',
+  'setup_wait',
+  'preflight',
+  'launch_failed',
+  'preamble_failed',
+  'preamble_undelivered',
+])
+
+export type PreflightFailureReason =
+  | 'failed_preflight'
+  | 'preamble_not_delivered'
+  | 'setup_failed'
+  | 'worker_stopped_before_start'
+
+export function detectPreflightFailure(input: {
+  worker?: RawWorker | null
+  detail?: RawDispatchDetail | null
+  workerDetail?: RawWorkerDetail | null
+  hasExactSession: boolean
+}): { isPreflight: boolean; reason: PreflightFailureReason | null } {
+  const { worker, detail, workerDetail } = input
+  const statusFields = [
+    detail?.status,
+    worker?.dispatchStatus,
+    worker?.workerState,
+    workerDetail?.state,
+    workerDetail?.stage,
+    worker?.projection?.stage?.dispatch,
+    worker?.projection?.stage?.worker,
+    worker?.projection?.stage?.detail,
+    worker?.projection?.outcome,
+    detail?.termination_reason,
+  ]
+  for (const field of statusFields) {
+    if (typeof field === 'string' && /failed_preflight|preflight_failed|preflight_error/i.test(field)) {
+      return { isPreflight: true, reason: 'failed_preflight' }
+    }
+  }
+
+  const errorFields = [workerDetail?.lastError, detail?.last_failure, detail?.termination_reason]
+  for (const text of errorFields) {
+    if (typeof text !== 'string') continue
+    if (/preamble was not delivered/i.test(text)) {
+      return { isPreflight: true, reason: 'preamble_not_delivered' }
+    }
+    if (/setup did not finish before/i.test(text)) {
+      return { isPreflight: true, reason: 'setup_failed' }
+    }
+    if (/failed_preflight|preflight[_\s-]?(?:fail(?:ed|ure)?|error|abort(?:ed)?|reject(?:ed)?)/i.test(text)) {
+      return { isPreflight: true, reason: 'failed_preflight' }
+    }
+  }
+
+  const failureStatusCandidates = [
+    worker?.dispatchStatus,
+    worker?.workerState,
+    detail?.status,
+    worker?.projection?.stage?.dispatch,
+    worker?.projection?.stage?.worker,
+    workerDetail?.state,
+  ]
+  const isFailedOrStopped = failureStatusCandidates.some(
+    (s) => typeof s === 'string' && /^(?:failed|stopped|error)$/i.test(s.trim())
+  )
+  const stageDetail = (worker?.projection?.stage?.detail ?? workerDetail?.stage ?? '').trim().toLowerCase()
+  if (isFailedOrStopped && PREFLIGHT_STAGE_DETAILS.has(stageDetail)) {
+    return { isPreflight: true, reason: stageDetail === 'setup_wait' ? 'setup_failed' : 'preamble_not_delivered' }
+  }
+
+  if (!input.hasExactSession) {
+    const dispatchStatus = (worker?.dispatchStatus ?? worker?.projection?.stage?.dispatch ?? detail?.status ?? '')
+      .trim()
+      .toLowerCase()
+    const workerState = (worker?.workerState ?? worker?.projection?.stage?.worker ?? workerDetail?.state ?? '')
+      .trim()
+      .toLowerCase()
+    const activity = (worker?.projection?.stage?.activity ?? '').trim().toLowerCase()
+    if (
+      dispatchStatus === 'failed' &&
+      workerState === 'stopped' &&
+      stageDetail === 'process_stopped' &&
+      (!activity || activity === 'unknown') &&
+      worker?.projection?.evidence?.lastObservedAt == null
+    ) {
+      return { isPreflight: true, reason: 'worker_stopped_before_start' }
+    }
+  }
+
+  return { isPreflight: false, reason: null }
+}
+
 export function buildRunSummaries(
   runs: readonly RawRun[],
   workers: readonly RawWorker[],
@@ -1046,6 +1144,7 @@ export function buildRunSummaries(
       let exactCount = 0
       let inferredCount = 0
       let unlinkedCount = 0
+      let failedPreflightCount = 0
       const startedAt = parseTimestampMs(r.created_at)
       let maxEndedAt = parseTimestampMs(r.updated_at)
       const bumpEndedAt = (ts: number | null | undefined) => {
@@ -1070,6 +1169,10 @@ export function buildRunSummaries(
           workspacePathFromProjection(w.projection?.workspace?.id) ??
           workspacePathFromProjection(w.resource?.worktreeId)
         addWs(wsPath)
+        if (detectPreflightFailure({ worker: w, hasExactSession: true }).isPreflight) {
+          failedPreflightCount++
+          continue
+        }
         const hookExact = bindings.dispatchToSession.get(w.dispatchId)
         const termSid = w.agentTerminalHandle ? bindings.terminalToSession.get(w.agentTerminalHandle) : undefined
         let matchedFile: ParsedSessionFile | null = null
@@ -1099,6 +1202,10 @@ export function buildRunSummaries(
             bumpEndedAt(fileTimeBounds(matchedFile).end)
           }
           exactCount++
+          continue
+        }
+        if (detectPreflightFailure({ worker: w, hasExactSession: false }).isPreflight) {
+          failedPreflightCount++
           continue
         }
         const prov = normalizeProvider(w.projection?.provider?.id)
@@ -1141,6 +1248,7 @@ export function buildRunSummaries(
         exactCount = graph.summary.exactCount
         inferredCount = graph.summary.inferredCount
         unlinkedCount = graph.summary.unlinkedCount
+        failedPreflightCount = graph.summary.failedPreflightCount ?? 0
         if (graph.summary.subagentCount > 0) subagentCount = graph.summary.subagentCount
         if (graph.run.provider) coordProvider = graph.run.provider
         bumpEndedAt(graph.run.endedAt)
@@ -1175,6 +1283,7 @@ export function buildRunSummaries(
       }
       if (coordProvider) summary.provider = coordProvider
       if (subagentCount !== undefined) summary.subagentCount = subagentCount
+      if (failedPreflightCount > 0) summary.failedPreflightCount = failedPreflightCount
       if (meta) summary.meta = meta
       return summary
     })
@@ -1508,7 +1617,7 @@ export function buildRunGraph(
   let followUpCount = 0
   let retryCount = 0
   let maxChainDepth = 0
-  const dispatchCounts = { exact: 0, inferred: 0, unlinked: 0 }
+  const dispatchCounts = { exact: 0, inferred: 0, unlinked: 0, failedPreflight: 0 }
   const laneOwnData = new Map<string, LaneOwnData>()
   const nodeIntervals = new Map<string, NodeIntervals>()
   const subagentCtx = {
@@ -1536,6 +1645,21 @@ export function buildRunGraph(
     missingReason: string | null
     candidateCount: number
     conflictCandidates?: string[]
+    isPreflightFailed?: boolean
+  }
+
+  function makePreflightResult(reason: string | null): LinkedSessionResult {
+    return {
+      file: null,
+      confidence: 'unlinked',
+      linkSource: 'none',
+      linkedSessionId: null,
+      status: 'failed_preflight',
+      reason: 'dispatch_failed_preflight',
+      missingReason: reason,
+      candidateCount: 0,
+      isPreflightFailed: true,
+    }
   }
 
   function linkDispatchSession(
@@ -1726,8 +1850,21 @@ export function buildRunGraph(
   })
 
   const linkedByDispatchId = new Map<string, LinkedSessionResult>()
+  // Pre-pass: isolate hard preflight failures before Pass 1 so they never claim sessions.
+  for (const spec of chronologicalSpecs) {
+    const preflight = detectPreflightFailure({
+      worker: spec.worker,
+      detail: spec.detail,
+      workerDetail: spec.workerDetail,
+      hasExactSession: true,
+    })
+    if (preflight.isPreflight) {
+      linkedByDispatchId.set(spec.dispatchId, makePreflightResult(preflight.reason))
+    }
+  }
   // Pass 1: Bind all exact matches first so a heuristic dispatch can never steal an exact dispatch's session.
   for (const spec of chronologicalSpecs) {
+    if (linkedByDispatchId.has(spec.dispatchId)) continue
     const exact = linkDispatchSession(
       spec.dispatchId,
       spec.worker?.agentTerminalHandle ?? null,
@@ -1745,9 +1882,19 @@ export function buildRunGraph(
       primaryNodeBySessionId.set(exact.file.session.sessionId, `disp:${spec.dispatchId}`)
     }
   }
-  // Pass 2: Fall back to heuristic matching only for remaining dispatches.
+  // Pass 2: Fall back to heuristic matching only for remaining dispatches (after isolating soft preflight failures).
   for (const spec of chronologicalSpecs) {
     if (linkedByDispatchId.has(spec.dispatchId)) continue
+    const softPreflight = detectPreflightFailure({
+      worker: spec.worker,
+      detail: spec.detail,
+      workerDetail: spec.workerDetail,
+      hasExactSession: false,
+    })
+    if (softPreflight.isPreflight) {
+      linkedByDispatchId.set(spec.dispatchId, makePreflightResult(softPreflight.reason))
+      continue
+    }
     const linked = linkDispatchSession(
       spec.dispatchId,
       spec.worker?.agentTerminalHandle ?? null,
@@ -1816,7 +1963,8 @@ export function buildRunGraph(
       const dStart = spec.startedAt
       const dEnd = spec.endedAt
       const linked = linkedByDispatchId.get(did)!
-      dispatchCounts[linked.confidence]++
+      if (linked.isPreflightFailed) dispatchCounts.failedPreflight++
+      else dispatchCounts[linked.confidence]++
 
       const nodeId = `disp:${did}`
       if (linked.file) {
@@ -1848,7 +1996,16 @@ export function buildRunGraph(
       const pricingStatus: PricingCoverageStatus = linked.file
         ? evaluateFilePricingStatus(linked.file, opts?.pricing, getPricingMatch)
         : 'not_applicable'
-      const usageAttribution: UsageAttributionDto = !linked.file
+      const usageAttribution: UsageAttributionDto = linked.isPreflightFailed
+        ? {
+            status: 'failed_preflight',
+            attributedToNodeId: null,
+            scope: 'none',
+            sessionTotalTokens: null,
+            sessionRequestCount: null,
+            pricingStatus: 'not_applicable',
+          }
+        : !linked.file
         ? {
             status: 'unlinked_no_session',
             attributedToNodeId: null,
@@ -1900,34 +2057,6 @@ export function buildRunGraph(
         (linked.linkedSessionId ? bindings.intervalsBySession.get(linked.linkedSessionId) : undefined)
       const usableRawRtSegs = resolveUsableRuntimeSegments(rtIntervals, effEnd ?? nowMs, m?.startedAt ?? effStart)
 
-      let ownActiveIvs: TimeInterval[] = []
-      let ownWaitIvs: TimeInterval[] = []
-      if (!isSharedFollowUp && m) {
-        ownActiveIvs = [...m.activeIntervals]
-        ownWaitIvs = [...m.waitIntervals]
-        if (wd?.waitingOnHuman && effStart !== null && effEnd !== null && effEnd > effStart) {
-          ownWaitIvs.push({ startMs: effStart, endMs: effEnd })
-        }
-      } else if (!isSharedFollowUp && usableRawRtSegs.length > 0) {
-        for (const s of usableRawRtSegs) {
-          if (s.kind === 'active') ownActiveIvs.push({ startMs: s.startMs, endMs: s.endMs })
-          else ownWaitIvs.push({ startMs: s.startMs, endMs: s.endMs })
-        }
-      } else if (!isSharedFollowUp && !linked.file && effStart !== null && effEnd !== null && effEnd > effStart) {
-        // Unlinked dispatch with no session log: retain its dispatch window as wait visibility
-        ownWaitIvs.push({ startMs: effStart, endMs: effEnd })
-      }
-
-      const ownTiming = summarizeIntervals(ownActiveIvs, ownWaitIvs, effStart, effEnd)
-      const combinedActive: TimeInterval[] = [...ownTiming.active]
-      const combinedWait: TimeInterval[] = [...ownTiming.wait]
-      for (const ch of subagents) {
-        const chIv = nodeIntervals.get(ch.id)
-        if (chIv) {
-          combinedActive.push(...chIv.active)
-          combinedWait.push(...chIv.wait)
-        }
-      }
       const subStarts = subagents.map((c) => c.startedAt).filter((x): x is number => x !== null)
       const subEnds = subagents.map((c) => c.endedAt).filter((x): x is number => x !== null)
       const nodeStart =
@@ -1946,13 +2075,54 @@ export function buildRunGraph(
           : subEnds.length > 0
             ? Math.max(...subEnds)
             : null
-      const nodeTiming = summarizeIntervals(combinedActive, combinedWait, nodeStart, nodeEnd)
-      nodeIntervals.set(nodeId, { active: nodeTiming.active, wait: nodeTiming.wait })
 
-      const segs =
-        !isSharedFollowUp && usableRawRtSegs.length > 0
-          ? capSegments(usableRawRtSegs)
-          : intervalsToTimelineSegments(ownTiming.active, ownTiming.wait)
+      let ownActiveIvs: TimeInterval[] = []
+      let ownWaitIvs: TimeInterval[] = []
+      let ownTiming: ReturnType<typeof summarizeIntervals>
+      let nodeTiming: ReturnType<typeof summarizeIntervals>
+      let segs: TimelineLane['segments']
+      if (linked.isPreflightFailed) {
+        ownActiveIvs = []
+        ownWaitIvs = []
+        ownTiming = { active: [], wait: [], activeMs: 0, waitMs: 0, wallMs: 0, idleMs: 0, rawSpanMs: 0 }
+        nodeTiming = ownTiming
+        nodeIntervals.set(nodeId, { active: [], wait: [] })
+        segs = []
+      } else {
+        if (!isSharedFollowUp && m) {
+          ownActiveIvs = [...m.activeIntervals]
+          ownWaitIvs = [...m.waitIntervals]
+          if (wd?.waitingOnHuman && effStart !== null && effEnd !== null && effEnd > effStart) {
+            ownWaitIvs.push({ startMs: effStart, endMs: effEnd })
+          }
+        } else if (!isSharedFollowUp && usableRawRtSegs.length > 0) {
+          for (const s of usableRawRtSegs) {
+            if (s.kind === 'active') ownActiveIvs.push({ startMs: s.startMs, endMs: s.endMs })
+            else ownWaitIvs.push({ startMs: s.startMs, endMs: s.endMs })
+          }
+        } else if (!isSharedFollowUp && !linked.file && effStart !== null && effEnd !== null && effEnd > effStart) {
+          // Unlinked dispatch with no session log: retain its dispatch window as wait visibility
+          ownWaitIvs.push({ startMs: effStart, endMs: effEnd })
+        }
+
+        ownTiming = summarizeIntervals(ownActiveIvs, ownWaitIvs, effStart, effEnd)
+        const combinedActive: TimeInterval[] = [...ownTiming.active]
+        const combinedWait: TimeInterval[] = [...ownTiming.wait]
+        for (const ch of subagents) {
+          const chIv = nodeIntervals.get(ch.id)
+          if (chIv) {
+            combinedActive.push(...chIv.active)
+            combinedWait.push(...chIv.wait)
+          }
+        }
+        nodeTiming = summarizeIntervals(combinedActive, combinedWait, nodeStart, nodeEnd)
+        nodeIntervals.set(nodeId, { active: nodeTiming.active, wait: nodeTiming.wait })
+
+        segs =
+          !isSharedFollowUp && usableRawRtSegs.length > 0
+            ? capSegments(usableRawRtSegs)
+            : intervalsToTimelineSegments(ownTiming.active, ownTiming.wait)
+      }
 
       const resolvedProvider = linked.file?.provider ?? providerHint ?? undefined
       laneOwnData.set(nodeId, {
@@ -2004,7 +2174,10 @@ export function buildRunGraph(
         parentId: `task:${taskId}`,
         kind: 'dispatch',
         title: dTitle,
-        status: wd?.state ?? w?.dispatchStatus ?? dDetail?.status ?? w?.workerState ?? 'unknown',
+        status: linked.isPreflightFailed
+          ? 'failed_preflight'
+          : (wd?.state ?? w?.dispatchStatus ?? dDetail?.status ?? w?.workerState ?? 'unknown'),
+        ...(linked.isPreflightFailed ? { failedPreflight: true } : {}),
         confidence: linked.confidence,
         linkSource: linked.linkSource,
         reworkCount: chainDepth,
@@ -2867,11 +3040,12 @@ export function buildRunGraph(
     run: runOut,
     summary: {
       taskCount: snapshot.tasks.length,
-      dispatchCount: dispatchCounts.exact + dispatchCounts.inferred + dispatchCounts.unlinked,
+      dispatchCount: dispatchCounts.exact + dispatchCounts.inferred + dispatchCounts.unlinked + dispatchCounts.failedPreflight,
       subagentCount,
       exactCount: dispatchCounts.exact,
       inferredCount: dispatchCounts.inferred,
       unlinkedCount: dispatchCounts.unlinked,
+      failedPreflightCount: dispatchCounts.failedPreflight,
       followUpCount,
       retryCount,
       maxChainDepth,
@@ -3021,7 +3195,12 @@ export function buildSessionSubagentGraph(
     children: subagents,
   }
   if (rootMetrics.primaryModel) runNode.model = rootMetrics.primaryModel
-  const rootMeta = resolveSemanticMeta({ title: rootTitle, nativeRole: rootFile.session.agentRole })
+  const rootHasCoordSignal = Boolean(rootFile.session.coordinatedRunIds && rootFile.session.coordinatedRunIds.length > 0)
+  const rootMeta = resolveSemanticMeta({
+    title: rootTitle,
+    nativeRole: rootFile.session.agentRole,
+    isCoordinator: rootHasCoordSignal,
+  })
   if (rootMeta) runNode.meta = rootMeta
   if (subagents.length > 0 && !runNode.meta?.role && subagents.some((s) => Boolean(s.meta?.role))) {
     runNode.meta = runNode.meta ? { ...runNode.meta, role: 'coordinator' } : { source: 'native', role: 'coordinator' }
@@ -3059,6 +3238,7 @@ export function buildSessionSubagentGraph(
       exactCount: 1 + subagentCount,
       inferredCount: 0,
       unlinkedCount: 0,
+      failedPreflightCount: 0,
       followUpCount: 0,
       retryCount: 0,
       gateCount: 0,
@@ -3081,7 +3261,7 @@ export function buildSessionSubagentGraph(
 
 function isErrorNodeStatus(status: string | null | undefined): boolean {
   if (!status) return false
-  return /\b(error|failed|fail|aborted|cancelled|canceled)\b/i.test(status)
+  return /(?:^|[^a-z])(error|failed|fail|aborted|cancelled|canceled)(?:$|[^a-z])/i.test(status)
 }
 
 function isWorkingNodeStatus(status: string | null | undefined): boolean {

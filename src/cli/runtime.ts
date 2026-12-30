@@ -28,7 +28,11 @@ import {
 import type { AgentProvider, LinkConfidence, ParsedSessionFile } from '../domain/model'
 import { buildPricingStatusResponse, parsePricingOverrides, type PricingOverrideRule } from '../domain/pricing'
 import { queryRequests, querySessions, type SessionLinkMeta } from '../domain/requests'
-import { executeRetroQuery } from '../worker/retro-runner'
+import {
+  executeRetroQuery,
+  mergeWorkspacePathsWithExtra,
+  normalizeExtraRepoPaths,
+} from '../worker/retro-runner'
 import {
   buildFilteredRunsList,
   buildRunDetailResponse,
@@ -64,6 +68,7 @@ import type {
   SyncWorkspaceResponse,
   TokenActivityQuery,
   TokenActivityResponse,
+  TreeNodeDto,
   WebServerInfoResponse,
   WorkspaceCatalogItemDto,
   WorktreeSpaceResponse,
@@ -1027,6 +1032,7 @@ export class InsighterService {
     includeTree?: boolean
     includeTimeline?: boolean
     confidences?: LinkConfidence[]
+    extraRepoPaths?: string[]
     force?: boolean
     days?: number
   }): Promise<RunDetailResponse> {
@@ -1037,12 +1043,42 @@ export class InsighterService {
       includeGraph: true,
       days: input.days,
     })) as RunGraphResponse
+    const extraRepos = normalizeExtraRepoPaths(input.extraRepoPaths)
+    let codeOutput: RunDetailResponse['codeOutput']
+    if (extraRepos.length > 0) {
+      const baseWsPaths: string[] = []
+      const walk = (node: TreeNodeDto) => {
+        if (node.workspacePath) baseWsPaths.push(node.workspacePath)
+        for (const ch of node.children) walk(ch)
+      }
+      walk(graph.tree)
+      const mergedPaths = mergeWorkspacePathsWithExtra(baseWsPaths, extraRepos, 8)
+      const nowMs = Date.now()
+      const endTs = graph.run.endedAt
+      const measured = await this.worktreeSpace.measureWindowChanges(mergedPaths, {
+        sinceMs: graph.run.startedAt,
+        untilMs: endTs,
+        includeUncommitted: endTs === null || nowMs - endTs <= 86_400_000,
+        attributionHint: 'worktree_window',
+        maxPaths: mergedPaths.length,
+        force: Boolean(input.force),
+      })
+      const totalChangedLines = measured.insertions + measured.deletions
+      codeOutput = {
+        ...measured,
+        tokensPer100Lines:
+          graph.summary.tokens > 0 && totalChangedLines > 0
+            ? Math.round((graph.summary.tokens / totalChangedLines) * 100)
+            : null,
+      }
+    }
     return buildRunDetailResponse(graph, {
       detail: input.detail,
       includeDispatches: input.includeDispatches,
       includeGates: input.includeGates,
       includeTree: input.includeTree,
       includeTimeline: input.includeTimeline,
+      codeOutput,
     })
   }
 
@@ -1061,7 +1097,7 @@ export class InsighterService {
       await this.ensureWorktreeHierarchy(false)
     }
     const resolvedLinks =
-      subjectType === 'scope' || (subjectType === 'run' && q.runId && !isSessionRunId(q.runId))
+      subjectType === 'scope' || subjectType === 'session' || Boolean(q.runId)
         ? await this.resolveSessionLinksForQueries(subjectType === 'scope' ? Boolean(q.force) : false)
         : null
     return executeRetroQuery(q, {

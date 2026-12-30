@@ -1024,9 +1024,11 @@ export class WorktreeSpaceCollector {
       untilMs: number | null
       includeUncommitted: boolean
       attributionHint: 'exact_worktree' | 'worktree_window'
+      maxPaths?: number
       force?: boolean
     }
   ): Promise<RetroCodeOutputDto> {
+    const maxPaths = Math.max(1, opts.maxPaths ?? 6)
     const uniquePaths: string[] = []
     const seen = new Set<string>()
     for (const raw of workspacePaths) {
@@ -1035,7 +1037,7 @@ export class WorktreeSpaceCollector {
       if (!clean || seen.has(clean)) continue
       seen.add(clean)
       uniquePaths.push(clean)
-      if (uniquePaths.length >= 6) break
+      if (uniquePaths.length >= maxPaths) break
     }
 
     if (uniquePaths.length === 0) {

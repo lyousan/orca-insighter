@@ -11,7 +11,7 @@ import type {
 } from '../protocol'
 import type { RunSnapshot } from '../worker/collectors/orca-cli'
 import type { RuntimeBindingsSnapshot } from '../worker/store/runtime-tracker'
-import { buildRunGraph, buildSessionLookup, isSessionRunId, resolveNormalizedParentId } from './join'
+import { buildRunGraph, buildSessionLookup, getGraphCoordinatorLinks, isSessionRunId, resolveNormalizedParentId } from './join'
 import { normalizeWorktreePath, type PricingEvalContext } from './metrics'
 import type { DispatchNode, LinkConfidence, ParsedSessionFile } from './model'
 import type { SessionLinkMeta } from './requests'
@@ -143,11 +143,15 @@ function collectCoordinatorLinksFromGraph(
   graph: RunGraphResponse,
   out: Map<string, Map<string, SessionLinkHistoryEntry>>
 ): void {
-  const links = graph.run.coordinatorLinks
-  if (!links || links.length === 0) return
   const runId = graph.run.runId
+  if (isSessionRunId(runId)) return
+  const links = getGraphCoordinatorLinks(graph.run)
+  if (links.length === 0) return
   const tree = graph.tree
-  const agentRole = tree.meta?.role ?? graph.run.meta?.role ?? 'coordinator'
+  const agentRole =
+    tree.meta?.source === 'meta_comment' && tree.meta?.role
+      ? tree.meta.role
+      : 'coordinator'
   for (const cl of links) {
     if (!cl.sessionId) continue
     const key = `${runId}::${tree.id}`
@@ -156,7 +160,11 @@ function collectCoordinatorLinksFromGraph(
       byKey = new Map<string, SessionLinkHistoryEntry>()
       out.set(cl.sessionId, byKey)
     }
-    if (byKey.has(key)) continue
+    const existing = byKey.get(key)
+    if (existing) {
+      existing.agentRole = agentRole
+      continue
+    }
     byKey.set(key, {
       runId,
       taskId: null,
@@ -211,6 +219,7 @@ export function resolveSessionLinks(input: ResolveSessionLinksInput): ResolvedSe
     collectCoordinatorLinksFromGraph(graph, entriesBySession)
     if (graph.summary.unlinkedCount > 0) {
       const walkUnlinked = (n: TreeNodeDto) => {
+        if (n.failedPreflight) return
         if (n.kind === 'dispatch' && n.confidence === 'unlinked' && n.workspacePath) {
           const nw = normalizeWorktreePath(n.workspacePath)
           if (nw) workspacesWithUnlinkedDispatches.add(nw)

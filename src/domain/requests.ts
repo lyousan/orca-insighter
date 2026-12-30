@@ -394,7 +394,7 @@ export function querySessions(
       dispatchId: link ? link.dispatchId : null,
       taskId: link ? link.taskId : null,
       runId: link ? link.runId : null,
-      agentRole: link?.agentRole ?? file.session.agentRole ?? null,
+      agentRole: link?.agentRole ?? file.session.agentRole ?? (file.session.coordinatedRunIds?.length ? 'coordinator' : null),
       toolErrorCount: sig.toolErrorCount,
       consecutiveToolErrorMax: sig.consecutiveToolErrorMax,
       compactionCount: sig.compactionCount,
