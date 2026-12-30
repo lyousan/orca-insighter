@@ -1031,6 +1031,7 @@ export class InsighterService {
     includeGates?: boolean
     includeTree?: boolean
     includeTimeline?: boolean
+    includeEventGraph?: boolean
     confidences?: LinkConfidence[]
     extraRepoPaths?: string[]
     force?: boolean
@@ -1078,6 +1079,7 @@ export class InsighterService {
       includeGates: input.includeGates,
       includeTree: input.includeTree,
       includeTimeline: input.includeTimeline,
+      includeEventGraph: input.includeEventGraph,
       codeOutput,
     })
   }

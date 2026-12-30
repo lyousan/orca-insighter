@@ -30,6 +30,14 @@ import {
   parseMcpInvocation,
   SessionInvocationAccumulator,
 } from './invocations'
+import {
+  cloneErrorStreak,
+  cloneSessionEvents,
+  finalizeSessionEvents,
+  recordCarryEvent,
+  recordToolOutcomeForStreak,
+  sanitizeEventToken,
+} from './session-events'
 import { parseTimestampMs, streamCompleteJsonlLines } from './jsonl-stream'
 import { sanitizeSessionTitle } from './title-utils'
 
@@ -203,6 +211,7 @@ function inspectPiToolResultTiming(
 }
 
 const PI_TOOL_CALL_ID_RE = /"toolCallId"\s*:\s*"([^"]+)"/
+const PI_TOOL_NAME_RE = /"toolName"\s*:\s*"([^"]{1,64})"/
 
 function shouldSkipPiLine(
   lineBuf: Buffer,
@@ -225,22 +234,24 @@ function shouldSkipPiLine(
     const head = lineBuf.subarray(0, Math.min(lineBuf.length, 640)).toString('utf8')
     const tail = lineBuf.length > 640 ? lineBuf.subarray(Math.max(0, lineBuf.length - 640)).toString('utf8') : ''
     const idMatch = PI_TOOL_CALL_ID_RE.exec(head) ?? (tail ? PI_TOOL_CALL_ID_RE.exec(tail) : null)
+    const toolMatch = PI_TOOL_NAME_RE.exec(head) ?? (tail ? PI_TOOL_NAME_RE.exec(tail) : null)
+    const isoMatch = PI_ISO_TS_RE.exec(head) ?? (tail ? PI_ISO_TS_RE.exec(tail) : null)
+    const numMatch = isoMatch ? null : (PI_NUM_TS_RE.exec(tail) ?? PI_NUM_TS_RE.exec(head))
+    const parsedTs = isoMatch
+      ? parseTimestampMs(isoMatch[1])
+      : numMatch
+        ? parseTimestampMs(Number(numMatch[1]))
+        : null
+    const ts = parsedTs ?? carry.lastAssistantTs ?? fallbackTs
     inspectPiCoordToolResult(lineBuf, idMatch?.[1] ?? null, carry)
     if (idMatch && carry.pendingMcpByCallId?.[idMatch[1]]) {
       const pending = carry.pendingMcpByCallId[idMatch[1]]
       delete carry.pendingMcpByCallId[idMatch[1]]
       if (isErr) {
-        const isoMatch = PI_ISO_TS_RE.exec(head) ?? (tail ? PI_ISO_TS_RE.exec(tail) : null)
-        const numMatch = isoMatch ? null : (PI_NUM_TS_RE.exec(tail) ?? PI_NUM_TS_RE.exec(head))
-        const parsedTs = isoMatch
-          ? parseTimestampMs(isoMatch[1])
-          : numMatch
-            ? parseTimestampMs(Number(numMatch[1]))
-            : null
-        const ts = parsedTs ?? carry.lastAssistantTs ?? fallbackTs
         invocations.recordMcpError(pending.server, pending.tool, ts)
       }
     }
+    recordToolOutcomeForStreak(carry, { isErr, ts, toolName: toolMatch?.[1] ?? carry.lastToolName ?? 'tool' })
     if (isErr) {
       carry.toolErrorCount = (carry.toolErrorCount ?? 0) + 1
       const streak = (carry.curToolErrorStreak ?? 0) + 1
@@ -294,6 +305,12 @@ export async function parsePiFile(
         ...(prev!.piCarry!.pendingMcpByCallId
           ? { pendingMcpByCallId: { ...prev!.piCarry!.pendingMcpByCallId } }
           : {}),
+        ...(prev!.piCarry!.activeErrorStreak !== undefined
+          ? { activeErrorStreak: cloneErrorStreak(prev!.piCarry!.activeErrorStreak) }
+          : {}),
+        ...(prev!.piCarry!.events && prev!.piCarry!.events.length > 0
+          ? { events: cloneSessionEvents(prev!.piCarry!.events) }
+          : {}),
         ...(prev!.piCarry!.coordinatedRunIds
           ? { coordinatedRunIds: [...prev!.piCarry!.coordinatedRunIds] }
           : {}),
@@ -331,6 +348,36 @@ export async function parsePiFile(
 
     if (type === 'compaction') {
       carry.explicitCompactionCount = (carry.explicitCompactionCount ?? 0) + 1
+      recordCarryEvent(carry, {
+        kind: 'compaction',
+        ts: parseTimestampMs(o.timestamp) ?? carry.lastAssistantTs ?? stat.mtimeMs,
+        inferred: false,
+      })
+      return
+    }
+
+    if (type === 'model_change') {
+      const nextModel = sanitizeEventToken(o.modelId ?? o.model, 64)
+      const nextProvider = sanitizeEventToken(o.provider, 48)
+      const prevModel = carry.currentModel ?? null
+      const prevProvider = carry.currentProvider ?? null
+      const hadPrior = prevModel !== null || prevProvider !== null || requests.length > 0
+      const modelChanged = Boolean(nextModel && nextModel !== prevModel)
+      const providerChanged = Boolean(nextProvider && nextProvider !== prevProvider)
+      if (hadPrior && (modelChanged || providerChanged)) {
+        const ts = parseTimestampMs(o.timestamp) ?? carry.lastAssistantTs ?? stat.mtimeMs
+        recordCarryEvent(carry, {
+          kind: 'model_change',
+          ts,
+          ...(prevModel ? { fromModel: prevModel } : {}),
+          ...(nextModel ? { toModel: nextModel } : {}),
+          ...(providerChanged
+            ? { detail: `${prevProvider ?? 'unknown'}->${nextProvider}` }
+            : {}),
+        })
+      }
+      if (nextModel) carry.currentModel = nextModel
+      if (nextProvider) carry.currentProvider = nextProvider
       return
     }
 
@@ -371,6 +418,9 @@ export async function parsePiFile(
           const tcName = typeof b.name === 'string' ? b.name : ''
           if (!tcName) continue
           carry.lastToolName = tcName
+          if (/^(?:invoke_subagent|spawn_agent|subagent|dispatch_subagent)$/i.test(tcName)) {
+            recordCarryEvent(carry, { kind: 'subagent_spawn', ts: msgTs, toolName: tcName })
+          }
           const tcArgs = asObj(b.arguments) ?? asObj(b.input)
           const mcp = parseMcpInvocation(tcName, tcArgs)
           if (mcp) {
@@ -412,7 +462,10 @@ export async function parsePiFile(
           : typeof msg.responseModel === 'string' && msg.responseModel
             ? msg.responseModel
             : null
-      if (model) modelSet.add(model)
+      if (model) {
+        modelSet.add(model)
+        if (!carry.currentModel) carry.currentModel = sanitizeEventToken(model, 64)
+      }
 
       const inputTokens = num(usage.input)
       const outputTokens = num(usage.output)
@@ -467,6 +520,11 @@ export async function parsePiFile(
         if (/error|abort|fail/i.test(stopReason)) {
           carry.abortedCount = (carry.abortedCount ?? 0) + 1
           carry.errorCount = (carry.errorCount ?? 0) + 1
+          recordCarryEvent(carry, {
+            kind: /abort|cancel/i.test(stopReason) ? 'abort' : 'error',
+            ts,
+            detail: sanitizeEventToken(stopReason, 32) ?? 'error',
+          })
         }
         const fin = finalizePiOpenTurn(carry.openTurn)
         if (fin) completedTurns.push(fin)
@@ -525,6 +583,8 @@ export async function parsePiFile(
     if (snap) outputTurns.push(snap)
   }
 
+  const sessionEvents = finalizeSessionEvents(carry.events, carry.activeErrorStreak, requests)
+
   return {
     schemaVersion: PARSER_SCHEMA_VERSION,
     filePath,
@@ -536,6 +596,7 @@ export async function parsePiFile(
     requests,
     turns: outputTurns,
     ...invocations.export(),
+    ...(sessionEvents ? { sessionEvents } : {}),
     parseErrors,
     piCarry: carry,
   }

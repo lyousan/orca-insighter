@@ -8,6 +8,13 @@
  */
 import { resolveDateRangeWindow } from '../domain/activity'
 import {
+  countJsonObjects,
+  enforceEventGraphBudget,
+  EVENT_GRAPH_DEFAULT_MAX_BYTES,
+  EVENT_GRAPH_DEFAULT_MAX_OBJECTS,
+  summarizeEventGraph,
+} from '../domain/event-graph'
+import {
   buildRunSummaries,
   buildSessionLookup,
   buildSessionRunSummaries,
@@ -377,6 +384,7 @@ export function buildRunDetailResponse(
     includeGates?: boolean
     includeTree?: boolean
     includeTimeline?: boolean
+    includeEventGraph?: boolean
     liveBindingsIncluded?: boolean
     orcaSourceStatus?: 'available' | 'partial' | 'unavailable'
     codeOutput?: RetroCodeOutputDto
@@ -387,6 +395,7 @@ export function buildRunDetailResponse(
   const includeGates = opts?.includeGates ?? true
   const includeTree = opts?.includeTree ?? detail === 'full'
   const includeTimeline = opts?.includeTimeline ?? detail === 'full'
+  const includeEventGraph = opts?.includeEventGraph ?? detail === 'full'
 
   const dispatches: RunDetailCompactDispatchDto[] = []
   const walk = (node: TreeNodeDto, parentTaskId: string | null, parentTaskTitle: string) => {
@@ -402,6 +411,7 @@ export function buildRunDetailResponse(
         model: node.model ?? null,
         status: node.status,
         ...(node.failedPreflight ? { failedPreflight: true } : {}),
+        ...(node.failureSummary ? { failureSummary: node.failureSummary } : {}),
         liveState: node.liveState ?? null,
         sessionId: node.sessionId,
         confidence: node.confidence,
@@ -459,5 +469,17 @@ export function buildRunDetailResponse(
   if (includeTree) out.tree = graph.tree
   if (includeTimeline) out.timeline = graph.timeline
   if (includeTree) out.edges = graph.edges
+  if (graph.eventGraph) {
+    let eg = graph.eventGraph
+    if (includeEventGraph) {
+      const baseBytes = Buffer.byteLength(JSON.stringify(out), 'utf8')
+      const baseObjs = countJsonObjects(out)
+      const maxBytes = Math.max(8_192, EVENT_GRAPH_DEFAULT_MAX_BYTES - baseBytes - 4_096)
+      const maxObjects = Math.max(200, EVENT_GRAPH_DEFAULT_MAX_OBJECTS - baseObjs - 64)
+      eg = enforceEventGraphBudget(eg, { maxBytes, maxObjects })
+      out.eventGraph = eg
+    }
+    out.eventGraphSummary = summarizeEventGraph(eg)
+  }
   return out
 }

@@ -9,7 +9,36 @@ export type LinkConfidence = 'exact' | 'inferred' | 'unlinked';
 export type DurationKind = 'reported' | 'step_delta' | 'wall_clock';
 export type SessionStatus = 'active' | 'waiting' | 'completed' | 'error';
 
-export const PARSER_SCHEMA_VERSION = 6;
+export const PARSER_SCHEMA_VERSION = 7;
+export const MAX_SESSION_EVENTS_PER_SESSION = 40;
+
+export type SessionEventKind =
+  | 'tool_error_streak'
+  | 'compaction'
+  | 'abort'
+  | 'error'
+  | 'model_change'
+  | 'subagent_spawn'
+  | 'park';
+
+export interface SessionEventRecord {
+  kind: SessionEventKind;
+  ts: number;
+  endTs?: number;
+  count?: number;
+  toolName?: string;
+  fromModel?: string;
+  toModel?: string;
+  detail?: string;
+  inferred?: boolean;
+}
+
+export interface ActiveErrorStreakCarry {
+  startTs: number;
+  endTs: number;
+  count: number;
+  toolName: string;
+}
 
 export interface SessionSkillCallRecord {
   name: string;
@@ -209,6 +238,9 @@ export interface CodexCarryState {
   explicitCompactionCount?: number;
   lastToolName?: string | null;
   pendingMcpByCallId?: Record<string, { server: string; tool: string }>;
+  pendingToolByCallId?: Record<string, string>;
+  activeErrorStreak?: ActiveErrorStreakCarry | null;
+  events?: SessionEventRecord[];
   coordinatedRunIds?: string[];
   pendingCoordCallIds?: string[];
   orcaSessionId?: string | null;
@@ -235,6 +267,10 @@ export interface PiCarryState {
   consecutiveToolErrorMax?: number;
   explicitCompactionCount?: number;
   lastToolName?: string | null;
+  currentModel?: string | null;
+  currentProvider?: string | null;
+  activeErrorStreak?: ActiveErrorStreakCarry | null;
+  events?: SessionEventRecord[];
   pendingMcpByCallId?: Record<string, { server: string; tool: string }>;
   coordinatedRunIds?: string[];
   pendingCoordCallIds?: string[];
@@ -265,6 +301,8 @@ export interface AgyCarryState {
   curToolErrorStreak?: number;
   consecutiveToolErrorMax?: number;
   lastToolName?: string | null;
+  activeErrorStreak?: ActiveErrorStreakCarry | null;
+  events?: SessionEventRecord[];
   isParked?: boolean;
   pendingMcpQueue?: Array<{ server: string; tool: string } | null>;
 }
@@ -282,6 +320,7 @@ export interface ParsedSessionFile {
   skillCalls?: SessionSkillCallRecord[];
   mcpCalls?: SessionMcpCallRecord[];
   flowEvents?: SessionFlowEventRecord[];
+  sessionEvents?: SessionEventRecord[];
   parseErrors: number;
   codexCarry?: CodexCarryState;
   piCarry?: PiCarryState;

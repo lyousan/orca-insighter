@@ -4,22 +4,50 @@
  */
 import type { ParsedSessionFile, RequestRecord, SessionSignals } from './model'
 
-const COMPACTION_RATIO = 0.65
-const COMPACTION_MIN_DROP = 15_000
-const COMPACTION_MIN_PREV = 30_000
+export const RETRO_THRESHOLDS = {
+  TOOL_ERROR_STREAK_WARN: 3,
+  TOOL_ERROR_STREAK_CRIT: 5,
+  PING_PONG_LOOP_WARN_ROUNDS: 2,
+  PING_PONG_LOOP_CRIT_ROUNDS: 4,
+  COMPACTION_RATIO: 0.65,
+  COMPACTION_MIN_DROP: 15_000,
+  COMPACTION_MIN_PREV: 30_000,
+  COMPACTION_RUN_WARN: 2,
+  COMPACTION_RUN_CRIT: 4,
+  CACHE_CLIFF_DROP_PCT: 40,
+  CACHE_CLIFF_CRIT_PCT: 60,
+  GATE_OR_INBOX_WAIT_MS: 120_000,
+  GATE_OR_INBOX_CRIT_MS: 600_000,
+} as const
 
-export function deriveCompactionCountFromRequests(requests: readonly RequestRecord[]): number {
+export interface InferredCompactionEvent {
+  ts: number
+  prevContext: number
+  nextContext: number
+}
+
+export function detectInferredCompactionsFromRequests(
+  requests: readonly RequestRecord[]
+): InferredCompactionEvent[] {
   let prev = 0
-  let count = 0
+  const events: InferredCompactionEvent[] = []
   for (const r of requests) {
     const cur = r.contextUsed ?? 0
     if (cur <= 0) continue
-    if (prev >= COMPACTION_MIN_PREV && cur <= prev * COMPACTION_RATIO && prev - cur >= COMPACTION_MIN_DROP) {
-      count++
+    if (
+      prev >= RETRO_THRESHOLDS.COMPACTION_MIN_PREV &&
+      cur <= prev * RETRO_THRESHOLDS.COMPACTION_RATIO &&
+      prev - cur >= RETRO_THRESHOLDS.COMPACTION_MIN_DROP
+    ) {
+      events.push({ ts: r.timestamp, prevContext: prev, nextContext: cur })
     }
     prev = cur
   }
-  return count
+  return events
+}
+
+export function deriveCompactionCountFromRequests(requests: readonly RequestRecord[]): number {
+  return detectInferredCompactionsFromRequests(requests).length
 }
 
 export function resolveSessionSignals(file: ParsedSessionFile): SessionSignals {

@@ -19,6 +19,138 @@ const MAX_WORKER_PAGES = 10
 const MAX_DISPATCH_SHOW_TASKS = 120
 const MAX_WORKER_SHOW_ACTIVE = 20
 const MAX_WORKER_SHOW_FAILED = 10
+const MAX_INBOX_MESSAGES = 200
+const INBOX_PAYLOAD_SAFE_KEYS = new Set([
+  'taskId',
+  'dispatchId',
+  'runId',
+  'outcome',
+  'status',
+  'questionStatus',
+  'askerTold',
+  'reason',
+])
+
+export interface RawInboxMessage {
+  id: string
+  run_id: string | null
+  from_handle: string | null
+  to_handle: string | null
+  type: string | null
+  subject: string | null
+  payload: Record<string, string | number | boolean> | null
+  read: number | null
+  handled: boolean | null
+  thread_id: string | null
+  sequence: number | null
+  created_at: string | number | null
+  delivered_at: string | number | null
+  question_status: string | null
+  asker_told: boolean | null
+}
+
+function sanitizeInboxText(raw: unknown, maxLen: number): string | null {
+  if (typeof raw !== 'string') return null
+  const clean = raw
+    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!clean) return null
+  return clean.length <= maxLen ? clean : clean.slice(0, maxLen)
+}
+
+function sanitizeInboxPayload(raw: unknown): Record<string, string | number | boolean> | null {
+  let obj: Record<string, unknown> | null = null
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    obj = raw as Record<string, unknown>
+  } else if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, unknown>
+      }
+    } catch {
+      return null
+    }
+  }
+  if (!obj) return null
+  const out: Record<string, string | number | boolean> = {}
+  let count = 0
+  for (const [k, v] of Object.entries(obj)) {
+    if (!INBOX_PAYLOAD_SAFE_KEYS.has(k)) continue
+    if (typeof v === 'string') {
+      const s = sanitizeInboxText(v, 64)
+      if (s !== null) {
+        out[k] = s
+        count++
+      }
+    } else if (typeof v === 'number' && Number.isFinite(v)) {
+      out[k] = v
+      count++
+    } else if (typeof v === 'boolean') {
+      out[k] = v
+      count++
+    }
+  }
+  return count > 0 ? out : null
+}
+
+function normalizeInboxMessage(raw: unknown, runId: string): RawInboxMessage | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const rec = raw as Record<string, unknown>
+  const id = sanitizeInboxText(rec.id, 96)
+  if (!id) return null
+  const payload = sanitizeInboxPayload(rec.payload)
+  const fromHandle = sanitizeInboxText(rec.from_handle ?? rec.from, 96)
+  const toHandle = sanitizeInboxText(rec.to_handle ?? rec.to, 96)
+  const readVal =
+    typeof rec.read === 'number' && Number.isFinite(rec.read)
+      ? rec.read
+      : typeof rec.handled === 'boolean'
+        ? (rec.handled ? 1 : 0)
+        : null
+  const handledVal =
+    typeof rec.handled === 'boolean'
+      ? rec.handled
+      : typeof rec.read === 'number' && Number.isFinite(rec.read)
+        ? rec.read !== 0
+        : null
+  const qStatus = sanitizeInboxText(
+    rec.question_status ?? rec.questionStatus ?? payload?.questionStatus,
+    32
+  )
+  const askerTold =
+    typeof rec.asker_told === 'boolean'
+      ? rec.asker_told
+      : typeof rec.askerTold === 'boolean'
+        ? rec.askerTold
+        : typeof payload?.askerTold === 'boolean'
+          ? payload.askerTold
+          : null
+  return {
+    id,
+    run_id: sanitizeInboxText(rec.run_id, 96) ?? runId,
+    from_handle: fromHandle,
+    to_handle: toHandle,
+    type: sanitizeInboxText(rec.type, 48),
+    subject: sanitizeInboxText(rec.subject, 120),
+    payload,
+    read: readVal,
+    handled: handledVal,
+    thread_id: sanitizeInboxText(rec.thread_id ?? rec.threadId, 96),
+    sequence: typeof rec.sequence === 'number' && Number.isFinite(rec.sequence) ? rec.sequence : null,
+    created_at:
+      typeof rec.created_at === 'string' || (typeof rec.created_at === 'number' && Number.isFinite(rec.created_at))
+        ? rec.created_at
+        : null,
+    delivered_at:
+      typeof rec.delivered_at === 'string' || (typeof rec.delivered_at === 'number' && Number.isFinite(rec.delivered_at))
+        ? rec.delivered_at
+        : null,
+    question_status: qStatus,
+    asker_told: askerTold,
+  }
+}
 
 export type OrcaCliRunner = (args: string[]) => Promise<{ ok: boolean; result?: unknown; error?: string }>
 
@@ -151,6 +283,8 @@ export interface RunSnapshot {
   gates: RawGate[]
   warnings: string[]
   creatorsByOrcaSessionId?: ReadonlyMap<string, RawCreatorAgentInfo>
+  inboxMessages?: RawInboxMessage[]
+  inboxAvailable?: boolean
 }
 
 export interface OpenBrowserTabResult {
@@ -506,11 +640,19 @@ export class OrcaCliCollector {
 
   private async fetchRunSnapshot(runId: string, force: boolean): Promise<RunSnapshot> {
     const warnings: string[] = []
-    const [runRes, taskRes, gateRes, runWorkersRes] = await Promise.all([
+    const safeRun = async (args: string[]) => {
+      try {
+        return await this.runner(args)
+      } catch (err) {
+        return { ok: false as const, error: err instanceof Error ? err.message.slice(0, 240) : String(err).slice(0, 240) }
+      }
+    }
+    const [runRes, taskRes, gateRes, runWorkersRes, inboxRes] = await Promise.all([
       this.runner(['orchestration', 'run-show', '--id', runId, '--full']),
       this.runner(['orchestration', 'task-list', '--run', runId, '--full']),
       this.runner(['orchestration', 'gate-list', '--run', runId, '--full']),
       this.listRunWorkers(runId, force),
+      safeRun(['orchestration', 'inbox', '--run', runId, '--full']),
     ])
 
     let run: RawRun = { id: runId, objective: runId }
@@ -535,6 +677,24 @@ export class OrcaCliCollector {
       if (Array.isArray(g)) gates = g
     } else if (!gateRes.ok) {
       warnings.push(`gate-list 失败: ${gateRes.error ?? 'unknown'}`)
+    }
+
+    let inboxAvailable = false
+    let inboxMessages: RawInboxMessage[] = []
+    if (!inboxRes.ok) {
+      warnings.push(`inbox 失败: ${inboxRes.error ?? 'unknown'}`)
+    } else if (inboxRes.result && typeof inboxRes.result === 'object') {
+      const msgs = (inboxRes.result as { messages?: unknown }).messages
+      if (Array.isArray(msgs)) {
+        inboxAvailable = true
+        const normalized: RawInboxMessage[] = []
+        for (const item of msgs) {
+          const m = normalizeInboxMessage(item, runId)
+          if (m) normalized.push(m)
+          if (normalized.length >= MAX_INBOX_MESSAGES) break
+        }
+        inboxMessages = normalized
+      }
     }
 
     warnings.push(...runWorkersRes.warnings)
@@ -569,7 +729,12 @@ export class OrcaCliCollector {
       ? workers
           .filter((w) => {
             if (selectedDispatchIds.has(w.dispatchId)) return false
-            return w.dispatchStatus === 'failed' || w.workerState === 'failed'
+            return (
+              w.dispatchStatus === 'failed' ||
+              w.workerState === 'failed' ||
+              w.dispatchStatus === 'failed_preflight' ||
+              w.workerState === 'failed_preflight'
+            )
           })
           .slice(0, remainingSlots)
       : []
@@ -626,6 +791,8 @@ export class OrcaCliCollector {
       workerDetailsByDispatch,
       gates,
       warnings,
+      inboxMessages,
+      inboxAvailable,
       ...(creatorsByOrcaSessionId.size > 0 ? { creatorsByOrcaSessionId } : {}),
     }
   }

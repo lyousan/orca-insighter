@@ -1512,6 +1512,9 @@ test('OrcaCliCollector.getRunSnapshot enriches creatorsByOrcaSessionId via cache
       }
       return { ok: false, error: 'not found' }
     }
+    if (args[0] === 'orchestration' && args[1] === 'inbox') {
+      return { ok: true, result: { messages: [] } }
+    }
     return { ok: false, error: 'unexpected' }
   })
 

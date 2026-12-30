@@ -11,6 +11,7 @@
  * Ensures zero `undefined` own keys on every DTO returned to Orca IPC.
  */
 import crypto from 'node:crypto'
+import { buildEventGraph } from './event-graph'
 import { deriveTurnsFromRequests, normalizeWorktreePath, resolveSessionStatus, STEP_DELTA_CAP_MS, type PricingEvalContext } from './metrics'
 import { getBuiltinPricingIndex, matchModelPricing, type PricingMatchResult } from './pricing'
 import type {
@@ -32,6 +33,7 @@ import {
 } from './time-utils'
 import type {
   CoordinatorLinkDto,
+  FailureSummaryDto,
   GateDto,
   IdentityLinkStatus,
   LinkEvidenceDto,
@@ -49,6 +51,7 @@ import type {
 } from '../protocol'
 import type { RawDispatchDetail, RawRun, RawWorker, RawWorkerDetail, RunSnapshot } from '../worker/collectors/orca-cli'
 import { formatFriendlyAction } from '../worker/collectors/parsers/invocations'
+import { mergeSessionEventLists } from '../worker/collectors/parsers/session-events'
 import { parseTimestampMs } from '../worker/collectors/parsers/jsonl-stream'
 import { normalizePiParentSessionId } from '../worker/collectors/parsers/pi'
 import type { RuntimeBindingsSnapshot, StatusInterval } from '../worker/store/runtime-tracker'
@@ -857,15 +860,22 @@ export function dedupeSessionFilesBySession(files: readonly ParsedSessionFile[])
       ...(agentRole ? { agentRole } : {}),
       ...(coordRunIds.size > 0 ? { coordinatedRunIds: [...coordRunIds] } : {}),
     }
+    const mergedEvents = mergeSessionEventLists(orderedGroup.map((f) => f.sessionEvents))
+    const maxSchemaVersion = Math.max(...orderedGroup.map((f) => f.schemaVersion ?? 1))
     const primaryReqs = new Set(primary.requests)
     const sameReqs =
       mergedReqs.length === primary.requests.length && mergedReqs.every((r) => primaryReqs.has(r))
-    if (sameReqs) {
-      out.push({ ...primary, session: mergedSession })
-    } else {
-      const { turns: _droppedTurns, ...rest } = primary
-      out.push({ ...rest, session: mergedSession, requests: mergedReqs })
-    }
+    const baseOut = sameReqs
+      ? { ...primary, session: mergedSession }
+      : (() => {
+          const { turns: _droppedTurns, ...rest } = primary
+          return { ...rest, session: mergedSession, requests: mergedReqs }
+        })()
+    out.push({
+      ...baseOut,
+      schemaVersion: maxSchemaVersion,
+      ...(mergedEvents ? { sessionEvents: mergedEvents } : {}),
+    })
   }
   return out
 }
@@ -2169,6 +2179,28 @@ export function buildRunGraph(
         },
       }
 
+      const sanitizeFailureText = (raw: string | null | undefined): string | null => {
+        if (typeof raw !== 'string') return null
+        const clean = raw.replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim()
+        if (!clean) return null
+        return clean.length <= 160 ? clean : clean.slice(0, 160)
+      }
+      const lastFailure = sanitizeFailureText(dDetail?.last_failure)
+      const terminationReason = sanitizeFailureText(dDetail?.termination_reason)
+      const lastError = sanitizeFailureText(wd?.lastError)
+      const preflightReason: FailureSummaryDto['preflightReason'] = linked.isPreflightFailed
+        ? ((linked.missingReason as FailureSummaryDto['preflightReason']) ?? 'failed_preflight')
+        : null
+      const failureSummary: FailureSummaryDto | null =
+        linked.isPreflightFailed || lastFailure || terminationReason || lastError
+          ? {
+              preflightReason,
+              lastFailure,
+              terminationReason,
+              lastError,
+            }
+          : null
+
       const dNode: TreeNodeDto = {
         id: nodeId,
         parentId: `task:${taskId}`,
@@ -2178,6 +2210,7 @@ export function buildRunGraph(
           ? 'failed_preflight'
           : (wd?.state ?? w?.dispatchStatus ?? dDetail?.status ?? w?.workerState ?? 'unknown'),
         ...(linked.isPreflightFailed ? { failedPreflight: true } : {}),
+        ...(failureSummary ? { failureSummary } : {}),
         confidence: linked.confidence,
         linkSource: linked.linkSource,
         reworkCount: chainDepth,
@@ -3035,7 +3068,7 @@ export function buildRunGraph(
     criticalPathKnown: dispatchCounts.unlinked === 0 && (dispatchCounts.exact + dispatchCounts.inferred > 0),
   }
 
-  return {
+  const runGraphOut: RunGraphResponse = {
     generatedAt: nowMs,
     run: runOut,
     summary: {
@@ -3066,6 +3099,8 @@ export function buildRunGraph(
     flowEvents: liveEnrich.flowEvents,
     liveSummary: liveEnrich.liveSummary,
   }
+  runGraphOut.eventGraph = buildEventGraph({ graph: runGraphOut, files, snapshot, nowMs })
+  return runGraphOut
 }
 
 export function buildSessionSubagentGraph(
@@ -3228,7 +3263,7 @@ export function buildSessionSubagentGraph(
   const finalEdges = keepTree ? edges : []
   const liveEnrich = enrichGraphLiveAndFlow(filteredTree, finalEdges, lookup, bindings, nowMs)
 
-  return {
+  const sessionGraphOut: RunGraphResponse = {
     generatedAt: nowMs,
     run: runOut,
     summary: {
@@ -3257,6 +3292,8 @@ export function buildSessionSubagentGraph(
     flowEvents: liveEnrich.flowEvents,
     liveSummary: liveEnrich.liveSummary,
   }
+  sessionGraphOut.eventGraph = buildEventGraph({ graph: sessionGraphOut, files, snapshot: null, nowMs })
+  return sessionGraphOut
 }
 
 function isErrorNodeStatus(status: string | null | undefined): boolean {

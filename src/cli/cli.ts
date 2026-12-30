@@ -76,7 +76,8 @@ Common Options:
   --detail <level>          Detail tier for run or retro: compact|full
   --agent-prompt            Prepend external Agent handoff prompt in retro markdown
   --lang <zh|en>            Retro output locale (default: zh)
-  --full                    Include full Tree & Timeline for run command
+  --full                    Include full Tree, Timeline & EventGraph for run command
+  --event-graph             Include full EventGraph payload for run command
   --disk                    Run du -d 2 -k for space command
   --clean <mode>            Clean archive (storage only): all|older_than_7d|older_than_30d|missing_workspaces
   --global-dir <path|none>  Override ~/.orca-insighter archive directory (use "none" to disable)
@@ -100,7 +101,7 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = []
   const flags = new Map<string, string | boolean>()
   const multiFlags = new Map<string, string[]>()
-  const boolFlags = new Set(['json', 'disk', 'full', 'force', 'help', 'h', 'agent-prompt', 'no-open', 'orca'])
+  const boolFlags = new Set(['json', 'disk', 'full', 'event-graph', 'force', 'help', 'h', 'agent-prompt', 'no-open', 'orca'])
 
   const recordFlag = (key: string, value: string | boolean) => {
     flags.set(key, value)
@@ -700,6 +701,7 @@ export async function runCli(
         const res = await service.getRunDetail({
           runId,
           detail: parsed.flags.get('full') === true || getStr(parsed.flags, 'detail') === 'full' ? 'full' : 'compact',
+          includeEventGraph: parsed.flags.get('event-graph') === true ? true : undefined,
           confidences: getCsvEnum<LinkConfidence>(parsed.flags, 'confidences', VALID_CONFS),
           extraRepoPaths,
           force: parsed.flags.get('force') === true,
@@ -737,6 +739,13 @@ export async function runCli(
           if (res.liveSummary) {
             const lv = res.liveSummary
             lines.push(`  live: working=${lv.working} waiting=${lv.waiting} parked=${lv.parked} done=${lv.done} error=${lv.error}`)
+          }
+          if (res.eventGraphSummary) {
+            const eg = res.eventGraphSummary
+            const infTag = eg.criticalPath.hasInferredSegments ? ' (inferred)' : ''
+            lines.push(
+              `  eventGraph: nodes=${eg.nodeCount} edges=${eg.edgeCount} loops=${eg.loopCount} flagged=${eg.flaggedNodeCount} cp=${fmtDur(eg.criticalPath.totalDurationMs)}${infTag} inbox=${eg.coverage.inboxAvailable}`
+            )
           }
           if (res.codeOutput) {
             const c = res.codeOutput

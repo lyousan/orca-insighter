@@ -32,6 +32,14 @@ import {
   parseMcpInvocation,
   SessionInvocationAccumulator,
 } from './invocations'
+import {
+  cloneErrorStreak,
+  cloneSessionEvents,
+  finalizeSessionEvents,
+  recordCarryEvent,
+  recordToolOutcomeForStreak,
+  sanitizeEventToken,
+} from './session-events'
 import { parseTimestampMs, streamCompleteJsonlLines } from './jsonl-stream'
 import {
   getSqliteMode as getAgySqliteMode,
@@ -432,6 +440,12 @@ export async function parseAgyFile(
         ...(prev!.agyCarry!.pendingSubagentRoles
           ? { pendingSubagentRoles: [...prev!.agyCarry!.pendingSubagentRoles] }
           : {}),
+        ...(prev!.agyCarry!.activeErrorStreak !== undefined
+          ? { activeErrorStreak: cloneErrorStreak(prev!.agyCarry!.activeErrorStreak) }
+          : {}),
+        ...(prev!.agyCarry!.events && prev!.agyCarry!.events.length > 0
+          ? { events: cloneSessionEvents(prev!.agyCarry!.events) }
+          : {}),
         ...(prev!.agyCarry!.pendingMcpQueue
           ? { pendingMcpQueue: prev!.agyCarry!.pendingMcpQueue.map((m) => (m ? { ...m } : null)) }
           : {}),
@@ -450,11 +464,16 @@ export async function parseAgyFile(
     const stepStatusStr = typeof o.status === 'string' ? o.status : ''
     const stepIsAbort = /abort|cancel/i.test(stepStatusStr)
     const stepIsErr = stepHasExitErr || stepHasErrField || /error|fail|abort/i.test(stepStatusStr)
+    const ts = parseTimestampMs(o.created_at ?? o.timestamp)
+    const evTs = ts ?? carry.lastTimestampMs ?? stat.mtimeMs
     if (stepIsErr) {
       carry.errorCount = (carry.errorCount ?? 0) + 1
     }
     if (stepIsAbort) {
       carry.abortedCount = (carry.abortedCount ?? 0) + 1
+      recordCarryEvent(carry, { kind: 'abort', ts: evTs, detail: sanitizeEventToken(stepStatusStr, 32) ?? 'aborted' })
+    } else if (o.type === 'PLANNER_RESPONSE' && stepIsErr) {
+      recordCarryEvent(carry, { kind: 'error', ts: evTs, detail: sanitizeEventToken(stepStatusStr, 32) ?? 'error' })
     }
     if (o.type !== 'PLANNER_RESPONSE' || typeof o.exit_code === 'number') {
       if (stepIsErr) {
@@ -464,11 +483,12 @@ export async function parseAgyFile(
         if (streak > (carry.consecutiveToolErrorMax ?? 0)) {
           carry.consecutiveToolErrorMax = streak
         }
+        recordToolOutcomeForStreak(carry, { isErr: true, ts: evTs, toolName: carry.lastToolName ?? 'tool' })
       } else if (o.type !== 'USER_INPUT' && o.type !== 'SYSTEM_MESSAGE') {
         carry.curToolErrorStreak = 0
+        recordToolOutcomeForStreak(carry, { isErr: false, ts: evTs, toolName: carry.lastToolName ?? 'tool' })
       }
     }
-    const ts = parseTimestampMs(o.created_at ?? o.timestamp)
     if (ts !== null) {
       if (session.startedAt === null || ts < session.startedAt) session.startedAt = ts
       if (session.endedAt === null || ts > session.endedAt) session.endedAt = ts
@@ -584,6 +604,13 @@ export async function parseAgyFile(
             const fin = finalizeAgyOpenTurn(carry.openTurn)
             if (fin) completedTurns.push(fin)
             carry.openTurn = null
+            if (!carry.isParked) {
+              recordCarryEvent(carry, {
+                kind: 'park',
+                ts: evTs,
+                toolName: sanitizeEventToken(carry.lastToolName, 48) ?? 'swarm_wait',
+              })
+            }
             carry.isParked = true
           }
         }
@@ -652,6 +679,12 @@ export async function parseAgyFile(
           const role = unquoteAgyArg(args?.Role) ?? unquoteAgyArg(args?.TypeName)
           carry.pendingSubagentRoles!.push(role ?? '')
           if (!session.agentRole) session.agentRole = 'coordinator'
+          recordCarryEvent(carry, {
+            kind: 'subagent_spawn',
+            ts: reqTs,
+            toolName: 'invoke_subagent',
+            ...(sanitizeEventToken(role, 48) ? { detail: sanitizeEventToken(role, 48)! } : {}),
+          })
         } else if (tcName === 'swarm') {
           const action = unquoteAgyArg(args?.action)
           if (action === 'add') {
@@ -659,6 +692,12 @@ export async function parseAgyFile(
             const wName = unquoteAgyArg(args?.name)
             const brief = unquoteAgyArg(args?.brief)
             if (wName) {
+              recordCarryEvent(carry, {
+                kind: 'subagent_spawn',
+                ts: reqTs,
+                toolName: 'swarm',
+                detail: sanitizeEventToken(wName.toLowerCase(), 48) ?? 'worker',
+              })
               invocations.recordFlow({
                 ts: reqTs,
                 targetName: wName.toLowerCase(),
@@ -702,6 +741,13 @@ export async function parseAgyFile(
     if (reqTs > carry.openTurn.lastStepTs) carry.openTurn.lastStepTs = reqTs
 
     const parksOnToolResult = hasTools && hasIdleParkToolCall(o.tool_calls)
+    if (parksOnToolResult && !carry.isParked) {
+      recordCarryEvent(carry, {
+        kind: 'park',
+        ts: reqTs,
+        toolName: sanitizeEventToken(carry.lastToolName, 48) ?? 'swarm_wait',
+      })
+    }
     carry.isParked = parksOnToolResult
     if (hasTools) {
       carry.openTurn.pendingPhase = hasAskQuestionCall(o.tool_calls) ? 'wait' : 'llm'
@@ -788,6 +834,8 @@ export async function parseAgyFile(
     if (snap) outputTurns.push(snap)
   }
 
+  const sessionEvents = finalizeSessionEvents(carry.events, carry.activeErrorStreak, requests)
+
   return {
     schemaVersion: PARSER_SCHEMA_VERSION,
     filePath,
@@ -799,6 +847,7 @@ export async function parseAgyFile(
     requests,
     turns: outputTurns,
     ...invocations.export(),
+    ...(sessionEvents ? { sessionEvents } : {}),
     parseErrors,
     agyCarry: carry,
   }

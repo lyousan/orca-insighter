@@ -477,6 +477,18 @@ export interface RetroAllocationSummaryDto {
   note: string | null
 }
 
+export interface FailureSummaryDto {
+  preflightReason:
+    | 'failed_preflight'
+    | 'preamble_not_delivered'
+    | 'setup_failed'
+    | 'worker_stopped_before_start'
+    | null
+  lastFailure: string | null
+  terminationReason: string | null
+  lastError: string | null
+}
+
 export interface TreeNodeDto {
   id: string
   parentId: string | null
@@ -485,6 +497,7 @@ export interface TreeNodeDto {
   subtitle?: string
   status: string
   failedPreflight?: boolean
+  failureSummary?: FailureSummaryDto
   provider?: AgentProvider
   model?: string
   confidence: LinkConfidence
@@ -779,6 +792,7 @@ export interface RetroReportDto {
   breakdowns: RetroBreakdownsDto
   codeOutput: RetroCodeOutputDto
   contextSamples: RetroContextSampleDto[]
+  eventGraphSummary?: EventGraphSummaryDto
   warnings: string[]
   markdown?: string
 }
@@ -854,6 +868,112 @@ export interface RunGraphResponse {
     done: number
     error: number
   }
+  eventGraph?: EventGraphDto
+}
+
+// ---------- Event Flow Graph DTOs (Single Source of Truth) ----------
+
+export type EventStrength = 'causal' | 'inferred'
+export type EventSource = 'agy_v7' | 'codex_v7' | 'pi_v7' | 'orca_cli' | 'orca_inbox' | 'derived'
+
+export type EventNodeKind =
+  | 'milestone'
+  | 'fork'
+  | 'join'
+  | 'span'
+  | 'error_pulse'
+  | 'wait_gap'
+  | 'handoff'
+
+export interface SuspiciousFlag {
+  ruleId:
+    | 'rework_errors.tool_error_streak'
+    | 'rework_errors.ping_pong_loop'
+    | 'context_health.compaction_or_cache_cliff'
+    | 'time_parallelism.wait_or_preflight_block'
+  severity: 'critical' | 'warn' | 'info'
+  threshold: string
+  observed: string
+  reason: string
+}
+
+export interface EventL2Entry {
+  ts: number
+  msg: string
+  durationMs: number | null
+  level: 'ok' | 'err' | 'info'
+}
+
+export interface EventNodeDto {
+  id: string
+  ts: number
+  durationMs: number
+  kind: EventNodeKind
+  source: EventSource
+  confidence: 'exact' | 'inferred'
+  title: string
+  action: string | null
+  agent: string | null
+  provider: 'codex' | 'pi' | 'agy' | null
+  model: string | null
+  tokens: number | null
+  contextPct: number | null
+  timingSplit: { llmMs: number; toolMs: number; waitMs: number }
+  linkedNodeId: string | null
+  loopId: string | null
+  roundLabel: string | null
+  suspiciousFlags: SuspiciousFlag[]
+  l2Evidence: EventL2Entry[]
+}
+
+export interface EventEdgeDto {
+  id: string
+  from: string
+  to: string
+  strength: EventStrength
+  kind: 'fork' | 'join' | 'dep' | 'inbox' | 'follow_up' | 'retry' | 'heuristic'
+  label: string | null
+  loopId: string | null
+}
+
+export interface LoopClusterDto {
+  id: string
+  kind: 'internal_error_streak' | 'cross_agent_rework'
+  nodeIds: string[]
+  rounds: number
+  durationMs: number
+  tokens: number
+  hasInferredEdge: boolean
+  summary: string
+}
+
+export interface CriticalPathSummaryDto {
+  nodeIds: string[]
+  edgeIds: string[]
+  totalDurationMs: number
+  sharePct: number | null
+  hasInferredSegments: boolean
+}
+
+export interface EventGraphDto {
+  subjectId: string
+  nodes: EventNodeDto[]
+  edges: EventEdgeDto[]
+  loops: LoopClusterDto[]
+  criticalPath: CriticalPathSummaryDto
+  topIssues: Array<{ nodeId: string; loopId: string | null; kind: 'wait' | 'loop' | 'error' | 'cache'; label: string }>
+  coverage: { inboxAvailable: boolean; hasLegacyV6Files: boolean; truncated: boolean }
+}
+
+export interface EventGraphSummaryDto {
+  subjectId: string
+  nodeCount: number
+  edgeCount: number
+  loopCount: number
+  flaggedNodeCount: number
+  criticalPath: CriticalPathSummaryDto
+  topIssues: EventGraphDto['topIssues']
+  coverage: EventGraphDto['coverage']
 }
 
 export interface RunDetailCompactDispatchDto {
@@ -865,6 +985,7 @@ export interface RunDetailCompactDispatchDto {
   model: string | null
   status: string
   failedPreflight?: boolean
+  failureSummary?: FailureSummaryDto
   liveState: NodeLiveState | null
   sessionId: string | null
   confidence: LinkConfidence
@@ -909,6 +1030,8 @@ export interface RunDetailResponse {
   tree?: TreeNodeDto
   timeline?: RunGraphResponse['timeline']
   edges?: RelationEdge[]
+  eventGraphSummary?: EventGraphSummaryDto
+  eventGraph?: EventGraphDto
 }
 
 // ---------- Phase 3: Per-Request Detail & On-Demand Worktree Space DTOs ----------
