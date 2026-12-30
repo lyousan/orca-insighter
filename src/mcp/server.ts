@@ -171,7 +171,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_run',
-    description: 'Inspect one Orca orchestration Run or standalone session run (read-only). Defaults to a compact summary with coordinator identity status, coverage, waitBreakdown, dispatches (including link evidence, shared-session usage attribution, and live context watermarks: currentContextUsed, peakContextUsed, contextWindow, usedPct, compactionCount, consecutiveToolErrorMax), gates (with open duration), liveSummary, and recentFlowEvents; pass optional extraRepoPaths to attach Git codeOutput across external repos, and request detail="full" or includeTree/includeTimeline for full graph payloads.',
+    description: 'Inspect one Orca orchestration Run or standalone session run (read-only). Defaults to a compact summary with coordinator identity status, coverage, waitBreakdown, eventGraphSummary (criticalPath, topIssues, loopCount, coverage), dispatches (including link evidence, failureSummary, shared-session usage attribution, and live context watermarks), gates, liveSummary, and recentFlowEvents; pass optional extraRepoPaths to attach Git codeOutput across external repos, and request detail="full" or includeTree/includeTimeline/includeEventGraph for full graph payloads.',
     annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
@@ -184,6 +184,7 @@ export const MCP_TOOLS: McpToolDef[] = [
         includeGates: { type: 'boolean' },
         includeTree: { type: 'boolean' },
         includeTimeline: { type: 'boolean' },
+        includeEventGraph: { type: 'boolean' },
         confidences: { type: 'array', items: { type: 'string', enum: [...VALID_CONFS] } },
         extraRepoPaths: { type: 'array', items: { type: 'string' } },
         days: { type: 'integer', minimum: 1, maximum: 365 },
@@ -397,6 +398,7 @@ export function createMcpDispatcher(service: InsighterService) {
           includeGates: asBool(args.includeGates),
           includeTree: asBool(args.includeTree),
           includeTimeline: asBool(args.includeTimeline),
+          includeEventGraph: asBool(args.includeEventGraph),
           confidences: asEnumArr<LinkConfidence>(args.confidences, VALID_CONFS),
           extraRepoPaths: asStrArr(args.extraRepoPaths),
           days: asNum(args.days),

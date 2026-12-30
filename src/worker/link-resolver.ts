@@ -7,6 +7,7 @@
  * never depending on which Run was viewed first or in what order.
  */
 import { resolveDateRangeWindow } from '../domain/activity'
+import { capEventGraphForResponse, summarizeEventGraph } from '../domain/event-graph'
 import {
   buildRunSummaries,
   buildSessionLookup,
@@ -377,6 +378,7 @@ export function buildRunDetailResponse(
     includeGates?: boolean
     includeTree?: boolean
     includeTimeline?: boolean
+    includeEventGraph?: boolean
     liveBindingsIncluded?: boolean
     orcaSourceStatus?: 'available' | 'partial' | 'unavailable'
     codeOutput?: RetroCodeOutputDto
@@ -387,6 +389,7 @@ export function buildRunDetailResponse(
   const includeGates = opts?.includeGates ?? true
   const includeTree = opts?.includeTree ?? detail === 'full'
   const includeTimeline = opts?.includeTimeline ?? detail === 'full'
+  const includeEventGraph = opts?.includeEventGraph ?? detail === 'full'
 
   const dispatches: RunDetailCompactDispatchDto[] = []
   const walk = (node: TreeNodeDto, parentTaskId: string | null, parentTaskTitle: string) => {
@@ -402,6 +405,7 @@ export function buildRunDetailResponse(
         model: node.model ?? null,
         status: node.status,
         ...(node.failedPreflight ? { failedPreflight: true } : {}),
+        ...(node.failureSummary ? { failureSummary: node.failureSummary } : {}),
         liveState: node.liveState ?? null,
         sessionId: node.sessionId,
         confidence: node.confidence,
@@ -459,5 +463,13 @@ export function buildRunDetailResponse(
   if (includeTree) out.tree = graph.tree
   if (includeTimeline) out.timeline = graph.timeline
   if (includeTree) out.edges = graph.edges
+  if (graph.eventGraph) {
+    let eg = graph.eventGraph
+    if (includeEventGraph) {
+      eg = capEventGraphForResponse(out, eg)
+      out.eventGraph = eg
+    }
+    out.eventGraphSummary = summarizeEventGraph(eg)
+  }
   return out
 }

@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { JsonValue, OrcaWorkerApi, PanelRequestContext } from 'orca/worker'
 import type { PluginRequestInput, PluginRequestOutput, PluginRequests } from 'orca'
+import { capEventGraphForResponse } from '../domain/event-graph'
 import {
   buildRunGraph,
   buildSessionSubagentGraph,
@@ -1805,6 +1806,11 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
           : input.confidence === 'exact' || input.confidence === 'inferred' || input.confidence === 'unlinked'
             ? input.confidence
             : 'all'
+      const capGraphIpc = (g: ReturnType<typeof buildRunGraph>) => {
+        if (!g.eventGraph) return g
+        const { eventGraph, ...rest } = g
+        return { ...rest, eventGraph: capEventGraphForResponse(rest, eventGraph) }
+      }
       if (isSessionRunId(input.runId)) {
         const sid = extractSessionIdFromRunId(input.runId)!
         const sessionGraph = buildSessionSubagentGraph(sid, getEffectiveFiles(), tracker.snapshot(), conf)
@@ -1813,12 +1819,14 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
           err.code = 'not_found'
           throw err
         }
-        return sessionGraph
+        return capGraphIpc(sessionGraph)
       }
       const snap = await cli.getRunSnapshot(input.runId, Boolean(input.force))
-      return buildRunGraph(snap, getEffectiveFiles(), tracker.snapshot(), conf, Date.now(), {
-        pricing: getPricingEvalContext(),
-      })
+      return capGraphIpc(
+        buildRunGraph(snap, getEffectiveFiles(), tracker.snapshot(), conf, Date.now(), {
+          pricing: getPricingEvalContext(),
+        })
+      )
     }),
     handlePanel('insight.retro', async (input) => {
       if (store.lastScanAt === null) {

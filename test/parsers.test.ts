@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { assert, test } from 'orca/testing'
+import { PARSER_SCHEMA_VERSION } from '../src/domain/model'
 import { parseAgyFile } from '../src/worker/collectors/parsers/agy'
 import { parseCodexFile } from '../src/worker/collectors/parsers/codex'
 import { parsePiFile } from '../src/worker/collectors/parsers/pi'
@@ -888,7 +889,7 @@ test('parsers extract Skill & MCP invocations, error attribution, live hints, an
     )
 
     const agyParsed = await parseAgyFile(agyPath, statOf(agyPath))
-    assert.equal(agyParsed.schemaVersion, 6)
+    assert.equal(agyParsed.schemaVersion, PARSER_SCHEMA_VERSION)
     assert.equal(agyParsed.session.isParked, true)
     assert.equal(agyParsed.session.hasOpenTurn, false)
     assert.equal(agyParsed.session.lastToolName, 'post_message')
@@ -951,7 +952,7 @@ test('parsers extract Skill & MCP invocations, error attribution, live hints, an
         .join('\n') + '\n'
     )
     const codexParsed = await parseCodexFile(codexPath, statOf(codexPath))
-    assert.equal(codexParsed.schemaVersion, 6)
+    assert.equal(codexParsed.schemaVersion, PARSER_SCHEMA_VERSION)
     assert.equal(codexParsed.session.hasOpenTurn, true)
     assert.equal(codexParsed.session.lastToolName, 'mcp__github__list_prs')
     assert.equal(codexParsed.skillCalls?.[0]?.name, 'diagnosing-bugs')
@@ -991,7 +992,7 @@ test('parsers extract Skill & MCP invocations, error attribution, live hints, an
         .join('\n') + '\n'
     )
     const piParsed = await parsePiFile(piPath, statOf(piPath))
-    assert.equal(piParsed.schemaVersion, 6)
+    assert.equal(piParsed.schemaVersion, PARSER_SCHEMA_VERSION)
     assert.equal(piParsed.session.lastToolName, 'mcp__linear__get_issue')
     assert.equal(piParsed.skillCalls?.[0]?.name, 'pr')
     assert.equal(piParsed.mcpCalls?.[0]?.server, 'linear')

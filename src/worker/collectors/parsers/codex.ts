@@ -32,6 +32,14 @@ import {
   parseMcpInvocation,
   SessionInvocationAccumulator,
 } from './invocations'
+import {
+  cloneErrorStreak,
+  cloneSessionEvents,
+  finalizeSessionEvents,
+  recordCarryEvent,
+  recordToolOutcomeForStreak,
+  sanitizeEventToken,
+} from './session-events'
 import { parseTimestampMs, streamCompleteJsonlLines } from './jsonl-stream'
 import { getSqliteVersionKey, probeSqliteMode, querySqliteRows } from './sqlite-reader'
 import { sanitizeSessionTitle } from './title-utils'
@@ -550,16 +558,22 @@ function inspectCodexToolError(
   const head = lineBuf.subarray(0, Math.min(lineBuf.length, 640)).toString('utf8')
   const tail = lineBuf.length > 640 ? lineBuf.subarray(Math.max(0, lineBuf.length - 640)).toString('utf8') : ''
   const callMatch = CODEX_CALL_ID_RE.exec(head) ?? (tail ? CODEX_CALL_ID_RE.exec(tail) : null)
+  const tsMatch = CODEX_TS_RE.exec(head) ?? (tail ? CODEX_TS_RE.exec(tail) : null)
+  const ts = tsMatch ? (parseTimestampMs(tsMatch[1]) ?? carry.lastTimestampMs ?? fallbackTs) : (carry.lastTimestampMs ?? fallbackTs)
   if (callMatch && carry.pendingMcpByCallId?.[callMatch[1]]) {
     const pending = carry.pendingMcpByCallId[callMatch[1]]
     delete carry.pendingMcpByCallId[callMatch[1]]
     const mcpIsErr = isErr || /"output"\s*:\s*"(?:Error:|MCP error|Failed to|Tool call failed)/i.test(head)
     if (mcpIsErr) {
-      const tsMatch = CODEX_TS_RE.exec(head) ?? (tail ? CODEX_TS_RE.exec(tail) : null)
-      const ts = tsMatch ? (parseTimestampMs(tsMatch[1]) ?? carry.lastTimestampMs ?? fallbackTs) : (carry.lastTimestampMs ?? fallbackTs)
       invocations.recordMcpError(pending.server, pending.tool, ts)
     }
   }
+  let streakToolName = carry.lastToolName ?? 'tool'
+  if (callMatch && carry.pendingToolByCallId?.[callMatch[1]]) {
+    streakToolName = carry.pendingToolByCallId[callMatch[1]]
+    delete carry.pendingToolByCallId[callMatch[1]]
+  }
+  recordToolOutcomeForStreak(carry, { isErr, ts, toolName: streakToolName })
 
   if (isErr) {
     carry.toolErrorCount = (carry.toolErrorCount ?? 0) + 1
@@ -588,10 +602,20 @@ function inspectCodexToolInvocation(
 
   const tsMatch = CODEX_TS_RE.exec(head) ?? (tail ? CODEX_TS_RE.exec(tail) : null)
   const ts = tsMatch ? (parseTimestampMs(tsMatch[1]) ?? carry.lastTimestampMs ?? fallbackTs) : (carry.lastTimestampMs ?? fallbackTs)
+  const callMatch = CODEX_CALL_ID_RE.exec(head) ?? (tail ? CODEX_CALL_ID_RE.exec(tail) : null)
+  const cleanTool = sanitizeEventToken(toolName, 48) ?? 'tool'
+  if (callMatch) {
+    if (!carry.pendingToolByCallId) carry.pendingToolByCallId = {}
+    const tKeys = Object.keys(carry.pendingToolByCallId)
+    if (tKeys.length >= MAX_PENDING_CODEX_CALLS) delete carry.pendingToolByCallId[tKeys[0]]
+    carry.pendingToolByCallId[callMatch[1]] = cleanTool
+  }
+  if (/^(?:spawn_agent|invoke_subagent|subagent)$/i.test(cleanTool)) {
+    recordCarryEvent(carry, { kind: 'subagent_spawn', ts, toolName: cleanTool })
+  }
   const mcp = parseMcpInvocation(toolName)
   if (mcp) {
     invocations.recordMcp(mcp.server, mcp.tool, ts)
-    const callMatch = CODEX_CALL_ID_RE.exec(head) ?? (tail ? CODEX_CALL_ID_RE.exec(tail) : null)
     if (callMatch) {
       if (!carry.pendingMcpByCallId) carry.pendingMcpByCallId = {}
       const keys = Object.keys(carry.pendingMcpByCallId)
@@ -726,6 +750,15 @@ export async function parseCodexFile(
         openTurn: cloneCodexOpenTurn(prev!.codexCarry!.openTurn),
         ...(prev!.codexCarry!.pendingMcpByCallId
           ? { pendingMcpByCallId: { ...prev!.codexCarry!.pendingMcpByCallId } }
+          : {}),
+        ...(prev!.codexCarry!.pendingToolByCallId
+          ? { pendingToolByCallId: { ...prev!.codexCarry!.pendingToolByCallId } }
+          : {}),
+        ...(prev!.codexCarry!.activeErrorStreak !== undefined
+          ? { activeErrorStreak: cloneErrorStreak(prev!.codexCarry!.activeErrorStreak) }
+          : {}),
+        ...(prev!.codexCarry!.events && prev!.codexCarry!.events.length > 0
+          ? { events: cloneSessionEvents(prev!.codexCarry!.events) }
           : {}),
         ...(prev!.codexCarry!.coordinatedRunIds
           ? { coordinatedRunIds: [...prev!.codexCarry!.coordinatedRunIds] }
@@ -894,6 +927,11 @@ export async function parseCodexFile(
 
     if (type === 'event_msg' && payload.type === 'context_compacted') {
       carry.explicitCompactionCount = (carry.explicitCompactionCount ?? 0) + 1
+      recordCarryEvent(carry, {
+        kind: 'compaction',
+        ts: lineTs ?? carry.lastTimestampMs ?? stat.mtimeMs,
+        inferred: false,
+      })
       return
     }
 
@@ -907,6 +945,11 @@ export async function parseCodexFile(
       if (payload.type === 'error') {
         carry.errorCount = (carry.errorCount ?? 0) + 1
       }
+      recordCarryEvent(carry, {
+        kind: payload.type === 'error' ? 'error' : 'abort',
+        ts: lineTs ?? carry.lastTimestampMs ?? stat.mtimeMs,
+        detail: payload.type,
+      })
       if (lineTs !== null) {
         if (session.endedAt === null || lineTs > session.endedAt) session.endedAt = lineTs
         if (carry.openTurn) {
@@ -1105,6 +1148,8 @@ export async function parseCodexFile(
     if (snap) outputTurns.push(snap)
   }
 
+  const sessionEvents = finalizeSessionEvents(carry.events, carry.activeErrorStreak, requests)
+
   return {
     schemaVersion: PARSER_SCHEMA_VERSION,
     filePath,
@@ -1116,6 +1161,7 @@ export async function parseCodexFile(
     requests,
     turns: outputTurns,
     ...invocations.export(),
+    ...(sessionEvents ? { sessionEvents } : {}),
     parseErrors,
     codexCarry: carry,
   }

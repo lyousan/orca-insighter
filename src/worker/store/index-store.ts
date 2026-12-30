@@ -558,7 +558,12 @@ export class IndexStore {
 
       const prev = this.entries.get(filePath)
       const dbVer = provider === 'agy' ? await resolveAgyDbVer(filePath) : null
-      const sameFile = Boolean(prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size)
+      const sameFile = Boolean(
+        prev &&
+          prev.mtimeMs === st.mtimeMs &&
+          prev.size === st.size &&
+          (prev.schemaVersion ?? 1) === PARSER_SCHEMA_VERSION
+      )
       const sameAgyDb =
         provider !== 'agy' ||
         (this.agyDbVersionByFile.has(filePath) && this.agyDbVersionByFile.get(filePath) === dbVer)
@@ -569,6 +574,7 @@ export class IndexStore {
 
       const isAppend = Boolean(
         prev &&
+          (prev.schemaVersion ?? 1) === PARSER_SCHEMA_VERSION &&
           ((st.size > prev.size && st.size >= prev.byteOffset) ||
             (provider === 'agy' && sameFile && !sameAgyDb && st.size >= prev.byteOffset))
       )

@@ -27,8 +27,9 @@ import {
 } from './pricing'
 import { dedupeSessionFilesBySession, getGraphCoordinatorLinks, isSessionRunId, resolveNormalizedParentId } from './join'
 export { dedupeSessionFilesBySession }
+import { summarizeEventGraph } from './event-graph'
 import { renderRetroMarkdown } from './retro-markdown'
-import { resolveSessionSignals } from './retro-signals'
+import { resolveSessionSignals, RETRO_THRESHOLDS } from './retro-signals'
 import { normalizeSemanticRole } from './semantic-meta'
 import { computeParallelism, type TimeInterval } from './time-utils'
 import type {
@@ -1128,7 +1129,7 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
   if (input.graph && input.graph.gates.length > 0) {
     const delayedGates = input.graph.gates.filter((g) => {
       if (g.status === 'pending' || g.status === 'open') return true
-      if (g.createdAt !== null && g.resolvedAt !== null && g.resolvedAt - g.createdAt >= 120_000) return true
+      if (g.createdAt !== null && g.resolvedAt !== null && g.resolvedAt - g.createdAt >= RETRO_THRESHOLDS.GATE_OR_INBOX_WAIT_MS) return true
       return false
     })
     if (delayedGates.length > 0) {
@@ -1139,7 +1140,7 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
           g.createdAt !== null && g.resolvedAt !== null ? g.resolvedAt - g.createdAt : 0
         )
       )
-      const crit = openCount > 0 || maxDur >= 600_000
+      const crit = openCount > 0 || maxDur >= RETRO_THRESHOLDS.GATE_OR_INBOX_CRIT_MS
       pushFinding({
         id: 'time_parallelism.gate_delay',
         dimension: 'time_parallelism',
@@ -1150,7 +1151,7 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
           : `${delayedGates.length} gate(s) remained open or delayed (${openCount} pending, longest ${fmtDurShort(maxDur)}).`,
         impactText: maxDur > 0 ? fmtDurShort(maxDur) : `${openCount} open`,
         metricValue: maxDur > 0 ? Math.round(maxDur / 1000) : openCount,
-        thresholdValue: 120,
+        thresholdValue: RETRO_THRESHOLDS.GATE_OR_INBOX_WAIT_MS / 1000,
         suggestion: isZh
           ? '批量收敛人工确认项，并在派工前尽量明确边界条件以减少中途挂起。'
           : 'Batch human approvals and clarify constraints up front to reduce mid-run gate pauses.',
@@ -1245,8 +1246,8 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
   }
 
   // 3. context_health
-  const compWarn = input.subjectType === 'scope' ? 5 : 2
-  const compCrit = input.subjectType === 'scope' ? 10 : 4
+  const compWarn = input.subjectType === 'scope' ? 5 : RETRO_THRESHOLDS.COMPACTION_RUN_WARN
+  const compCrit = input.subjectType === 'scope' ? 10 : RETRO_THRESHOLDS.COMPACTION_RUN_CRIT
   if (compactionCount >= compWarn) {
     const crit = compactionCount >= compCrit
     const thr = crit ? compCrit : compWarn
@@ -1418,8 +1419,8 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
   }
 
   const totalToolErrWarn = input.subjectType === 'scope' ? 15 : 5
-  if (consecutiveToolErrorMax >= 3 || toolErrorCount >= totalToolErrWarn) {
-    const crit = consecutiveToolErrorMax >= 5
+  if (consecutiveToolErrorMax >= RETRO_THRESHOLDS.TOOL_ERROR_STREAK_WARN || toolErrorCount >= totalToolErrWarn) {
+    const crit = consecutiveToolErrorMax >= RETRO_THRESHOLDS.TOOL_ERROR_STREAK_CRIT
     const errSessions = sessionEvals
       .filter((e) => e.toolErrorCount > 0 || e.consecutiveToolErrorMax >= 2)
       .sort((a, b) => b.consecutiveToolErrorMax - a.consecutiveToolErrorMax || b.toolErrorCount - a.toolErrorCount)
@@ -1431,11 +1432,14 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
       severity: crit ? 'critical' : 'warn',
       title: isZh ? '检测到工具报错或重试循环' : 'Tool errors or retry loop detected',
       detail: isZh
-        ? `工具报错共 ${toolErrorCount} 次，最大连续失败 ${consecutiveToolErrorMax} 次（连续门槛 ≥3 次）。`
-        : `${toolErrorCount} tool error(s) recorded, max consecutive streak ${consecutiveToolErrorMax} (threshold ≥3).`,
+        ? `工具报错共 ${toolErrorCount} 次，最大连续失败 ${consecutiveToolErrorMax} 次（连续门槛 ≥${RETRO_THRESHOLDS.TOOL_ERROR_STREAK_WARN} 次）。`
+        : `${toolErrorCount} tool error(s) recorded, max consecutive streak ${consecutiveToolErrorMax} (threshold ≥${RETRO_THRESHOLDS.TOOL_ERROR_STREAK_WARN}).`,
       impactText: `${toolErrorCount} err / ${consecutiveToolErrorMax} streak`,
-      metricValue: consecutiveToolErrorMax >= 3 ? consecutiveToolErrorMax : toolErrorCount,
-      thresholdValue: consecutiveToolErrorMax >= 3 ? (crit ? 5 : 3) : totalToolErrWarn,
+      metricValue: consecutiveToolErrorMax >= RETRO_THRESHOLDS.TOOL_ERROR_STREAK_WARN ? consecutiveToolErrorMax : toolErrorCount,
+      thresholdValue:
+        consecutiveToolErrorMax >= RETRO_THRESHOLDS.TOOL_ERROR_STREAK_WARN
+          ? (crit ? RETRO_THRESHOLDS.TOOL_ERROR_STREAK_CRIT : RETRO_THRESHOLDS.TOOL_ERROR_STREAK_WARN)
+          : totalToolErrWarn,
       suggestion: isZh
         ? '遇到连续 2 次相同报错应停下定位根因或检查环境约束，避免盲目重试烧 Token。'
         : 'Pause and diagnose root causes after 2 consecutive tool failures instead of burning tokens on retries.',
@@ -1528,6 +1532,100 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
     })
   }
 
+  const eventGraph = input.graph?.eventGraph ?? null
+  if (eventGraph) {
+    const hasId = (id: string) => findings.some((f) => f.id === id)
+    const pushMirroredFinding = (params: {
+      id: string
+      dimension: RetroFindingDimension
+      nodes: typeof eventGraph.nodes
+      matchFlag: (n: (typeof eventGraph.nodes)[number], fl: (typeof eventGraph.nodes)[number]['suspiciousFlags'][number]) => boolean
+      title: string
+      thresholdValue: number
+      suggestion: string
+    }) => {
+      if (params.nodes.length === 0 || hasId(params.id)) return
+      let topFlag: (typeof eventGraph.nodes)[number]['suspiciousFlags'][number] | null = null
+      for (const n of params.nodes) {
+        const hit = n.suspiciousFlags.find((fl) => params.matchFlag(n, fl))
+        if (hit) {
+          topFlag = hit
+          break
+        }
+      }
+      if (!topFlag) return
+      pushFinding({
+        id: params.id,
+        dimension: params.dimension,
+        severity: topFlag.severity,
+        title: params.title,
+        detail: `${topFlag.reason} (${topFlag.observed}, ${topFlag.threshold}).`,
+        impactText: topFlag.observed,
+        metricValue: null,
+        thresholdValue: params.thresholdValue,
+        suggestion: params.suggestion,
+        evidence: params.nodes.slice(0, 3).map((n) => ({
+          kind: 'dispatch',
+          id: n.linkedNodeId ?? n.id,
+          label: n.title,
+          sessionId: null,
+          runId: eventGraph.subjectId,
+          nodeId: n.linkedNodeId ?? n.id,
+        })),
+      })
+    }
+
+    const isPingPong = (
+      _n: (typeof eventGraph.nodes)[number],
+      fl: (typeof eventGraph.nodes)[number]['suspiciousFlags'][number]
+    ) => fl.ruleId === 'rework_errors.ping_pong_loop'
+    pushMirroredFinding({
+      id: 'rework_errors.ping_pong_loop',
+      dimension: 'rework_errors',
+      nodes: eventGraph.nodes.filter((n) => n.suspiciousFlags.some((fl) => isPingPong(n, fl))),
+      matchFlag: isPingPong,
+      title: isZh ? '检测到跨 Agent 返修乒乓循环' : 'Cross-agent rework ping-pong loop detected',
+      thresholdValue: RETRO_THRESHOLDS.PING_PONG_LOOP_WARN_ROUNDS,
+      suggestion: isZh
+        ? '收敛验收边界后再派工返修，避免多轮往返重复消耗。'
+        : 'Clarify acceptance criteria before re-dispatching to avoid multi-round rework ping-pong.',
+    })
+
+    const isPiCacheCliff = (
+      n: (typeof eventGraph.nodes)[number],
+      fl: (typeof eventGraph.nodes)[number]['suspiciousFlags'][number]
+    ) => n.provider === 'pi' && fl.ruleId === 'context_health.compaction_or_cache_cliff' && fl.observed.includes('pp')
+    pushMirroredFinding({
+      id: 'context_health.cache_cliff',
+      dimension: 'context_health',
+      nodes: eventGraph.nodes.filter((n) => n.suspiciousFlags.some((fl) => isPiCacheCliff(n, fl))),
+      matchFlag: isPiCacheCliff,
+      title: isZh ? 'Pi 模型切换导致缓存命中率骤降' : 'Prompt cache cliff after Pi model switch',
+      thresholdValue: RETRO_THRESHOLDS.CACHE_CLIFF_DROP_PCT,
+      suggestion: isZh
+        ? '长会话内尽量避免频繁切换模型/供应商以保住前缀缓存。'
+        : 'Avoid switching models or providers mid-session to preserve prompt cache reuse.',
+    })
+
+    const isWaitOrPreflight = (
+      n: (typeof eventGraph.nodes)[number],
+      fl: (typeof eventGraph.nodes)[number]['suspiciousFlags'][number]
+    ) =>
+      fl.ruleId === 'time_parallelism.wait_or_preflight_block' &&
+      ((n.kind === 'wait_gap' && n.action === 'unanswered_question') || n.action === 'failed_preflight')
+    pushMirroredFinding({
+      id: 'time_parallelism.wait_or_preflight_block',
+      dimension: 'time_parallelism',
+      nodes: eventGraph.nodes.filter((n) => n.suspiciousFlags.some((fl) => isWaitOrPreflight(n, fl))),
+      matchFlag: isWaitOrPreflight,
+      title: isZh ? '存在未答提问阻塞或启动前失败' : 'Unanswered inbox question or preflight failure',
+      thresholdValue: RETRO_THRESHOLDS.GATE_OR_INBOX_WAIT_MS / 1000,
+      suggestion: isZh
+        ? '及时答复挂起提问并检查 failed_preflight 派工的启动环境与 preamble 投递。'
+        : 'Respond promptly to pending questions and inspect preflight failures before re-dispatching.',
+    })
+  }
+
   findings.sort(
     (a, b) =>
       SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] ||
@@ -1575,6 +1673,7 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
     breakdowns,
     codeOutput,
     contextSamples,
+    ...(eventGraph ? { eventGraphSummary: summarizeEventGraph(eventGraph) } : {}),
     warnings: [...(input.warnings ?? [])],
   }
 
