@@ -211,6 +211,7 @@ export function resolveSessionLinks(input: ResolveSessionLinksInput): ResolvedSe
     collectCoordinatorLinksFromGraph(graph, entriesBySession)
     if (graph.summary.unlinkedCount > 0) {
       const walkUnlinked = (n: TreeNodeDto) => {
+        if (n.failedPreflight) return
         if (n.kind === 'dispatch' && n.confidence === 'unlinked' && n.workspacePath) {
           const nw = normalizeWorktreePath(n.workspacePath)
           if (nw) workspacesWithUnlinkedDispatches.add(nw)

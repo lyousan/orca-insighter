@@ -684,8 +684,9 @@ export async function runCli(
           for (const r of res.runs.slice(0, 15)) {
             const srcBadge = r.source === 'session' ? '[session] ' : ''
             const sub = r.subagentCount ? ` subagents=${r.subagentCount}` : ''
+            const pf = r.failedPreflightCount && r.failedPreflightCount > 0 ? `, failedPreflight=${r.failedPreflightCount}` : ''
             lines.push(
-              `  ${srcBadge}${r.runId} · ${r.objective} · workers=${r.workerCount}${sub} (exact=${r.exactCount}, inferred=${r.inferredCount}, unlinked=${r.unlinkedCount})`
+              `  ${srcBadge}${r.runId} · ${r.objective} · workers=${r.workerCount}${sub} (exact=${r.exactCount}, inferred=${r.inferredCount}, unlinked=${r.unlinkedCount}${pf})`
             )
           }
           return lines.join('\n')
@@ -713,7 +714,7 @@ export async function runCli(
           const lines = [
             `Run ${res.run.runId}${metaSuffix}: ${res.run.objective}`,
             `  tasks=${s.taskCount} dispatches=${s.dispatchCount} subagents=${s.subagentCount} tokens=${formatTokensCompact(s.tokens)} wall=${fmtDur(s.wallMs)} active=${fmtDur(s.activeMs)} wait=${fmtDur(s.waitMs)}`,
-            `  links(dispatch): exact=${s.exactCount} inferred=${s.inferredCount} unlinked=${s.unlinkedCount} | followUp=${s.followUpCount} retry=${s.retryCount} maxDepth=${s.maxChainDepth ?? 0} gates=${s.gateCount} | source=${res.coverage.orcaSourceStatus}`,
+            `  links(dispatch): exact=${s.exactCount} inferred=${s.inferredCount} unlinked=${s.unlinkedCount}${s.failedPreflightCount && s.failedPreflightCount > 0 ? ` failedPreflight=${s.failedPreflightCount}` : ''} | followUp=${s.followUpCount} retry=${s.retryCount} maxDepth=${s.maxChainDepth ?? 0} gates=${s.gateCount} | source=${res.coverage.orcaSourceStatus}`,
           ]
           if (res.run.coordinatorLink) {
             const cl = res.run.coordinatorLink
@@ -812,7 +813,7 @@ export async function runCli(
         const lines = [
           `Retro [${report.subject.type}] ${report.subject.label}`,
           `  tokens=${formatTokensCompact(f.totalTokens)} cost=${f.estimatedCostUsd !== null ? formatUsdCompact(f.estimatedCostUsd) : '—'} cache=${f.cacheHitRate !== null ? `${(f.cacheHitRate * 100).toFixed(1)}%` : '—'} wall=${fmtDur(f.wallMs)} wait=${f.waitRatioPct !== null ? `${f.waitRatioPct.toFixed(1)}%` : '—'}`,
-          `  links(${report.subject.linkUnit ?? 'session'}): exact=${report.subject.linkCounts.exact} inferred=${report.subject.linkCounts.inferred} unlinked=${report.subject.linkCounts.unlinked} | followUp=${f.followUpCount} retry=${f.retryCount} depth=${f.maxChainDepth ?? 0} toolErr=${f.toolErrorCount} compact=${f.compactionCount}${report.subject.linkCoverage ? ` | source=${report.subject.linkCoverage.orcaSourceStatus}` : ''}`,
+          `  links(${report.subject.linkUnit ?? 'session'}): exact=${report.subject.linkCounts.exact} inferred=${report.subject.linkCounts.inferred} unlinked=${report.subject.linkCounts.unlinked}${report.subject.linkCounts.failedPreflight && report.subject.linkCounts.failedPreflight > 0 ? ` failedPreflight=${report.subject.linkCounts.failedPreflight}` : ''} | followUp=${f.followUpCount} retry=${f.retryCount} depth=${f.maxChainDepth ?? 0} toolErr=${f.toolErrorCount} compact=${f.compactionCount}${report.subject.linkCoverage ? ` | source=${report.subject.linkCoverage.orcaSourceStatus}` : ''}`,
         ]
         if (report.subject.coordinatorLink) {
           const cl = report.subject.coordinatorLink

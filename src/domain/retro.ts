@@ -87,7 +87,7 @@ export interface BuildRetroInput {
   endedAt?: number | null
   files: readonly ParsedSessionFile[]
   graph?: RunGraphResponse | null
-  linkCounts?: { exact: number; inferred: number; unlinked: number }
+  linkCounts?: { exact: number; inferred: number; unlinked: number; failedPreflight?: number }
   linkUnit?: 'session' | 'dispatch'
   linkCoverage?: LinkCoverageDto
   allocation?: RetroAllocationSummaryDto
@@ -816,6 +816,7 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
     }
     const allocBilledLanes = new Set<string>()
     for (const lane of laneSource) {
+      if (lane.status === 'failed_preflight') continue
       const laneSid = sidByNodeId.get(lane.nodeId) ?? null
       const allocEv = useAllocatedTiming && laneSid ? evalBySid.get(laneSid) : undefined
       const useAllocForLane = Boolean(allocEv && laneSid && !allocBilledLanes.has(laneSid))
@@ -842,6 +843,7 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
 
     const billedSids = new Set<string>()
     for (const d of graphInfo.dispatches) {
+      if (d.failedPreflight) continue
       const ev = d.sessionId ? evalBySid.get(d.sessionId) : undefined
       const canBill = Boolean(d.sessionId && ev && !billedSids.has(d.sessionId))
       const useAllocForDisp = Boolean(useAllocatedTiming && canBill && ev)
@@ -956,6 +958,7 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
         exact: input.graph.summary.exactCount,
         inferred: input.graph.summary.inferredCount,
         unlinked: input.graph.summary.unlinkedCount,
+        ...(input.graph.summary.failedPreflightCount ? { failedPreflight: input.graph.summary.failedPreflightCount } : {}),
       }
     : { exact: 0, inferred: 0, unlinked: uniqueFiles.length })
 
@@ -1527,6 +1530,7 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
       exact: linkCounts.exact,
       inferred: linkCounts.inferred,
       unlinked: linkCounts.unlinked,
+      ...(linkCounts.failedPreflight ? { failedPreflight: linkCounts.failedPreflight } : {}),
     },
     linkUnit: resolvedLinkUnit,
     ...(input.linkCoverage ? { linkCoverage: input.linkCoverage } : {}),
