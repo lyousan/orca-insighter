@@ -7,13 +7,7 @@
  * never depending on which Run was viewed first or in what order.
  */
 import { resolveDateRangeWindow } from '../domain/activity'
-import {
-  countJsonObjects,
-  enforceEventGraphBudget,
-  EVENT_GRAPH_DEFAULT_MAX_BYTES,
-  EVENT_GRAPH_DEFAULT_MAX_OBJECTS,
-  summarizeEventGraph,
-} from '../domain/event-graph'
+import { capEventGraphForResponse, summarizeEventGraph } from '../domain/event-graph'
 import {
   buildRunSummaries,
   buildSessionLookup,
@@ -472,11 +466,7 @@ export function buildRunDetailResponse(
   if (graph.eventGraph) {
     let eg = graph.eventGraph
     if (includeEventGraph) {
-      const baseBytes = Buffer.byteLength(JSON.stringify(out), 'utf8')
-      const baseObjs = countJsonObjects(out)
-      const maxBytes = Math.max(8_192, EVENT_GRAPH_DEFAULT_MAX_BYTES - baseBytes - 4_096)
-      const maxObjects = Math.max(200, EVENT_GRAPH_DEFAULT_MAX_OBJECTS - baseObjs - 64)
-      eg = enforceEventGraphBudget(eg, { maxBytes, maxObjects })
+      eg = capEventGraphForResponse(out, eg)
       out.eventGraph = eg
     }
     out.eventGraphSummary = summarizeEventGraph(eg)

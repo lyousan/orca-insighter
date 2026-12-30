@@ -1535,24 +1535,36 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
   const eventGraph = input.graph?.eventGraph ?? null
   if (eventGraph) {
     const hasId = (id: string) => findings.some((f) => f.id === id)
-    const ppNodes = eventGraph.nodes.filter((n) =>
-      n.suspiciousFlags.some((fl) => fl.ruleId === 'rework_errors.ping_pong_loop')
-    )
-    if (ppNodes.length > 0 && !hasId('rework_errors.ping_pong_loop')) {
-      const topFlag = ppNodes.flatMap((n) => n.suspiciousFlags).find((fl) => fl.ruleId === 'rework_errors.ping_pong_loop')!
+    const pushMirroredFinding = (params: {
+      id: string
+      dimension: RetroFindingDimension
+      nodes: typeof eventGraph.nodes
+      matchFlag: (n: (typeof eventGraph.nodes)[number], fl: (typeof eventGraph.nodes)[number]['suspiciousFlags'][number]) => boolean
+      title: string
+      thresholdValue: number
+      suggestion: string
+    }) => {
+      if (params.nodes.length === 0 || hasId(params.id)) return
+      let topFlag: (typeof eventGraph.nodes)[number]['suspiciousFlags'][number] | null = null
+      for (const n of params.nodes) {
+        const hit = n.suspiciousFlags.find((fl) => params.matchFlag(n, fl))
+        if (hit) {
+          topFlag = hit
+          break
+        }
+      }
+      if (!topFlag) return
       pushFinding({
-        id: 'rework_errors.ping_pong_loop',
-        dimension: 'rework_errors',
+        id: params.id,
+        dimension: params.dimension,
         severity: topFlag.severity,
-        title: isZh ? '检测到跨 Agent 返修乒乓循环' : 'Cross-agent rework ping-pong loop detected',
+        title: params.title,
         detail: `${topFlag.reason} (${topFlag.observed}, ${topFlag.threshold}).`,
         impactText: topFlag.observed,
         metricValue: null,
-        thresholdValue: RETRO_THRESHOLDS.PING_PONG_LOOP_WARN_ROUNDS,
-        suggestion: isZh
-          ? '收敛验收边界后再派工返修，避免多轮往返重复消耗。'
-          : 'Clarify acceptance criteria before re-dispatching to avoid multi-round rework ping-pong.',
-        evidence: ppNodes.slice(0, 3).map((n) => ({
+        thresholdValue: params.thresholdValue,
+        suggestion: params.suggestion,
+        evidence: params.nodes.slice(0, 3).map((n) => ({
           kind: 'dispatch',
           id: n.linkedNodeId ?? n.id,
           label: n.title,
@@ -1562,74 +1574,56 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
         })),
       })
     }
-    const cliffNodes = eventGraph.nodes.filter((n) =>
-      n.suspiciousFlags.some(
-        (fl) => fl.ruleId === 'context_health.compaction_or_cache_cliff' && fl.reason.includes('model_change')
-      )
-    )
-    if (cliffNodes.length > 0 && !hasId('context_health.cache_cliff')) {
-      const topFlag = cliffNodes
-        .flatMap((n) => n.suspiciousFlags)
-        .find((fl) => fl.ruleId === 'context_health.compaction_or_cache_cliff' && fl.reason.includes('model_change'))!
-      pushFinding({
-        id: 'context_health.cache_cliff',
-        dimension: 'context_health',
-        severity: topFlag.severity,
-        title: isZh ? 'Pi 模型切换导致缓存命中率骤降' : 'Prompt cache cliff after Pi model switch',
-        detail: `${topFlag.reason} (${topFlag.observed}, ${topFlag.threshold}).`,
-        impactText: topFlag.observed,
-        metricValue: null,
-        thresholdValue: RETRO_THRESHOLDS.CACHE_CLIFF_DROP_PCT,
-        suggestion: isZh
-          ? '长会话内尽量避免频繁切换模型/供应商以保住前缀缓存。'
-          : 'Avoid switching models or providers mid-session to preserve prompt cache reuse.',
-        evidence: cliffNodes.slice(0, 3).map((n) => ({
-          kind: 'dispatch',
-          id: n.linkedNodeId ?? n.id,
-          label: n.title,
-          sessionId: null,
-          runId: eventGraph.subjectId,
-          nodeId: n.linkedNodeId ?? n.id,
-        })),
-      })
-    }
-    const blockNodes = eventGraph.nodes.filter((n) =>
-      n.suspiciousFlags.some(
-        (fl) =>
-          fl.ruleId === 'time_parallelism.wait_or_preflight_block' &&
-          (fl.reason.includes('Inbox question') || fl.reason.includes('before agent start'))
-      )
-    )
-    if (blockNodes.length > 0 && !hasId('time_parallelism.wait_or_preflight_block')) {
-      const topFlag = blockNodes
-        .flatMap((n) => n.suspiciousFlags)
-        .find(
-          (fl) =>
-            fl.ruleId === 'time_parallelism.wait_or_preflight_block' &&
-            (fl.reason.includes('Inbox question') || fl.reason.includes('before agent start'))
-        )!
-      pushFinding({
-        id: 'time_parallelism.wait_or_preflight_block',
-        dimension: 'time_parallelism',
-        severity: topFlag.severity,
-        title: isZh ? '存在未答提问阻塞或启动前失败' : 'Unanswered inbox question or preflight failure',
-        detail: `${topFlag.reason} (${topFlag.observed}, ${topFlag.threshold}).`,
-        impactText: topFlag.observed,
-        metricValue: null,
-        thresholdValue: RETRO_THRESHOLDS.GATE_OR_INBOX_WAIT_MS / 1000,
-        suggestion: isZh
-          ? '及时答复挂起提问并检查 failed_preflight 派工的启动环境与 preamble 投递。'
-          : 'Respond promptly to pending questions and inspect preflight failures before re-dispatching.',
-        evidence: blockNodes.slice(0, 3).map((n) => ({
-          kind: 'dispatch',
-          id: n.linkedNodeId ?? n.id,
-          label: n.title,
-          sessionId: null,
-          runId: eventGraph.subjectId,
-          nodeId: n.linkedNodeId ?? n.id,
-        })),
-      })
-    }
+
+    const isPingPong = (
+      _n: (typeof eventGraph.nodes)[number],
+      fl: (typeof eventGraph.nodes)[number]['suspiciousFlags'][number]
+    ) => fl.ruleId === 'rework_errors.ping_pong_loop'
+    pushMirroredFinding({
+      id: 'rework_errors.ping_pong_loop',
+      dimension: 'rework_errors',
+      nodes: eventGraph.nodes.filter((n) => n.suspiciousFlags.some((fl) => isPingPong(n, fl))),
+      matchFlag: isPingPong,
+      title: isZh ? '检测到跨 Agent 返修乒乓循环' : 'Cross-agent rework ping-pong loop detected',
+      thresholdValue: RETRO_THRESHOLDS.PING_PONG_LOOP_WARN_ROUNDS,
+      suggestion: isZh
+        ? '收敛验收边界后再派工返修，避免多轮往返重复消耗。'
+        : 'Clarify acceptance criteria before re-dispatching to avoid multi-round rework ping-pong.',
+    })
+
+    const isPiCacheCliff = (
+      n: (typeof eventGraph.nodes)[number],
+      fl: (typeof eventGraph.nodes)[number]['suspiciousFlags'][number]
+    ) => n.provider === 'pi' && fl.ruleId === 'context_health.compaction_or_cache_cliff' && fl.observed.includes('pp')
+    pushMirroredFinding({
+      id: 'context_health.cache_cliff',
+      dimension: 'context_health',
+      nodes: eventGraph.nodes.filter((n) => n.suspiciousFlags.some((fl) => isPiCacheCliff(n, fl))),
+      matchFlag: isPiCacheCliff,
+      title: isZh ? 'Pi 模型切换导致缓存命中率骤降' : 'Prompt cache cliff after Pi model switch',
+      thresholdValue: RETRO_THRESHOLDS.CACHE_CLIFF_DROP_PCT,
+      suggestion: isZh
+        ? '长会话内尽量避免频繁切换模型/供应商以保住前缀缓存。'
+        : 'Avoid switching models or providers mid-session to preserve prompt cache reuse.',
+    })
+
+    const isWaitOrPreflight = (
+      n: (typeof eventGraph.nodes)[number],
+      fl: (typeof eventGraph.nodes)[number]['suspiciousFlags'][number]
+    ) =>
+      fl.ruleId === 'time_parallelism.wait_or_preflight_block' &&
+      ((n.kind === 'wait_gap' && n.action === 'unanswered_question') || n.action === 'failed_preflight')
+    pushMirroredFinding({
+      id: 'time_parallelism.wait_or_preflight_block',
+      dimension: 'time_parallelism',
+      nodes: eventGraph.nodes.filter((n) => n.suspiciousFlags.some((fl) => isWaitOrPreflight(n, fl))),
+      matchFlag: isWaitOrPreflight,
+      title: isZh ? '存在未答提问阻塞或启动前失败' : 'Unanswered inbox question or preflight failure',
+      thresholdValue: RETRO_THRESHOLDS.GATE_OR_INBOX_WAIT_MS / 1000,
+      suggestion: isZh
+        ? '及时答复挂起提问并检查 failed_preflight 派工的启动环境与 preamble 投递。'
+        : 'Respond promptly to pending questions and inspect preflight failures before re-dispatching.',
+    })
   }
 
   findings.sort(

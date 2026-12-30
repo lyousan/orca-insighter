@@ -6,12 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { JsonValue, OrcaWorkerApi, PanelRequestContext } from 'orca/worker'
 import type { PluginRequestInput, PluginRequestOutput, PluginRequests } from 'orca'
-import {
-  countJsonObjects,
-  enforceEventGraphBudget,
-  EVENT_GRAPH_DEFAULT_MAX_BYTES,
-  EVENT_GRAPH_DEFAULT_MAX_OBJECTS,
-} from '../domain/event-graph'
+import { capEventGraphForResponse } from '../domain/event-graph'
 import {
   buildRunGraph,
   buildSessionSubagentGraph,
@@ -1814,13 +1809,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       const capGraphIpc = (g: ReturnType<typeof buildRunGraph>) => {
         if (!g.eventGraph) return g
         const { eventGraph, ...rest } = g
-        const baseBytes = Buffer.byteLength(JSON.stringify(rest), 'utf8')
-        const baseObjs = countJsonObjects(rest)
-        const bounded = enforceEventGraphBudget(eventGraph, {
-          maxBytes: Math.max(8_192, EVENT_GRAPH_DEFAULT_MAX_BYTES - baseBytes - 4_096),
-          maxObjects: Math.max(200, EVENT_GRAPH_DEFAULT_MAX_OBJECTS - baseObjs - 64),
-        })
-        return { ...rest, eventGraph: bounded }
+        return { ...rest, eventGraph: capEventGraphForResponse(rest, eventGraph) }
       }
       if (isSessionRunId(input.runId)) {
         const sid = extractSessionIdFromRunId(input.runId)!

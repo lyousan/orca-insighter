@@ -4,6 +4,16 @@
  */
 import type { ParsedSessionFile, RequestRecord, SessionSignals } from './model'
 
+export function sanitizeSingleLine(raw: unknown, maxLen: number): string | null {
+  if (typeof raw !== 'string') return null
+  const clean = raw
+    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!clean) return null
+  return clean.length <= maxLen ? clean : clean.slice(0, maxLen)
+}
+
 export const RETRO_THRESHOLDS = {
   TOOL_ERROR_STREAK_WARN: 3,
   TOOL_ERROR_STREAK_CRIT: 5,

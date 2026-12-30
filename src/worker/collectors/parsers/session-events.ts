@@ -9,7 +9,7 @@ import {
   type SessionEventKind,
   type SessionEventRecord,
 } from '../../../domain/model'
-import { detectInferredCompactionsFromRequests } from '../../../domain/retro-signals'
+import { detectInferredCompactionsFromRequests, sanitizeSingleLine } from '../../../domain/retro-signals'
 
 const INFERRED_COMPACTION_DEDUPE_WINDOW_MS = 120_000
 const LOW_PRIORITY_KINDS = new Set<SessionEventKind>(['park', 'subagent_spawn'])
@@ -30,13 +30,7 @@ export interface EventCarryHost {
 }
 
 export function sanitizeEventToken(raw: unknown, maxLen = 48): string | null {
-  if (typeof raw !== 'string') return null
-  const cleaned = raw
-    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (!cleaned) return null
-  return cleaned.length <= maxLen ? cleaned : cleaned.slice(0, maxLen)
+  return sanitizeSingleLine(raw, maxLen)
 }
 
 function cleanEventRecord(ev: SessionEventRecord): SessionEventRecord {

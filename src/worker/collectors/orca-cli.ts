@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { sanitizeSingleLine } from '../../domain/retro-signals'
 
 const execFileAsync = promisify(execFile)
 
@@ -50,13 +51,7 @@ export interface RawInboxMessage {
 }
 
 function sanitizeInboxText(raw: unknown, maxLen: number): string | null {
-  if (typeof raw !== 'string') return null
-  const clean = raw
-    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (!clean) return null
-  return clean.length <= maxLen ? clean : clean.slice(0, maxLen)
+  return sanitizeSingleLine(raw, maxLen)
 }
 
 function sanitizeInboxPayload(raw: unknown): Record<string, string | number | boolean> | null {

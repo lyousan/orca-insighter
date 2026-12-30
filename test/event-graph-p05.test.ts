@@ -247,3 +247,57 @@ test('P05: enforceEventGraphBudget trims l2Evidence first, sets coverage.truncat
   for (const e of pruned.edges) assert.ok(keptIds.has(e.from) && keptIds.has(e.to))
   for (const id of pruned.criticalPath.nodeIds) assert.ok(keptIds.has(id))
 })
+
+test('P05: tight-budget truncation prioritizes criticalPath and critical-flagged nodes over unflagged nodes', () => {
+  const mkNode = (id: string, ts: number, critical = false): EventGraphDto['nodes'][number] => ({
+    id,
+    ts,
+    durationMs: 1000,
+    kind: 'span',
+    source: 'codex_v7',
+    confidence: 'exact',
+    title: `Node ${id} ${'T'.repeat(40)}`,
+    action: 'run',
+    agent: 'codex',
+    provider: 'codex',
+    model: 'gpt-5',
+    tokens: 100,
+    contextPct: 10,
+    timingSplit: { llmMs: 500, toolMs: 500, waitMs: 0 },
+    linkedNodeId: null,
+    loopId: null,
+    roundLabel: null,
+    suspiciousFlags: critical
+      ? [{ ruleId: 'rework_errors.tool_error_streak', severity: 'critical', threshold: '>= 5', observed: '6x', reason: 'crit' }]
+      : [],
+    l2Evidence: [],
+  })
+  const unflagged = Array.from({ length: 80 }, (_, i) => mkNode(`u_${i}`, 1_700_000_000_000 + i * 100))
+  const cpLate = mkNode('cp_late', 1_700_000_090_000, false)
+  const critLate = mkNode('crit_late', 1_700_000_095_000, true)
+  const tight: EventGraphDto = {
+    subjectId: 'run_tight',
+    nodes: [...unflagged, cpLate, critLate],
+    edges: [],
+    loops: [],
+    criticalPath: {
+      nodeIds: ['cp_late'],
+      edgeIds: [],
+      totalDurationMs: 1000,
+      sharePct: 100,
+      hasInferredSegments: false,
+    },
+    topIssues: [],
+    coverage: { inboxAvailable: true, hasLegacyV6Files: false, truncated: false },
+  }
+  const maxBytes = 8_000
+  const maxObjects = 200
+  const pruned = enforceEventGraphBudget(tight, { maxBytes, maxObjects })
+  assertNoUndefined(pruned)
+  assert.equal(pruned.coverage.truncated, true)
+  assert.ok(Buffer.byteLength(JSON.stringify(pruned), 'utf8') < maxBytes)
+  assert.ok(countJsonObjects(pruned) < maxObjects)
+  const keptIds = new Set(pruned.nodes.map((n) => n.id))
+  assert.ok(keptIds.has('cp_late'), 'Expected critical-path node cp_late to survive tight truncation')
+  assert.ok(keptIds.has('crit_late'), 'Expected critical-flagged node crit_late to survive tight truncation')
+})

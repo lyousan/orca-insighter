@@ -451,9 +451,11 @@ test('P04: negative control just below every threshold produces ZERO suspicious 
     warnings: [],
     inboxAvailable: true,
     inboxMessages: [
-      { id: 'nm1', run_id: 'run_p04_neg', from_handle: 'ha', to_handle: 'hb', type: 'message', subject: 'Single handoff', payload: null, read: 1, handled: true, thread_id: null, sequence: 1, created_at: t0 + 25_000, delivered_at: t0 + 25_000, question_status: null, asker_told: null },
+      { id: 'nm1', run_id: 'run_p04_neg', from_handle: 'ha', to_handle: 'hb', type: 'message', subject: 'One-way 1', payload: null, read: 1, handled: true, thread_id: null, sequence: 1, created_at: t0 + 25_000, delivered_at: t0 + 25_000, question_status: null, asker_told: null },
       { id: 'nm2', run_id: 'run_p04_neg', from_handle: 'hb', to_handle: 'ha', type: 'message', subject: 'Single reply', payload: null, read: 1, handled: true, thread_id: null, sequence: 2, created_at: t0 + 35_000, delivered_at: t0 + 35_000, question_status: null, asker_told: null },
-      { id: 'nq1', run_id: 'run_p04_neg', from_handle: 'ha', to_handle: 'run:run_p04_neg', type: 'worker_question', subject: 'Recent Q', payload: null, read: 0, handled: false, thread_id: null, sequence: 3, created_at: t0 + 20_000, delivered_at: t0 + 20_000, question_status: 'pending', asker_told: false },
+      // Asymmetric 2->1 (3 handoffs, still only 1 completed round) MUST NOT trigger ping_pong_loop
+      { id: 'nm3', run_id: 'run_p04_neg', from_handle: 'ha', to_handle: 'hb', type: 'message', subject: 'One-way 2', payload: null, read: 1, handled: true, thread_id: null, sequence: 3, created_at: t0 + 45_000, delivered_at: t0 + 45_000, question_status: null, asker_told: null },
+      { id: 'nq1', run_id: 'run_p04_neg', from_handle: 'ha', to_handle: 'run:run_p04_neg', type: 'worker_question', subject: 'Recent Q', payload: null, read: 0, handled: false, thread_id: null, sequence: 4, created_at: t0 + 20_000, delivered_at: t0 + 20_000, question_status: 'pending', asker_told: false },
     ],
   }
 
@@ -463,4 +465,51 @@ test('P04: negative control just below every threshold produces ZERO suspicious 
   const allFlags = eg.nodes.flatMap((n) => n.suspiciousFlags)
   assert.equal(allFlags.length, 0, `Expected 0 suspiciousFlags, got ${JSON.stringify(allFlags)}`)
   assert.equal(eg.topIssues.length, 0)
+})
+
+test('P03: standard diamond Fork -> {A, B} -> Join -> C emits both fork and join nodes feeding C', () => {
+  const t0 = Date.parse('2026-12-30T07:30:00Z')
+  const ws = '/repo/diamond'
+  const fA = makeFile({ sessionId: 'sd_a', orcaSessionId: 'od_a', cwd: ws, startMs: t0, endMs: t0 + 30_000 })
+  const fB = makeFile({ sessionId: 'sd_b', orcaSessionId: 'od_b', cwd: ws, startMs: t0 + 1_000, endMs: t0 + 40_000 })
+  const fC = makeFile({ sessionId: 'sd_c', orcaSessionId: 'od_c', cwd: ws, startMs: t0 + 45_000, endMs: t0 + 60_000 })
+
+  const snap: RunSnapshot = {
+    run: { id: 'run_diamond', objective: 'Diamond wave', created_at: t0, updated_at: t0 + 60_000 },
+    tasks: [
+      { id: 't_a', run_id: 'run_diamond', task_title: 'A', deps: [], status: 'completed', created_at: t0, completed_at: t0 + 30_000 },
+      { id: 't_b', run_id: 'run_diamond', task_title: 'B', deps: [], status: 'completed', created_at: t0, completed_at: t0 + 40_000 },
+      { id: 't_c', run_id: 'run_diamond', task_title: 'C', deps: ['t_a', 't_b'], status: 'completed', created_at: t0 + 45_000, completed_at: t0 + 60_000 },
+    ],
+    workers: [
+      { dispatchId: 'cd_a', taskId: 't_a', runId: 'run_diamond', workerState: 'settled', projection: { provider: { id: 'codex' }, workspace: { id: ws } } },
+      { dispatchId: 'cd_b', taskId: 't_b', runId: 'run_diamond', workerState: 'settled', projection: { provider: { id: 'codex' }, workspace: { id: ws } } },
+      { dispatchId: 'cd_c', taskId: 't_c', runId: 'run_diamond', workerState: 'settled', projection: { provider: { id: 'codex' }, workspace: { id: ws } } },
+    ],
+    dispatchesByTask: new Map([
+      ['t_a', { id: 'cd_a', task_id: 't_a', run_id: 'run_diamond', assignee_orca_session_id: 'od_a', dispatched_at: t0, completed_at: t0 + 30_000 }],
+      ['t_b', { id: 'cd_b', task_id: 't_b', run_id: 'run_diamond', assignee_orca_session_id: 'od_b', dispatched_at: t0 + 1_000, completed_at: t0 + 40_000 }],
+      ['t_c', { id: 'cd_c', task_id: 't_c', run_id: 'run_diamond', assignee_orca_session_id: 'od_c', dispatched_at: t0 + 45_000, completed_at: t0 + 60_000 }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+    inboxAvailable: true,
+    inboxMessages: [],
+  }
+
+  const graph = buildRunGraph(snap, [fA, fB, fC], new RuntimeTracker().snapshot(), 'all', t0 + 70_000)
+  const eg = graph.eventGraph!
+  assertNoUndefined(eg)
+  const nodeA = eg.nodes.find((n) => n.kind === 'span' && n.linkedNodeId === 'disp:cd_a')!
+  const nodeB = eg.nodes.find((n) => n.kind === 'span' && n.linkedNodeId === 'disp:cd_b')!
+  const nodeC = eg.nodes.find((n) => n.kind === 'span' && n.linkedNodeId === 'disp:cd_c')!
+  const forkNode = eg.nodes.find((n) => n.kind === 'fork')!
+  const joinNode = eg.nodes.find((n) => n.kind === 'join')!
+  assert.ok(forkNode && joinNode, 'Expected both fork and join nodes in diamond')
+  assert.ok(eg.edges.some((e) => e.from === forkNode.id && e.to === nodeA.id && e.kind === 'fork'))
+  assert.ok(eg.edges.some((e) => e.from === forkNode.id && e.to === nodeB.id && e.kind === 'fork'))
+  assert.ok(eg.edges.some((e) => e.from === nodeA.id && e.to === joinNode.id && e.kind === 'join'))
+  assert.ok(eg.edges.some((e) => e.from === nodeB.id && e.to === joinNode.id && e.kind === 'join'))
+  assert.ok(eg.edges.some((e) => e.from === joinNode.id && e.to === nodeC.id && e.kind === 'dep'))
 })

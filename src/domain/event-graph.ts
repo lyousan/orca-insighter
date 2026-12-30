@@ -23,8 +23,10 @@ import type {
 import type { RawInboxMessage, RunSnapshot } from '../worker/collectors/orca-cli'
 import { parseTimestampMs } from '../worker/collectors/parsers/jsonl-stream'
 import type { ParsedSessionFile, RequestRecord } from './model'
-import { RETRO_THRESHOLDS } from './retro-signals'
+import { RETRO_THRESHOLDS, sanitizeSingleLine } from './retro-signals'
 
+export const EVENT_GRAPH_IPC_MAX_BYTES = 1_048_576
+export const EVENT_GRAPH_IPC_MAX_OBJECTS = 10_000
 export const EVENT_GRAPH_DEFAULT_MAX_BYTES = 980_000
 export const EVENT_GRAPH_DEFAULT_MAX_OBJECTS = 9_200
 
@@ -57,9 +59,7 @@ function fmtDurSec(ms: number): string {
 }
 
 function sanitizeShort(raw: string | null | undefined, maxLen = 96): string {
-  if (typeof raw !== 'string') return ''
-  const clean = raw.replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim()
-  return clean.length <= maxLen ? clean : clean.slice(0, maxLen)
+  return sanitizeSingleLine(raw, maxLen) ?? ''
 }
 
 function providerSource(file: ParsedSessionFile | null | undefined): EventSource {
@@ -894,18 +894,16 @@ export function buildEventGraph(input: {
     arr.push({ node: hNode, tr })
   }
 
-  // Detect cross-agent ping-pong loops (>= 2 rounds in both directions)
+  // Detect cross-agent ping-pong loops (>= 2 completed round-trips in both directions)
   for (const [pairKey, items] of handoffNodesByPair.entries()) {
     const [a, b] = pairKey.split('<=>')
     const abCount = items.filter((i) => i.tr.fromSpanId === a && i.tr.toSpanId === b).length
     const baCount = items.filter((i) => i.tr.fromSpanId === b && i.tr.toSpanId === a).length
-    const rounds = Math.min(abCount, baCount)
-    const hasLoop = abCount >= 1 && baCount >= 1 && Math.max(abCount, baCount) >= RETRO_THRESHOLDS.PING_PONG_LOOP_WARN_ROUNDS
+    const completedRounds = Math.min(abCount, baCount)
+    const hasLoop = completedRounds >= RETRO_THRESHOLDS.PING_PONG_LOOP_WARN_ROUNDS
     const loopId = hasLoop ? `loop_pp_${loopSeq++}` : null
     if (hasLoop && loopId) {
-      const effRounds = Math.max(rounds, Math.min(abCount, baCount))
-      const roundNum = Math.max(effRounds, Math.floor(items.length / 2))
-      const isCrit = roundNum >= RETRO_THRESHOLDS.PING_PONG_LOOP_CRIT_ROUNDS
+      const isCrit = completedRounds >= RETRO_THRESHOLDS.PING_PONG_LOOP_CRIT_ROUNDS
       const sev: SuspiciousFlag['severity'] = isCrit ? 'critical' : 'warn'
       const firstTs = items[0].node.ts
       const lastTs = items[items.length - 1].node.ts
@@ -917,7 +915,7 @@ export function buildEventGraph(input: {
             ruleId: 'rework_errors.ping_pong_loop',
             severity: sev,
             threshold: `>= ${RETRO_THRESHOLDS.PING_PONG_LOOP_WARN_ROUNDS} rounds`,
-            observed: `${roundNum} rounds (${items.length} handoffs)`,
+            observed: `${completedRounds} rounds (${abCount}⇄${baCount})`,
             reason: `Bidirectional cross-agent rework loop detected (${abCount}⇄${baCount})`,
           })
         }
@@ -926,11 +924,11 @@ export function buildEventGraph(input: {
         id: loopId,
         kind: 'cross_agent_rework',
         nodeIds: items.map((i) => i.node.id),
-        rounds: roundNum,
+        rounds: completedRounds,
         durationMs: Math.max(0, lastTs - firstTs),
         tokens: 0,
         hasInferredEdge: items.some((i) => i.tr.strength === 'inferred'),
-        summary: `Cross-agent ping-pong loop: ${roundNum} rounds (${abCount}⇄${baCount})`,
+        summary: `Cross-agent ping-pong loop: ${completedRounds} rounds (${abCount}⇄${baCount})`,
       })
     }
     for (const { node, tr } of items) {
@@ -1040,9 +1038,12 @@ export function buildEventGraph(input: {
       ? spanNodesToEmit.filter((n) => n.kind === 'subagent' && n.parentId === graph.tree.id)
       : spanNodesToEmit.filter((n) => n.kind === 'dispatch' && !chainParentById.has(n.id))
 
-  // Map explicit task deps -> span deps
+  // Map explicit task deps -> span deps (insert join node for diamond targets with >= 2 predecessors)
   const depPredecessors = new Map<string, Set<string>>()
   const depSuccessors = new Map<string, Set<string>>()
+  const allSpanById = new Map<string, EventNodeDto>()
+  for (const sn of spanEventByTreeId.values()) allSpanById.set(sn.id, sn)
+
   for (const tn of primarySpans) {
     const tid = taskIdByDispatchTreeId.get(tn.id)
     const tNode = tid ? taskNodeById.get(tid) : undefined
@@ -1064,6 +1065,38 @@ export function buildEventGraph(input: {
           depSuccessors.set(depSn.id, succs)
         }
         succs.add(curSn.id)
+      }
+    }
+  }
+
+  for (const [targetId, preds] of depPredecessors.entries()) {
+    const curSn = allSpanById.get(targetId)
+    if (!curSn) continue
+    if (preds.size >= 2) {
+      const predNodes = [...preds]
+        .map((pid) => allSpanById.get(pid))
+        .filter((n): n is EventNodeDto => Boolean(n))
+      const joinTs = Math.max(...predNodes.map((n) => n.ts + n.durationMs))
+      const joinNode = makeBaseNode({
+        id: `ev_join:${joinSeq++}`,
+        ts: joinTs,
+        durationMs: 0,
+        kind: 'join',
+        source: 'derived',
+        confidence: predNodes.some((n) => n.confidence === 'inferred') ? 'inferred' : 'exact',
+        title: `Join (${predNodes.length})`,
+        action: 'join',
+        linkedNodeId: curSn.linkedNodeId,
+      })
+      nodes.push(joinNode)
+      for (const p of predNodes) {
+        addEdge(p.id, joinNode.id, p.confidence === 'inferred' ? 'inferred' : 'causal', 'join', null)
+      }
+      addEdge(joinNode.id, curSn.id, curSn.confidence === 'inferred' ? 'inferred' : 'causal', 'dep', null)
+    } else {
+      for (const pid of preds) {
+        const depSn = allSpanById.get(pid)
+        if (!depSn) continue
         const strength: EventStrength =
           depSn.confidence === 'inferred' || curSn.confidence === 'inferred' ? 'inferred' : 'causal'
         addEdge(depSn.id, curSn.id, strength, 'dep', null)
@@ -1281,8 +1314,51 @@ export function countJsonObjects(value: unknown): number {
 }
 
 function fitsBudget(value: unknown, maxBytes: number, maxObjects: number): boolean {
+  if (maxBytes <= 0 || maxObjects <= 0) return false
   if (countJsonObjects(value) >= maxObjects) return false
   return Buffer.byteLength(JSON.stringify(value), 'utf8') < maxBytes
+}
+
+function pruneGraphToNodes(
+  base: EventGraphDto,
+  keptNodes: EventNodeDto[],
+  opts?: { dropFlags?: boolean; dropLoops?: boolean }
+): EventGraphDto {
+  const ordered = [...keptNodes].sort(
+    (a, b) => a.ts - b.ts || NODE_KIND_ORDER[a.kind] - NODE_KIND_ORDER[b.kind] || a.id.localeCompare(b.id)
+  )
+  const keptSet = new Set(ordered.map((n) => n.id))
+  const finalNodes = opts?.dropFlags
+    ? ordered.map((n) => ({ ...n, suspiciousFlags: [], l2Evidence: [] }))
+    : ordered
+  const keptEdges = base.edges.filter((e) => keptSet.has(e.from) && keptSet.has(e.to))
+  const keptEdgeSet = new Set(keptEdges.map((e) => e.id))
+  const keptLoops = opts?.dropLoops
+    ? []
+    : base.loops
+        .map((l) => ({ ...l, nodeIds: l.nodeIds.filter((id) => keptSet.has(id)) }))
+        .filter((l) => l.nodeIds.length > 0)
+  return {
+    subjectId: base.subjectId,
+    nodes: finalNodes,
+    edges: keptEdges,
+    loops: keptLoops,
+    criticalPath: {
+      ...base.criticalPath,
+      nodeIds: base.criticalPath.nodeIds.filter((id) => keptSet.has(id)),
+      edgeIds: base.criticalPath.edgeIds.filter((id) => keptEdgeSet.has(id)),
+    },
+    topIssues: base.topIssues.filter((t) => keptSet.has(t.nodeId)),
+    coverage: { ...base.coverage, truncated: true },
+  }
+}
+
+export function capEventGraphForResponse(basePayload: unknown, eg: EventGraphDto): EventGraphDto {
+  const baseBytes = Buffer.byteLength(JSON.stringify(basePayload), 'utf8')
+  const baseObjs = countJsonObjects(basePayload)
+  const maxBytes = Math.max(0, EVENT_GRAPH_IPC_MAX_BYTES - baseBytes - 2_048)
+  const maxObjects = Math.max(0, EVENT_GRAPH_IPC_MAX_OBJECTS - baseObjs - 32)
+  return enforceEventGraphBudget(eg, { maxBytes, maxObjects })
 }
 
 export function enforceEventGraphBudget(
@@ -1293,21 +1369,41 @@ export function enforceEventGraphBudget(
   const maxObjects = opts?.maxObjects ?? EVENT_GRAPH_DEFAULT_MAX_OBJECTS
   if (fitsBudget(eg, maxBytes, maxObjects)) return eg
 
-  // Pass 1: trim l2Evidence to max 1 concise entry per node
+  const emptyShell: EventGraphDto = {
+    subjectId: eg.subjectId,
+    nodes: [],
+    edges: [],
+    loops: [],
+    criticalPath: {
+      nodeIds: [],
+      edgeIds: [],
+      totalDurationMs: eg.criticalPath.totalDurationMs,
+      sharePct: eg.criticalPath.sharePct,
+      hasInferredSegments: eg.criticalPath.hasInferredSegments,
+    },
+    topIssues: [],
+    coverage: { ...eg.coverage, truncated: true },
+  }
+  if (maxBytes <= 0 || maxObjects <= 0) return emptyShell
+
+  // Pass 1: trim l2Evidence first (keep max 1 concise entry on flagged/inferred nodes)
   const pass1: EventGraphDto = {
     ...eg,
     nodes: eg.nodes.map((n) => ({
       ...n,
-      l2Evidence: n.l2Evidence.slice(0, 1).map((e) => ({
-        ...e,
-        msg: sanitizeShort(e.msg, 80),
-      })),
+      l2Evidence:
+        n.suspiciousFlags.length > 0 || n.confidence === 'inferred'
+          ? n.l2Evidence.slice(0, 1).map((e) => ({
+              ...e,
+              msg: sanitizeShort(e.msg, 80),
+            }))
+          : [],
     })),
     coverage: { ...eg.coverage, truncated: true },
   }
   if (fitsBudget(pass1, maxBytes, maxObjects)) return pass1
 
-  // Pass 2: clear l2Evidence completely
+  // Pass 2: clear l2Evidence completely across all nodes
   const pass2: EventGraphDto = {
     ...pass1,
     nodes: pass1.nodes.map((n) => ({ ...n, l2Evidence: [] })),
@@ -1315,61 +1411,29 @@ export function enforceEventGraphBudget(
   }
   if (fitsBudget(pass2, maxBytes, maxObjects)) return pass2
 
-  // Pass 3: keep essential nodes (milestones, criticalPath, flagged, topIssues, loops)
-  const keepIds = new Set<string>([
-    ...eg.criticalPath.nodeIds,
-    ...eg.topIssues.map((t) => t.nodeId),
-    ...eg.loops.flatMap((l) => l.nodeIds),
-  ])
-  for (const n of pass2.nodes) {
-    if (n.kind === 'milestone' || n.suspiciousFlags.length > 0) keepIds.add(n.id)
+  // Pass 3+: prioritize milestones, criticalPath, topIssues, critical flags, loops, warn flags, then others
+  const cpSet = new Set(eg.criticalPath.nodeIds)
+  const topIssueSet = new Set(eg.topIssues.map((t) => t.nodeId))
+  const loopNodeSet = new Set(eg.loops.flatMap((l) => l.nodeIds))
+  const nodePriority = (n: EventNodeDto): number => {
+    if (n.kind === 'milestone' || cpSet.has(n.id) || topIssueSet.has(n.id)) return 0
+    if (n.suspiciousFlags.some((f) => f.severity === 'critical') || loopNodeSet.has(n.id)) return 1
+    if (n.suspiciousFlags.length > 0) return 2
+    return 3
   }
-  let keptNodes = pass2.nodes.filter((n) => keepIds.has(n.id))
-  if (keptNodes.length > 400) {
-    keptNodes = keptNodes.slice(0, 400)
-  }
-  const keptSet = new Set(keptNodes.map((n) => n.id))
-  const keptEdges = pass2.edges.filter((e) => keptSet.has(e.from) && keptSet.has(e.to)).slice(0, 800)
-  const keptEdgeSet = new Set(keptEdges.map((e) => e.id))
-  const keptLoops = pass2.loops
-    .map((l) => ({ ...l, nodeIds: l.nodeIds.filter((id) => keptSet.has(id)) }))
-    .filter((l) => l.nodeIds.length > 0)
-  const keptCpNodes = pass2.criticalPath.nodeIds.filter((id) => keptSet.has(id))
-  const keptCpEdges = pass2.criticalPath.edgeIds.filter((id) => keptEdgeSet.has(id))
+  const rankedNodes = [...pass2.nodes].sort(
+    (a, b) => nodePriority(a) - nodePriority(b) || a.ts - b.ts || a.id.localeCompare(b.id)
+  )
 
-  const pass3: EventGraphDto = {
-    subjectId: eg.subjectId,
-    nodes: keptNodes,
-    edges: keptEdges,
-    loops: keptLoops,
-    criticalPath: {
-      ...pass2.criticalPath,
-      nodeIds: keptCpNodes,
-      edgeIds: keptCpEdges,
-    },
-    topIssues: pass2.topIssues.filter((t) => keptSet.has(t.nodeId)),
-    coverage: { ...eg.coverage, truncated: true },
+  for (const limit of [400, 200, 100, 50, 20, 10, 5, 2, 1]) {
+    if (rankedNodes.length === 0) break
+    const cand = pruneGraphToNodes(pass2, rankedNodes.slice(0, limit))
+    if (fitsBudget(cand, maxBytes, maxObjects)) return cand
+    const candNoLoops = pruneGraphToNodes(pass2, rankedNodes.slice(0, limit), { dropLoops: true })
+    if (fitsBudget(candNoLoops, maxBytes, maxObjects)) return candNoLoops
+    const candBare = pruneGraphToNodes(pass2, rankedNodes.slice(0, limit), { dropFlags: true, dropLoops: true })
+    if (fitsBudget(candBare, maxBytes, maxObjects)) return candBare
   }
-  if (fitsBudget(pass3, maxBytes, maxObjects)) return pass3
 
-  // Last-resort slice to guarantee strict bounds
-  const hardNodes = pass3.nodes.slice(0, 120)
-  const hardSet = new Set(hardNodes.map((n) => n.id))
-  const hardEdges = pass3.edges.filter((e) => hardSet.has(e.from) && hardSet.has(e.to)).slice(0, 200)
-  const hardEdgeSet = new Set(hardEdges.map((e) => e.id))
-  return {
-    subjectId: eg.subjectId,
-    nodes: hardNodes,
-    edges: hardEdges,
-    loops: pass3.loops
-      .map((l) => ({ ...l, nodeIds: l.nodeIds.filter((id) => hardSet.has(id)) }))
-      .filter((l) => l.nodeIds.length > 0),
-    criticalPath: {
-      ...pass3.criticalPath,
-      nodeIds: pass3.criticalPath.nodeIds.filter((id) => hardSet.has(id)),
-      edgeIds: pass3.criticalPath.edgeIds.filter((id) => hardEdgeSet.has(id)),
-    },
-    topIssues: pass3.topIssues.filter((t) => hardSet.has(t.nodeId)),
-    coverage: { ...eg.coverage, truncated: true },
-  }
+  return fitsBudget(emptyShell, maxBytes, maxObjects) ? emptyShell : emptyShell
 }

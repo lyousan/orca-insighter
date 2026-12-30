@@ -12,6 +12,7 @@
  */
 import crypto from 'node:crypto'
 import { buildEventGraph } from './event-graph'
+import { sanitizeSingleLine } from './retro-signals'
 import { deriveTurnsFromRequests, normalizeWorktreePath, resolveSessionStatus, STEP_DELTA_CAP_MS, type PricingEvalContext } from './metrics'
 import { getBuiltinPricingIndex, matchModelPricing, type PricingMatchResult } from './pricing'
 import type {
@@ -2179,15 +2180,9 @@ export function buildRunGraph(
         },
       }
 
-      const sanitizeFailureText = (raw: string | null | undefined): string | null => {
-        if (typeof raw !== 'string') return null
-        const clean = raw.replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim()
-        if (!clean) return null
-        return clean.length <= 160 ? clean : clean.slice(0, 160)
-      }
-      const lastFailure = sanitizeFailureText(dDetail?.last_failure)
-      const terminationReason = sanitizeFailureText(dDetail?.termination_reason)
-      const lastError = sanitizeFailureText(wd?.lastError)
+      const lastFailure = sanitizeSingleLine(dDetail?.last_failure, 160)
+      const terminationReason = sanitizeSingleLine(dDetail?.termination_reason, 160)
+      const lastError = sanitizeSingleLine(wd?.lastError, 160)
       const preflightReason: FailureSummaryDto['preflightReason'] = linked.isPreflightFailed
         ? ((linked.missingReason as FailureSummaryDto['preflightReason']) ?? 'failed_preflight')
         : null
