@@ -857,6 +857,7 @@
       .conf-dot.exact { background: var(--c-exact); }
       .conf-dot.inferred { background: transparent; border: 1.5px solid var(--c-inferred); }
       .conf-dot.unlinked { background: var(--c-unlinked); }
+      .conf-dot.failed-preflight { background: var(--c-err); }
 
       .role-tag { flex: 0 0 auto; max-width: 96px; overflow: hidden; text-overflow: ellipsis; font-size: 9.5px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--fg) 9%, transparent); color: var(--fg); white-space: nowrap; }
       .branch-node .role-tag { max-width: 68px; font-size: 8.5px; }
@@ -3305,6 +3306,7 @@
           confExact: '精确关联',
           confInferred: '推测关联',
           confUnlinked: '未关联',
+          confFailedPreflight: '启动前失败',
           confShortExact: '精确',
           confShortInferred: '推测',
           confShortUnlinked: '独立',
@@ -3915,6 +3917,7 @@
           confExact: 'Exact',
           confInferred: 'Inferred',
           confUnlinked: 'Unlinked',
+          confFailedPreflight: 'Preflight failed',
           confShortExact: 'Exact',
           confShortInferred: 'Infer',
           confShortUnlinked: 'Solo',
@@ -7917,6 +7920,9 @@
           `<span style="display:inline-flex;align-items:center;gap:3px;"><span class="conf-dot exact"></span>${escHtml(t('confShortExact'))} ${s.exactCount}</span>` +
           `<span style="display:inline-flex;align-items:center;gap:3px;"><span class="conf-dot inferred"></span>${escHtml(t('confShortInferred'))} ${s.inferredCount}</span>` +
           `<span style="display:inline-flex;align-items:center;gap:3px;"><span class="conf-dot unlinked"></span>${escHtml(t('confUnlinked'))} ${s.unlinkedCount}</span>` +
+          (s.failedPreflightCount > 0
+            ? `<span style="display:inline-flex;align-items:center;gap:3px;"><span class="conf-dot failed-preflight"></span>${escHtml(t('confFailedPreflight'))} ${s.failedPreflightCount}</span>`
+            : '') +
           `</span>`
         $('orch-run-strip-summary').innerHTML =
           `<div class="run-strip-line"><span>${escHtml(line1)}</span></div><div class="run-strip-line">${line2}</div>`
@@ -10229,6 +10235,8 @@
             uaText = isZh ? '真实零请求' : 'Zero requests'
           } else if (ua.status === 'unlinked_no_session') {
             uaText = isZh ? '未关联会话（数据缺失）' : 'Unlinked (no session data)'
+          } else if (ua.status === 'failed_preflight') {
+            uaText = isZh ? '派工前失败（未启动会话）' : 'Failed preflight (no session started)'
           } else if (ua.status === 'pricing_unavailable') {
             uaText = isZh ? '已计量（价格未知）' : 'Attributed (pricing unavailable)'
           } else if (ua.status === 'attributed') {

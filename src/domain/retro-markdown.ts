@@ -113,7 +113,7 @@ export function renderRetroMarkdown(
   const metaParts = [
     `${isZh ? '对象' : 'Subject'}: \`${s.type}\` (\`${s.id}\`)`,
     `${isZh ? '时间窗' : 'Window'}: ${fmtIso(s.startedAt)} → ${fmtIso(s.endedAt)}`,
-    `${isZh ? `关联置信度(${linkUnitLabel})` : `Links (${linkUnitLabel})`}: exact=${s.linkCounts.exact}, inferred=${s.linkCounts.inferred}, unlinked=${s.linkCounts.unlinked}`,
+    `${isZh ? `关联置信度(${linkUnitLabel})` : `Links (${linkUnitLabel})`}: exact=${s.linkCounts.exact}, inferred=${s.linkCounts.inferred}, unlinked=${s.linkCounts.unlinked}${s.linkCounts.failedPreflight && s.linkCounts.failedPreflight > 0 ? `, ${isZh ? '启动前失败' : 'failedPreflight'}=${s.linkCounts.failedPreflight}` : ''}`,
   ]
   if (s.dateRange) metaParts.push(`${isZh ? '范围' : 'Range'}: \`${s.dateRange}\``)
   if (s.coordinatorLinks && s.coordinatorLinks.length > 1) {

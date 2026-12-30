@@ -81,7 +81,7 @@ export interface RawWorker {
     workspace?: { id?: string | null; kind?: string | null } | null
     stage?: { worker?: string | null; dispatch?: string | null; detail?: string | null; activity?: string | null } | null
     outcome?: string | null
-    liveness?: { verdict?: string | null; observedAt?: number | null } | null
+    liveness?: { verdict?: string | null; observedAt?: number | null; source?: string | null; reason?: string | null; detail?: string | null } | null
     evidence?: { durable?: boolean; liveStatus?: string | null; lastObservedAt?: number | null } | null
   } | null
 }
@@ -102,6 +102,9 @@ export interface RawDispatchDetail {
   dispatched_at?: string | number | null
   completed_at?: string | number | null
   created_at?: string | number | null
+  last_failure?: string | null
+  termination_reason?: string | null
+  failure_count?: number | null
 }
 
 export interface RawWorkerDetail {
@@ -113,6 +116,7 @@ export interface RawWorkerDetail {
   liveness?: string | null
   terminalState?: string | null
   workspace?: string | null
+  lastError?: string | null
 }
 
 export interface RawGate {
@@ -571,6 +575,7 @@ export class OrcaCliCollector {
         liveness: typeof rec.liveness === 'string' ? rec.liveness : null,
         terminalState: typeof rec.terminalState === 'string' ? rec.terminalState : null,
         workspace: typeof rec.workspace === 'string' ? rec.workspace : null,
+        lastError: typeof rec.lastError === 'string' ? rec.lastError : null,
       } satisfies RawWorkerDetail
     })
     const workerDetailsByDispatch = new Map<string, RawWorkerDetail>()
