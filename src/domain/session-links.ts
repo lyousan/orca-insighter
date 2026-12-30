@@ -143,11 +143,20 @@ function collectCoordinatorLinksFromGraph(
   graph: RunGraphResponse,
   out: Map<string, Map<string, SessionLinkHistoryEntry>>
 ): void {
-  const links = graph.run.coordinatorLinks
-  if (!links || links.length === 0) return
   const runId = graph.run.runId
+  if (isSessionRunId(runId)) return
+  const links =
+    graph.run.coordinatorLinks && graph.run.coordinatorLinks.length > 0
+      ? graph.run.coordinatorLinks
+      : graph.run.coordinatorLink?.sessionId
+        ? [graph.run.coordinatorLink]
+        : []
+  if (links.length === 0) return
   const tree = graph.tree
-  const agentRole = tree.meta?.role ?? graph.run.meta?.role ?? 'coordinator'
+  const agentRole =
+    tree.meta?.source === 'meta_comment' && tree.meta?.role
+      ? tree.meta.role
+      : 'coordinator'
   for (const cl of links) {
     if (!cl.sessionId) continue
     const key = `${runId}::${tree.id}`
@@ -156,7 +165,11 @@ function collectCoordinatorLinksFromGraph(
       byKey = new Map<string, SessionLinkHistoryEntry>()
       out.set(cl.sessionId, byKey)
     }
-    if (byKey.has(key)) continue
+    const existing = byKey.get(key)
+    if (existing) {
+      existing.agentRole = agentRole
+      continue
+    }
     byKey.set(key, {
       runId,
       taskId: null,
