@@ -18,11 +18,15 @@ Follow this read-only sequence to keep context compact and evidence accurate:
    - Call `insight_worktree_space` (`includeDisk: true` only when disk breakdown is needed) for Git diff `changeBreakdown`, `changeTree`, and 2-level disk usage.
    - Call `insight_storage` when diagnosing `~/.orca-insighter/` archive size or missing workspaces.
 3. **List Runs**: call `insight_runs` with `scope`, `projectId` / `workspacePath`, and `dateRange` (`today | 24h | yesterday | 7d | 30d | all`).
-4. **Inspect one Run (compact first)**: call `insight_run` with `{ "runId": "<run_id>", "detail": "compact" }` to inspect `coordinatorLink`, `coverage`, `summary.waitBreakdown`, per-dispatch `linkEvidence` and `usageAttribution`, open-gate durations, `liveSummary`, and `recentFlowEvents` without pulling the full tree/timeline. Request `detail: "full"` or `includeTree: true` only when needed. Both `dispatches[]` and `run.coordinatorLink` (when session-linked) expose live watermark fields (`currentContextUsed`, `peakContextUsed`, `contextWindow`, `usedPct`, `compactionCount`, `consecutiveToolErrorMax`) for single-call handover and follow-up decisions.
-5. **Run retrospective diagnostics**: call `insight_retro` using strict schema parameters (`additionalProperties: false` — use `subjectType` + `runId` / `sessionId`):
+4. **Inspect one Run (compact first)**: call `insight_run` with `{ "runId": "<run_id>", "detail": "compact" }` to inspect `coordinatorLink`, `coverage`, `summary.waitBreakdown`, per-dispatch `linkEvidence` and `usageAttribution`, open-gate durations, `liveSummary`, and `recentFlowEvents` without pulling the full tree/timeline. Request `detail: "full"` or `includeTree: true` only when needed; pass optional `extraRepoPaths` (array of local repo paths) when changes live outside the run's recorded worktree to attach `codeOutput`. Both `dispatches[]` and `run.coordinatorLink` (when session-linked) expose live watermark fields (`currentContextUsed`, `peakContextUsed`, `contextWindow`, `usedPct`, `compactionCount`, `consecutiveToolErrorMax`) for single-call handover and follow-up decisions.
+5. **Run retrospective diagnostics**: call `insight_retro` using strict schema parameters (`additionalProperties: false` — use `subjectType` + `runId` / `sessionId`, optional `extraRepoPaths` when work spanned external repos):
    - Run retro:
      ```json
      {"subjectType":"run","runId":"<run_id>","detail":"compact","format":"json","locale":"zh"}
+     ```
+   - Run retro with external repo:
+     ```json
+     {"subjectType":"run","runId":"<run_id>","extraRepoPaths":["/abs/path/to/external-repo"],"detail":"compact","format":"json","locale":"zh"}
      ```
    - Session retro (with native subagents):
      ```json
@@ -75,8 +79,8 @@ node bin/orca-insighter.mjs catalog --json
 node bin/orca-insighter.mjs overview --scope project --project <project_id> --range 7d --json
 node bin/orca-insighter.mjs activity --scope project --project <project_id> --range 7d --json
 node bin/orca-insighter.mjs runs --scope project --project <project_id> --range 7d --json
-node bin/orca-insighter.mjs run <run_id> --json                 # add --full or --detail full for Tree/Timeline
-node bin/orca-insighter.mjs retro --type run --run <run_id> --detail compact --format json --lang zh
+node bin/orca-insighter.mjs run <run_id> --json                 # add --full or --detail full for Tree/Timeline, --extra-repo <path> for codeOutput
+node bin/orca-insighter.mjs retro --type run --run <run_id> --extra-repos <path1>,<path2> --detail compact --format json --lang zh
 node bin/orca-insighter.mjs retro --type session --session <native_session_id> --detail full --format markdown --lang zh
 node bin/orca-insighter.mjs sessions --scope project --project <project_id> --range 7d --sort context_peak --json
 node bin/orca-insighter.mjs context <native_session_id> --json
