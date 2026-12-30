@@ -915,12 +915,34 @@ html[data-surface="standalone"] #tl-container {
   min-height: 400px;
 }
 
-html[data-surface="standalone"] .evg-controls {
+html[data-surface="standalone"] .tl-lane {
+  padding: 6px 9px;
+  gap: 4px;
+}
+
+html[data-surface="standalone"] .evg-bar-main {
+  padding: 7px 12px;
   gap: 8px 12px;
 }
 
+html[data-surface="standalone"] .evg-bar-issues {
+  padding: 6px 12px;
+}
+
+html[data-surface="standalone"] .evg-lens-btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+
+html[data-surface="standalone"] .evg-seg-btn {
+  height: 23px;
+  padding: 0 9px;
+  font-size: 10.5px;
+}
+
 html[data-surface="standalone"] .branch-viewport.evg-viewport {
-  height: 580px;
+  height: clamp(500px, 64vh, 720px);
 }
 
 @media (max-width: 480px) {

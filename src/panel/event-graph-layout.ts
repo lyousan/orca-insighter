@@ -160,16 +160,16 @@ const NODE_KIND_ORDER: Record<EventNodeKind, number> = {
 }
 
 const NODE_SIZES: Record<EventNodeKind, { w: number; h: number }> = {
-  milestone: { w: 220, h: 68 },
-  fork: { w: 188, h: 58 },
-  join: { w: 188, h: 58 },
-  wait_gap: { w: 248, h: 68 },
-  span: { w: 204, h: 80 },
-  error_pulse: { w: 196, h: 72 },
-  handoff: { w: 196, h: 72 },
+  milestone: { w: 248, h: 88 },
+  fork: { w: 204, h: 74 },
+  join: { w: 204, h: 74 },
+  wait_gap: { w: 260, h: 104 },
+  span: { w: 244, h: 106 },
+  error_pulse: { w: 236, h: 102 },
+  handoff: { w: 236, h: 102 },
 }
 
-const LEFT_GUTTER = 78
+const LEFT_GUTTER = 36
 const RIGHT_PAD = 42
 const TOP_PAD = 34
 const BOTTOM_PAD = 46
@@ -182,7 +182,7 @@ const PILL_H = 20
 const PILL_NODE_PAD = 6
 const PILL_PILL_PAD = 5
 const WAIT_BLOCK_RULE = 'time_parallelism.wait_or_preflight_block'
-const TIME_RAIL_MIN_X = 72
+const TIME_RAIL_MIN_X = 20
 
 function cmpStr(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
@@ -370,7 +370,7 @@ export function computeEventGraphLayout(
 ): EventGraphLayoutResult {
   const mode: EventGraphLoopMode = options?.loopMode === 'unrolled' ? 'unrolled' : 'cycle'
   const locale: 'zh' | 'en' = options?.locale === 'zh' ? 'zh' : 'en'
-  const stageMinWidth = Math.max(420, Math.round(options?.stageMinWidth ?? 960))
+  const stageMinWidth = Math.max(320, Math.round(options?.stageMinWidth ?? 480))
 
   if (!graph.nodes || graph.nodes.length === 0) {
     return {

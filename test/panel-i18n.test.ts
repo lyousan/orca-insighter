@@ -284,21 +284,33 @@ test('context severity thresholds calibrate 200K out of red and Overview wires s
   }
 })
 
-test('flow timeline replaces gantt with 2D vertical Event Flow Graph and keeps Feed subagent lanes & anomaly badges', () => {
+test('flow timeline restores gantt and replaces feed with 2D vertical Event Flow Graph', () => {
   const html = fs.readFileSync(PANEL_PATH, 'utf8')
   const { zh, en } = loadPanelDicts(html)
   for (const sym of [
     'function computeEventGraphLayout(',
     'function renderEventGraph(',
+    'function renderTimelineGantt(',
+    'function orderGanttLanes(',
     '.evg-viewport',
     '.evg-node',
     '.evg-edge-pill',
-    '.feed-item.is-subagent',
-    '.feed-flag-pill',
+    '.evg-toolbar-card',
+    '.evg-bar-main',
+    '.evg-lens-group',
+    '.evg-axis-col',
+    '.evg-axis-head',
+    '.evg-axis-track',
+    'const EVG_AXIS_W =',
+    'axisTrack.appendChild(el)',
+    '.tl-lane.is-subagent',
+    'id="tl-evg-actions"',
+    'id="tl-gantt-actions"',
+    'id="tl-gantt-legend"',
     'id="drawer-evg-section"',
     'function openEventDrawer(',
     'data-orchview="eventgraph"',
-    'data-orchview="feed"',
+    'data-orchview="gantt"',
     'legSubagentActive',
     "source === 'session'",
   ]) {
@@ -306,8 +318,11 @@ test('flow timeline replaces gantt with 2D vertical Event Flow Graph and keeps F
   }
   assert.ok(!html.includes('buildSessionSubagentTopo'), 'Expected obsolete buildSessionSubagentTopo to be removed')
   assert.ok(!html.includes('applySessionTopoFallback'), 'Expected obsolete applySessionTopoFallback to be removed')
-  assert.ok(!html.includes('renderTimelineGantt'), 'Expected obsolete renderTimelineGantt to be replaced by Event Flow Graph')
-  assert.ok(!html.includes('orderGanttLanes'), 'Expected obsolete orderGanttLanes to be removed')
+  assert.ok(!html.includes('data-orchview="feed"'), 'Expected Feed view toggle to be replaced by Event Flow Graph')
+  assert.ok(!html.includes('renderTimelineFeed'), 'Expected obsolete renderTimelineFeed to be removed')
+  assert.ok(!html.includes('collectFeedAnomalyBadges'), 'Expected obsolete collectFeedAnomalyBadges to be removed')
+  assert.ok(!html.includes('class="evg-hud"') && !html.includes("hud.className = 'evg-hud'"), 'Expected floating .evg-hud to be moved into toolbar')
+  assert.ok(!html.includes("modeTag.className = 'evg-mode-tag'"), 'Expected floating .evg-mode-tag to be removed')
   assert.ok(!html.includes('100vh'), 'Expected zero 100vh in src/panel/index.html')
   assert.ok(!/<(?:link|script|img)\b[^>]*\b(?:href|src)=["']https?:\/\//i.test(html), 'Expected zero external links in src/panel/index.html')
 
@@ -316,6 +331,26 @@ test('flow timeline replaces gantt with 2D vertical Event Flow Graph and keeps F
   const evgEnd = html.indexOf('function renderTimeline(', evgStart)
   assert.ok(evgStart >= 0 && evgEnd > evgStart)
   assert.ok(!html.slice(evgStart, evgEnd).includes('setInterval'), 'Expected zero setInterval inside renderEventGraph')
+
+  // Compact Event Graph time axis (HH:MM default <= 48px, HH:MM:SS <= 56px)
+  const axisWMatch = html.match(/const EVG_AXIS_W = (\d+)/)
+  const axisWSecMatch = html.match(/const EVG_AXIS_W_SEC = (\d+)/)
+  assert.ok(axisWMatch && Number(axisWMatch[1]) <= 48, `Expected compact EVG_AXIS_W <= 48, got: ${axisWMatch?.[1]}`)
+  assert.ok(axisWSecMatch && Number(axisWSecMatch[1]) <= 56, `Expected EVG_AXIS_W_SEC <= 56, got: ${axisWSecMatch?.[1]}`)
+  assert.ok(html.includes('.evg-axis-col.is-sec'), 'Expected .evg-axis-col.is-sec rule for HH:MM:SS ticks')
+
+  // Event Graph wheel listener supports 2-finger free scrolling + Ctrl/Meta pinch-to-zoom
+  const evgWheelMatch = html.match(/evgVp\.addEventListener\(\s*'wheel',[\s\S]*?\{ passive: false \}\s*\)/)
+  assert.ok(evgWheelMatch, 'Expected wheel event listener on evgVp')
+  assert.ok(evgWheelMatch![0].includes('e.preventDefault()'), 'Expected evgVp wheel listener to preventDefault so 2-finger pan stays inside canvas')
+  assert.ok(evgWheelMatch![0].includes('e.ctrlKey || e.metaKey'), 'Expected evgVp wheel listener to intercept Ctrl/Meta zoom')
+  assert.ok(evgWheelMatch![0].includes('normalizeCanvasWheelDelta'), 'Expected evgVp wheel listener to use normalizeCanvasWheelDelta')
+  assert.ok(evgWheelMatch![0].includes('state.evgTx -='), 'Expected evgVp wheel listener to pan evgTx')
+  assert.ok(evgWheelMatch![0].includes('state.evgTy -='), 'Expected evgVp wheel listener to pan evgTy')
+
+  // Hint text mentions both two-finger pan and pinch-to-zoom
+  assert.ok(zh.evgLegHint.includes('双指') && zh.evgLegHint.includes('捏合'), `Expected zh.evgLegHint to mention 双指 and 捏合, got: ${zh.evgLegHint}`)
+  assert.ok(/scroll to pan/i.test(en.evgLegHint) && /pinch/i.test(en.evgLegHint), `Expected en.evgLegHint to mention scroll to pan and Pinch, got: ${en.evgLegHint}`)
 
   // Verify standalone drawer no longer uses 100vh
   const standaloneCss = fs.readFileSync(path.join(ROOT, 'src/web/standalone.css'), 'utf8')
@@ -331,6 +366,16 @@ test('flow timeline replaces gantt with 2D vertical Event Flow Graph and keeps F
     'orchSessionStripMeta',
     'legSubagentActive',
     'viewEventGraph',
+    'viewGantt',
+    'ganttZoomOut',
+    'ganttZoomIn',
+    'legGanttHint',
+    'evgAxisTitle',
+    'evgSwitchToGantt',
+    'evgChipStart',
+    'evgChipEnd',
+    'evgChipFork',
+    'evgChipJoin',
     'evgLoopCycle',
     'evgLoopUnrolled',
     'evgLensAll',
@@ -344,10 +389,6 @@ test('flow timeline replaces gantt with 2D vertical Event Flow Graph and keeps F
     'evgDrawerRulesTitle',
     'drawerJumpToEventGraph',
     'drawerJumpToBranch',
-    'feedFlagError',
-    'feedFlagLoop',
-    'feedFlagCache',
-    'feedFlagWait',
   ]) {
     assert.ok(key in zh && key in en, `Expected ${key} in both zh and en dictionaries`)
   }
@@ -753,15 +794,19 @@ test('diagnostics unify severity labels into calm 提醒/Notice and standalone b
     'Expected fixed 11px .branch-node-bot .agent-logo override to be removed'
   )
 
-  // Drag-only panning: wheel handler must not pan via plain wheel / 2-finger deltaX/deltaY
+  // Two-finger free scrolling + Ctrl/Meta pinch-to-zoom + overscroll isolation
+  const vpCssMatch = html.match(/\.branch-viewport\s*\{[^}]*\}/)
+  assert.ok(vpCssMatch && vpCssMatch[0].includes('overscroll-behavior: none'), 'Expected .branch-viewport to set overscroll-behavior: none')
   const wheelBlockMatch = html.match(/vp\.addEventListener\(\s*'wheel',[\s\S]*?\{ passive: false \}\s*\)/)
   assert.ok(wheelBlockMatch, 'Expected wheel event listener in renderTreeBranch')
-  assert.ok(wheelBlockMatch![0].includes('e.ctrlKey || e.metaKey'), 'Expected wheel listener to intercept only Ctrl/Meta zoom')
-  assert.ok(!wheelBlockMatch![0].includes('e.deltaX'), 'Expected wheel listener not to hijack 2-finger horizontal pan')
-  assert.ok(!wheelBlockMatch![0].includes('state.branchTx -='), 'Expected wheel listener not to mutate branchTx')
-  assert.ok(!wheelBlockMatch![0].includes('state.branchTy -='), 'Expected wheel listener not to mutate branchTy')
-  assert.ok(!zh.legBranchHint.includes('双指'), `Expected zh.legBranchHint to drop two-finger pan hint, got: ${zh.legBranchHint}`)
-  assert.ok(!/scroll to pan/i.test(en.legBranchHint), `Expected en.legBranchHint to drop scroll-to-pan hint, got: ${en.legBranchHint}`)
+  assert.ok(wheelBlockMatch![0].includes('e.preventDefault()'), 'Expected wheel listener to preventDefault so 2-finger pan stays inside canvas')
+  assert.ok(wheelBlockMatch![0].includes('e.ctrlKey || e.metaKey'), 'Expected wheel listener to intercept Ctrl/Meta zoom')
+  assert.ok(wheelBlockMatch![0].includes('normalizeCanvasWheelDelta'), 'Expected wheel listener to use normalizeCanvasWheelDelta')
+  assert.ok(wheelBlockMatch![0].includes('state.branchTx -='), 'Expected wheel listener to pan branchTx')
+  assert.ok(wheelBlockMatch![0].includes('state.branchTy -='), 'Expected wheel listener to pan branchTy')
+  assert.ok(html.includes('branchTouchPointers'), 'Expected Branch Graph to wire branchTouchPointers for 2-finger touch pan+pinch')
+  assert.ok(zh.legBranchHint.includes('双指') && zh.legBranchHint.includes('捏合'), `Expected zh.legBranchHint to mention 双指 and 捏合, got: ${zh.legBranchHint}`)
+  assert.ok(/scroll to pan/i.test(en.legBranchHint) && /pinch/i.test(en.legBranchHint), `Expected en.legBranchHint to mention scroll to pan and Pinch, got: ${en.legBranchHint}`)
 
   // No hover floating tooltip cards inside renderTreeBranch; click blank canvas clears active state
   const renderBranchStart = html.indexOf('function renderTreeBranch(')
