@@ -18,8 +18,8 @@ Follow this read-only sequence to keep context compact and evidence accurate:
    - Call `insight_worktree_space` (`includeDisk: true` only when disk breakdown is needed) for Git diff `changeBreakdown`, `changeTree`, and 2-level disk usage.
    - Call `insight_storage` when diagnosing `~/.orca-insighter/` archive size or missing workspaces.
 3. **List Runs**: call `insight_runs` with `scope`, `projectId` / `workspacePath`, and `dateRange` (`today | 24h | yesterday | 7d | 30d | all`).
-4. **Inspect one Run (compact first)**: call `insight_run` with `{ "runId": "<run_id>", "detail": "compact" }` to inspect `coordinatorLink`, `coverage`, `summary.waitBreakdown`, per-dispatch `linkEvidence` and `usageAttribution`, open-gate durations, `liveSummary`, and `recentFlowEvents` without pulling the full tree/timeline. Request `detail: "full"` or `includeTree: true` only when needed; pass optional `extraRepoPaths` (array of local repo paths) when changes live outside the run's recorded worktree to attach `codeOutput`. Both `dispatches[]` and `run.coordinatorLink` (when session-linked) expose live watermark fields (`currentContextUsed`, `peakContextUsed`, `contextWindow`, `usedPct`, `compactionCount`, `consecutiveToolErrorMax`) for single-call handover and follow-up decisions.
-5. **Run retrospective diagnostics**: call `insight_retro` using strict schema parameters (`additionalProperties: false` — use `subjectType` + `runId` / `sessionId`, optional `extraRepoPaths` when work spanned external repos):
+4. **Inspect one Run (compact first)**: call `insight_run` with `{ "runId": "<run_id>", "detail": "compact" }` to inspect `coordinatorLink` (plus multi-relay `coordinatorLinks[]`), `coverage`, `summary.waitBreakdown`, `eventGraphSummary` (`criticalPath`, `topIssues`, `loopCount`, `flaggedNodeCount`, `coverage`), per-dispatch `linkEvidence`, `usageAttribution`, and `failedPreflight` / `failureSummary`, open-gate durations, `liveSummary`, and `recentFlowEvents` without pulling full graphs. Request `detail: "full"`, `includeTree: true`, or `includeEventGraph: true` (for full `eventGraph` nodes/edges/loops/L2 evidence) only when needed; pass optional `extraRepoPaths` (array of local repo paths) when changes live outside the run's recorded worktree to attach `codeOutput`. Live watermark fields (`currentContextUsed`, `peakContextUsed`, `contextWindow`, `usedPct`, `compactionCount`, `consecutiveToolErrorMax`) are exposed on `dispatches[]`, `run.coordinatorLink`, and each entry in `run.coordinatorLinks[]` (when session-linked) for single-call handover and follow-up decisions.
+5. **Run retrospective diagnostics**: call `insight_retro` using strict schema parameters (`additionalProperties: false` — use `subjectType` + `runId` / `sessionId`, optional `extraRepoPaths` when work spanned external repos). For `run` and `session` retros, `eventGraphSummary` is attached and Event Graph hard-fact findings (`rework_errors.ping_pong_loop`, `context_health.cache_cliff`, `time_parallelism.wait_or_preflight_block`) are mirrored into `findings[]`:
    - Run retro:
      ```json
      {"subjectType":"run","runId":"<run_id>","detail":"compact","format":"json","locale":"zh"}
@@ -54,11 +54,11 @@ Always report what the data covers and where gaps exist:
 - **Identity linkage vs semantic role**:
   - Exact identity comes from live worker hook bindings (`hook_prompt`), cold-start worker `endpointIncarnation`, Agy session hashing (`agy_sha256`), or recorded `orcaSessionId` (`env_or_meta`).
   - Cross-provider Codex/Pi coordinators are recovered via transcript `coordinatedRunIds` (from coordinator-only `orchestration` commands) and `orca agent show` metadata enrichment.
-  - Historical Codex dispatches without native Orca session bindings fall back to `heuristic` (workspace + provider + time window). Check `linkEvidence.identityEvidence.status` (`bound_exact | inferred | ambiguous | unlinked | missing`), `candidateCount`, `conflictCandidates`, and `missingReason`.
-  - Root `coordinatorLink` uses the same 5 status values; treat `sessionId: null` as unbound rather than assuming a linked coordinator.
+  - Historical Codex dispatches without native Orca session bindings fall back to `heuristic` (workspace + provider + time window). Check `linkEvidence.identityEvidence.status` (`bound_exact | inferred | ambiguous | unlinked | missing | failed_preflight`), `candidateCount`, `conflictCandidates`, and `missingReason`.
+  - Root `coordinatorLink` uses the same 6 status values; multi-relay runs also expose `coordinatorLinks[]`. Treat `sessionId: null` as unbound rather than assuming a linked coordinator. Dispatches marked `failed_preflight` (`failedPreflightCount` / `failureSummary`) are isolated from `unlinked` counts and `waitMs`.
   - Resolved worker dispatch roles (such as `implementer`) are preserved when workers spawn internal subagents and propagated as `agentRole` in `insight_sessions`.
 - **Shared sessions, real zero, and unknown pricing**:
-  - Check `usageAttribution.status`: `attributed`, `shared_session_rolled_up` (points to `attributedToNodeId` where the whole session's tokens are rolled up to prevent double-counting), `zero_requests` (genuinely 0 requests), `unlinked_no_session` (missing session log), or `pricing_unavailable` (tokens present, model price unknown).
+  - Check `usageAttribution.status`: `attributed`, `shared_session_rolled_up` (points to `attributedToNodeId` where the whole session's tokens are rolled up to prevent double-counting), `zero_requests` (genuinely 0 requests), `unlinked_no_session` (missing session log), `failed_preflight` (dispatch failed before agent start), or `pricing_unavailable` (tokens present, model price unknown).
   - For cross-Run shared sessions (e.g. a Coordinator spanning multiple waves), check `facts.allocation` (`basis`, `unallocatedTokens`, `otherActivityTokens`) and `facts.costCoveragePct`.
 - **Follow-ups, retries, and chain depth**:
   - `followUpCount` and `retryCount` count unique dispatch events; `maxChainDepth` tracks longest follow-up/retry chain length.
@@ -68,6 +68,9 @@ Always report what the data covers and where gaps exist:
   - Check `signalCoverage.toolErrorsSupported`: when `false`, `toolErrorCount: 0` means the provider transcript lacks structured tool-error telemetry rather than zero tool errors.
   - Timing excludes completely idle inter-turn gaps (`idleMs` is excluded from `wallMs`/`waitMs`); inspect `summary.waitBreakdown` (or `facts.waitBreakdown`) for `humanGateMs`, `workerWaitMs`, `unionWaitMs`, `overlappingWaitMs`, and `openGateCount`.
   - Check `codeOutput.committed` vs `codeOutput.uncommitted`, `diffMode`, and `deduplicatedCommits`. Test-line share reflects change distribution only, not test coverage.
+- **Event Graph evidence boundaries**:
+  - Check `eventGraphSummary.coverage`: `inboxAvailable: false` means Orca inbox handoffs and unanswered questions were unavailable; `hasLegacyV6Files: true` means `< v7` archived files degraded error streaks/compactions to aggregate estimates without exact timestamps; `truncated: true` means the IPC budget trimmed `l2Evidence` / lower-priority nodes while preserving the critical path and critical-flagged nodes.
+  - Check `criticalPath.hasInferredSegments` and per-edge `strength` (`causal` vs `inferred`) before asserting exact causality.
 
 ## 3. CLI Fallback (When MCP Is Unavailable)
 
@@ -79,7 +82,7 @@ node bin/orca-insighter.mjs catalog --json
 node bin/orca-insighter.mjs overview --scope project --project <project_id> --range 7d --json
 node bin/orca-insighter.mjs activity --scope project --project <project_id> --range 7d --json
 node bin/orca-insighter.mjs runs --scope project --project <project_id> --range 7d --json
-node bin/orca-insighter.mjs run <run_id> --json                 # add --full or --detail full for Tree/Timeline, --extra-repo <path> for codeOutput
+node bin/orca-insighter.mjs run <run_id> --json                 # add --full or --detail full for Tree/Timeline/EventGraph, --event-graph for EventGraph only, --extra-repo <path> for codeOutput
 node bin/orca-insighter.mjs retro --type run --run <run_id> --extra-repos <path1>,<path2> --detail compact --format json --lang zh
 node bin/orca-insighter.mjs retro --type session --session <native_session_id> --detail full --format markdown --lang zh
 node bin/orca-insighter.mjs sessions --scope project --project <project_id> --range 7d --sort context_peak --json

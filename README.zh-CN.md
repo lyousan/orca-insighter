@@ -65,7 +65,7 @@
 - **4 个编排视图共享筛选栏与编排记录选择**，展示根节点 Agent 信息、稳定识别的角色与语义标签（`group` / `role` / `workItem` / `stage` / `round`），以及 Codex / Pi / Antigravity（含 `/swarm` 与 `invoke_subagent`）原生子代理树：
   - **目录树**：可折叠的 IDE 风格树（`编排 -> 任务 -> 执行记录 -> 子代理`）。
   - **分支图**：左右布局 DAG 拓扑图，支持四向自由拖动、锚定光标捏合缩放，区分「包含 / 返修重试 / 子代理 / 依赖」连线。
-  - **时间流**：纵向时间线，置顶展示编排根节点，标出空闲间隔与工作/等待拆分。
+  - **事件流图**：2D 纵向事件流图，支持循环/线性展开双视角、诊断聚焦透镜、紧凑冻结左侧时间轴与 L2 微事件证据下钻（替代旧版平铺时间流）。
   - **甘特图**：支持缩放的泳道图，置顶展示根节点跨度，斜纹表示等待/排队区间，支持捏合 / `Ctrl`+滚轮缩放与拖动平移。
 - **无编排记录兜底**：当前工作区暂无编排记录时，自动展示会话内子代理树。
 - **独立动态拆解卡与默认折叠纯诊断卡**：编排页将 **动态维度拆解** 独立置于时间跨度与图表之间（仅展示有数据的维度：`耗时瓶颈`、`按 Agent`、`按模型`、`角色×模型`、`按角色`、`按分组`、`按工作项`、`按阶段`等）；**运行诊断** 保持纯净且默认折叠，头部展示健康度与严重度徽章，展开后提供证据跳转筹码；同时会话详情卡片展示返修/重试、工具报错（含最大连续失败）、上下文压缩与异常中止指标。
@@ -155,8 +155,8 @@ orca plugin install https://github.com/lyousan/orca-insighter.git
 | `insight_sessions` | 会话列表（标题、状态、`linkState`、`linkCoverage`、`agentRole`、健康信号 `followUpCount`/`retryCount`/`maxChainDepth`、估算成本、轮次耗时与峰值 Context） | `scope`、`projectId`、`workspacePath`、`dateRange`、`tzOffsetMin`、`days`、`agents`、`statuses`、`confidences`、`model`、`worktree`、`sort`、`limit` |
 | `insight_session_context` | SpaceSniffer 风格 Context 组成分析（含 `currentContextUsed`/`peakContextUsed`/`cumulativeInputTokens`、压缩前后峰值、`topToolsTruncated` 与 `signalCoverage`，不含正文） | `sessionId`（必填）、`provider`、`days` |
 | `insight_runs` | 编排记录与独立会话子代理运行（`source="session"`） | `scope`、`projectId`、`workspacePath`、`dateRange`、`tzOffsetMin`、`days`、`limit`、`force` |
-| `insight_run` | 单次编排 Run 的紧凑/完整只读详情（`coordinatorLink`、`coverage`、`summary.waitBreakdown`、逐派工 `linkEvidence` 与 `usageAttribution`、开放 Gate、`liveSummary`、`recentFlowEvents`） | `runId`（必填）、`detail`、`includeDispatches`、`includeGates`、`includeTree`、`includeTimeline`、`confidences`、`days`、`force` |
-| `insight_retro` | 跨 `run` / `session` / `scope` 的通用诊断复盘（五维诊断、`linkCoverage`、`coordinatorLink`、`waitBreakdown`、跨 Run `allocation`、已提交/未提交 Git ROI 与 SHA 去重、JSON/Markdown） | `subjectType`、`runId`、`sessionId`、`scope`、`projectId`、`workspacePath`、`dateRange`、`tzOffsetMin`、`days`、`agents`、`confidences`、`format`、`detail`、`includeAgentPrompt`、`locale`、`force` |
+| `insight_run` | 单次编排 Run 的紧凑/完整只读详情（`coordinatorLink`/`coordinatorLinks`、`coverage`、`summary.waitBreakdown`、`eventGraphSummary`、逐派工 `linkEvidence`/`usageAttribution`/`failedPreflight`/`failureSummary`、`dispatches[]` 与 `coordinatorLink`/`coordinatorLinks[]` 实时上下文水位、开放 Gate、`liveSummary`、`recentFlowEvents`） | `runId`（必填）、`detail`、`includeDispatches`、`includeGates`、`includeTree`、`includeTimeline`、`includeEventGraph`、`confidences`、`extraRepoPaths`、`days`、`force` |
+| `insight_retro` | 跨 `run` / `session` / `scope` 的通用诊断复盘（五维诊断、`linkCoverage`、`coordinatorLink`/`coordinatorLinks`、`failedPreflight` 隔离、`waitBreakdown`、跨 Run `allocation`、`run`/`session` 附带 `eventGraphSummary` 与 Event Graph 硬事实诊断、已提交/未提交 Git ROI 与 SHA 去重、JSON/Markdown） | `subjectType`、`runId`、`sessionId`、`scope`、`projectId`、`workspacePath`、`extraRepoPaths`、`dateRange`、`tzOffsetMin`、`days`、`agents`、`confidences`、`format`、`detail`、`includeAgentPrompt`、`locale`、`force` |
 | `insight_requests` | 游标分页的逐请求指标、估算成本、`tokensPerSec` 与 Context 增量 | `scope`、`projectId`、`workspacePath`、`dateRange`、`tzOffsetMin`、`days`、`agents`、`model`、`worktree`、`sessionId`、`sessionIds`、`sort`、`cursor`、`limit` |
 | `insight_worktree_space` | Git diff 统计、`source`/`test`/`doc` 变更分布、目录分组 `changeTree` 与可选 2 级目录磁盘占用 | `workspacePath`、`includeDisk`、`force` |
 | `insight_storage` | 只读查看全局归档体积与缺失工作区诊断 | `force` |
@@ -184,7 +184,7 @@ node bin/orca-insighter.mjs activity --range 30d --scope all
 node bin/orca-insighter.mjs sessions --sort cost_desc --limit 20
 node bin/orca-insighter.mjs context <sessionId> --provider codex
 node bin/orca-insighter.mjs runs --range 7d
-node bin/orca-insighter.mjs run <runId>                      # 加 --full 或 --detail full 输出完整 Tree/Timeline
+node bin/orca-insighter.mjs run <runId>                      # 加 --full 或 --detail full 输出完整 Tree/Timeline/EventGraph，--event-graph 仅附带 EventGraph，--extra-repo <path> 统计外部仓库 codeOutput
 node bin/orca-insighter.mjs retro [runId|sessionId] --format markdown --detail full --lang zh
 node bin/orca-insighter.mjs requests --sort cost_desc --limit 20   # 多个会话可用 --sessions id1,id2
 node bin/orca-insighter.mjs space --disk
@@ -193,7 +193,7 @@ node bin/orca-insighter.mjs web --orca                       # 本地 127.0.0.1 
 node bin/orca-insighter.mjs prompt                           # 输出编排最佳实践 Prompt
 ```
 
-常用参数：`--json`、`--scope <workspace|project|all>`、`--project <id|name>`、`--workspace <path>`、`--range <today|24h|yesterday|7d|30d|all>`、`--tz-offset <min>`、`--days <n>`、`--agents <csv>`、`--statuses <csv>`、`--confidences <csv>`、`--model <name>`、`--worktree <path>`、`--session <id>`、`--sessions <csv>`、`--provider <codex|agy|pi>`、`--sort <mode>`、`--limit <n>`、`--cursor <token>`、`--type <run|session|scope>`、`--run <id>`、`--format <text|json|markdown>`、`--detail <compact|full>`、`--full`、`--disk`、`--agent-prompt`、`--lang <zh|en>`、`--clean <all|older_than_7d|older_than_30d|missing_workspaces>`、`--global-dir <path|none>`、`--port <n>`、`--no-open`、`--orca`、`--target <orca|external>`、`--host <addr>`、`--force`。
+常用参数：`--json`、`--scope <workspace|project|all>`、`--project <id|name>`、`--workspace <path>`、`--extra-repo <path>`、`--extra-repos <csv>`、`--range <today|24h|yesterday|7d|30d|all>`、`--tz-offset <min>`、`--days <n>`、`--agents <csv>`、`--statuses <csv>`、`--confidences <csv>`、`--model <name>`、`--worktree <path>`、`--session <id>`、`--sessions <csv>`、`--provider <codex|agy|pi>`、`--sort <mode>`、`--limit <n>`、`--cursor <token>`、`--type <run|session|scope>`、`--run <id>`、`--format <text|json|markdown>`、`--detail <compact|full>`、`--full`、`--event-graph`、`--disk`、`--agent-prompt`、`--lang <zh|en>`、`--clean <all|older_than_7d|older_than_30d|missing_workspaces>`、`--global-dir <path|none>`、`--port <n>`、`--no-open`、`--orca`、`--target <orca|external>`、`--host <addr>`、`--force`。
 
 ## 编排最佳实践
 

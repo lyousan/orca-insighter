@@ -152,7 +152,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_runs',
-    description: 'List Orca orchestration Runs and standalone session subagent runs (source="session", covering Codex, Pi, and Antigravity /swarm & invoke_subagent trees) with resolved semantic meta and exact/inferred/unlinked link counts.',
+    description: 'List Orca orchestration Runs and standalone session subagent runs (source="session", covering Codex, Pi, and Antigravity /swarm & invoke_subagent trees) with resolved semantic meta, exact/inferred/unlinked link counts, and failedPreflightCount.',
     annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
@@ -171,7 +171,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_run',
-    description: 'Inspect one Orca orchestration Run or standalone session run (read-only). Defaults to a compact summary with coordinator identity status, coverage, waitBreakdown, eventGraphSummary (criticalPath, topIssues, loopCount, coverage), dispatches (including link evidence, failureSummary, shared-session usage attribution, and live context watermarks), gates, liveSummary, and recentFlowEvents; pass optional extraRepoPaths to attach Git codeOutput across external repos, and request detail="full" or includeTree/includeTimeline/includeEventGraph for full graph payloads.',
+    description: 'Inspect one Orca orchestration Run or standalone session run (read-only). Defaults to a compact summary with coordinatorLink/coordinatorLinks, coverage, waitBreakdown, eventGraphSummary (criticalPath, topIssues, loopCount, coverage), dispatches (including linkEvidence, failureSummary, and shared-session usageAttribution), live context watermarks on both dispatches[] and coordinatorLink/coordinatorLinks[], gates, liveSummary, and recentFlowEvents; pass optional extraRepoPaths to attach Git codeOutput across external repos, and request detail="full" or includeTree/includeTimeline/includeEventGraph for full graph payloads.',
     annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
@@ -194,7 +194,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'insight_retro',
-    description: 'Run universal deterministic retrospective diagnostics across a run, session (with subagents), or scope/dateRange window. Covers cost/cache, timing/parallelism (waitBreakdown), context health, rework/errors, linkCoverage, coordinatorLink, cross-Run request allocation (facts.allocation), and Git output ROI (committed/uncommitted split with commit SHA deduplication; pass optional extraRepoPaths to include external repos). Supports format="json" (default) or "markdown" with compact/full detail and optional Agent handoff prompt.',
+    description: 'Run universal deterministic retrospective diagnostics across a run, session (with subagents), or scope/dateRange window. Covers cost/cache, timing/parallelism (waitBreakdown), context health, rework/errors, linkCoverage, coordinatorLink/coordinatorLinks, failedPreflight isolation, cross-Run request allocation (facts.allocation), eventGraphSummary and Event Graph hard-fact findings (ping_pong_loop, Pi cache_cliff, unanswered inbox/failed_preflight blocks) on run/session retros, and Git output ROI (committed/uncommitted split with commit SHA deduplication; pass optional extraRepoPaths to include external repos). Supports format="json" (default) or "markdown" with compact/full detail and optional Agent handoff prompt.',
     annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',

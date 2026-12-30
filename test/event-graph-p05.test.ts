@@ -177,6 +177,43 @@ test('P05: MCP insight_run compact vs full vs includeEventGraph, insight_retro, 
     assertSummaryParity(mcpRetro.eventGraphSummary, cliRetroData.eventGraphSummary)
     assertSummaryParity(mcpRetro.eventGraphSummary, compact.eventGraphSummary)
     assertNoUndefined(mcpRetro)
+
+    // 6. Retro markdown (en/zh + includeAgentPrompt) and CLI retro text include eventGraphSummary
+    const mdEnRes = await mcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'insight_retro',
+        arguments: { subjectType: 'run', runId: 'run_p05', format: 'markdown', includeAgentPrompt: true, locale: 'en' },
+      },
+    })
+    const mdEnPayload = mdEnRes?.result as { content: Array<{ text: string }>; isError: boolean }
+    assert.equal(mdEnPayload.isError, false)
+    const mdEn = mdEnPayload.content[0].text
+    assert.ok(mdEn.includes('Event Graph / Critical Path'), 'Expected EN eventGraphSummary row in retro markdown')
+    assert.ok(mdEn.includes('loops=') && mdEn.includes('inbox=true'))
+    assert.ok(mdEn.includes('insight_run') && mdEn.includes('includeEventGraph: true'))
+
+    const mdZhRes = await mcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'insight_retro',
+        arguments: { subjectType: 'run', runId: 'run_p05', format: 'markdown', includeAgentPrompt: true, locale: 'zh' },
+      },
+    })
+    const mdZhPayload = mdZhRes?.result as { content: Array<{ text: string }>; isError: boolean }
+    assert.equal(mdZhPayload.isError, false)
+    const mdZh = mdZhPayload.content[0].text
+    assert.ok(mdZh.includes('事件流 / 关键路径'), 'Expected ZH eventGraphSummary row in retro markdown')
+    assert.ok(mdZh.includes('loops=') && mdZh.includes('inbox=true'))
+    assert.ok(mdZh.includes('insight_run') && mdZh.includes('includeEventGraph: true'))
+
+    const cliRetroText = await runCli(['retro', 'run_p05', '--lang', 'en'], { service: svc })
+    assert.equal(cliRetroText.exitCode, 0)
+    assert.ok(cliRetroText.stdout.includes('eventGraph:') && cliRetroText.stdout.includes('loops=') && cliRetroText.stdout.includes('inbox=true'))
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

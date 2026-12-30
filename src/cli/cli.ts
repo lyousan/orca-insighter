@@ -40,7 +40,7 @@ Commands:
   sessions                  Sessions list with title, status, cost, turn timing & peak Context
   context <sessionId>       SpaceSniffer/Magpie Context breakdown for one session
   runs                      Orchestration & standalone session subagent runs with link counts
-  run <runId>               Run summary, dispatches & gates (compact by default; --full or --detail full for Tree/Timeline)
+  run <runId>               Run summary, dispatches & gates (compact by default; --full or --detail full for Tree/Timeline/EventGraph; --event-graph for EventGraph)
   retro [target]            Universal diagnostic retrospective (run_*/session:*/<sessionId>/scope)
   requests                  Paginated per-request usage metrics (cost, tokensPerSec, context delta)
   space                     Git diff stats, source/test/doc breakdown & optional 2-level disk breakdown
@@ -837,6 +837,13 @@ export async function runCli(
         if (f.allocation && (f.allocation.unallocatedRequests > 0 || f.allocation.otherActivityRequests > 0)) {
           lines.push(
             `  allocation: basis=${f.allocation.basis} unallocated=${formatTokensCompact(f.allocation.unallocatedTokens)} other=${formatTokensCompact(f.allocation.otherActivityTokens)}`
+          )
+        }
+        if (report.eventGraphSummary) {
+          const eg = report.eventGraphSummary
+          const infTag = eg.criticalPath.hasInferredSegments ? ' (inferred)' : ''
+          lines.push(
+            `  eventGraph: nodes=${eg.nodeCount} edges=${eg.edgeCount} loops=${eg.loopCount} flagged=${eg.flaggedNodeCount} cp=${fmtDur(eg.criticalPath.totalDurationMs)}${infTag} inbox=${eg.coverage.inboxAvailable}`
           )
         }
         lines.push(
