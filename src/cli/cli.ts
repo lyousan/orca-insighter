@@ -54,6 +54,8 @@ Common Options:
   --scope <workspace|project|all>  Query scope (default: workspace when cwd is known)
   --project <id|name>       Filter Orca project ID or name (implies --scope project)
   --workspace <path>        Override workspace path (default: cwd)
+  --extra-repo <path>       Include external Git repo path for run/retro codeOutput (repeatable)
+  --extra-repos <csv>       Comma-separated external Git repo paths for run/retro (alias: --extra-repo-paths)
   --range <preset>          Date range: today|24h|yesterday|7d|30d|all
   --tz-offset <min>         Local timezone offset minutes (JS getTimezoneOffset convention)
   --days <n>                History window in days (default: 14)
@@ -89,12 +91,28 @@ Common Options:
 interface ParsedArgs {
   positionals: string[]
   flags: Map<string, string | boolean>
+  multiFlags: Map<string, string[]>
 }
+
+const REPEATABLE_FLAGS = new Set(['extra-repo', 'extra-repos', 'extra-repo-paths'])
 
 function parseArgs(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = []
   const flags = new Map<string, string | boolean>()
+  const multiFlags = new Map<string, string[]>()
   const boolFlags = new Set(['json', 'disk', 'full', 'force', 'help', 'h', 'agent-prompt', 'no-open', 'orca'])
+
+  const recordFlag = (key: string, value: string | boolean) => {
+    flags.set(key, value)
+    if (typeof value === 'string' && REPEATABLE_FLAGS.has(key)) {
+      let arr = multiFlags.get(key)
+      if (!arr) {
+        arr = []
+        multiFlags.set(key, arr)
+      }
+      arr.push(value)
+    }
+  }
 
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]
@@ -109,14 +127,14 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     if (token.startsWith('--')) {
       const eq = token.indexOf('=')
       if (eq > 0) {
-        flags.set(token.slice(2, eq), token.slice(eq + 1))
+        recordFlag(token.slice(2, eq), token.slice(eq + 1))
         continue
       }
       const key = token.slice(2)
       if (boolFlags.has(key)) {
         flags.set(key, true)
       } else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
-        flags.set(key, argv[++i])
+        recordFlag(key, argv[++i])
       } else {
         flags.set(key, true)
       }
@@ -124,7 +142,35 @@ function parseArgs(argv: readonly string[]): ParsedArgs {
     }
     positionals.push(token)
   }
-  return { positionals, flags }
+  return { positionals, flags, multiFlags }
+}
+
+function getExtraRepoPaths(
+  flags: Map<string, string | boolean>,
+  multiFlags?: Map<string, string[]>
+): string[] | undefined {
+  const out: string[] = []
+  const singleValues = multiFlags?.get('extra-repo')
+  if (singleValues) {
+    for (const v of singleValues) {
+      const trimmed = v.trim()
+      if (trimmed) out.push(trimmed)
+    }
+  } else {
+    const v = getStr(flags, 'extra-repo')
+    if (v) out.push(v)
+  }
+  for (const key of ['extra-repos', 'extra-repo-paths']) {
+    const csvValues = multiFlags?.get(key)
+    const rawList = csvValues ?? (getStr(flags, key) ? [getStr(flags, key)!] : [])
+    for (const raw of rawList) {
+      for (const item of raw.split(',')) {
+        const trimmed = item.trim()
+        if (trimmed) out.push(trimmed)
+      }
+    }
+  }
+  return out.length > 0 ? out : undefined
 }
 
 function getStr(flags: Map<string, string | boolean>, key: string): string | undefined {
@@ -248,6 +294,7 @@ export async function runCli(
   }
   const tzOffsetMin = getInt(parsed.flags, 'tz-offset')
   const workspacePath = getStr(parsed.flags, 'workspace')
+  const extraRepoPaths = getExtraRepoPaths(parsed.flags, parsed.multiFlags)
   const days = getInt(parsed.flags, 'days')
   const globalDirRaw = getStr(parsed.flags, 'global-dir')
 
@@ -653,6 +700,7 @@ export async function runCli(
           runId,
           detail: parsed.flags.get('full') === true || getStr(parsed.flags, 'detail') === 'full' ? 'full' : 'compact',
           confidences: getCsvEnum<LinkConfidence>(parsed.flags, 'confidences', VALID_CONFS),
+          extraRepoPaths,
           force: parsed.flags.get('force') === true,
           days,
         })
@@ -688,6 +736,10 @@ export async function runCli(
           if (res.liveSummary) {
             const lv = res.liveSummary
             lines.push(`  live: working=${lv.working} waiting=${lv.waiting} parked=${lv.parked} done=${lv.done} error=${lv.error}`)
+          }
+          if (res.codeOutput) {
+            const c = res.codeOutput
+            lines.push(`  code: files=${c.filesChanged} (+${c.insertions}/-${c.deletions}) commits=${c.commitsCount} [${c.attribution}]`)
           }
           return lines.join('\n')
         })
@@ -737,6 +789,7 @@ export async function runCli(
           scope,
           projectId,
           workspacePath,
+          extraRepoPaths,
           dateRange,
           tzOffsetMin,
           days,

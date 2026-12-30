@@ -13,13 +13,14 @@ export const BEST_PRACTICE_PROMPT = `## Orca Insighter Usage & Orchestration Rul
   - \`insight_sessions\` / \`sessions\`: sessions with title, status, link confidence, \`linkState\`, \`agentRole\`, health signals (\`toolErrorCount\`, \`consecutiveToolErrorMax\`, \`compactionCount\`, \`abortedCount\`, \`followUpCount\`, \`retryCount\`, \`maxChainDepth\`), est. cost, turn timing, peak Context & curve (\`sort: cost_desc | context_peak | ...\`)
   - \`insight_session_context\` / \`context <sessionId>\`: SpaceSniffer/Magpie Context breakdown (current vs peak vs cumulative input, prompts, tool defs, rules, skills, tool I/O, reasoning, compactions, Top-N truncation & error-telemetry coverage)
   - \`insight_runs\` / \`runs\`: Orca orchestration & standalone session subagent runs (\`source: 'session'\`, Codex/Pi/Agy incl. \`/swarm\` & \`invoke_subagent\`) with resolved \`meta\` and link counts
-  - \`insight_run\` / \`run <runId>\`: compact or full read-only Run detail (coordinator identity status, coverage, \`summary.waitBreakdown\`, per-dispatch \`linkEvidence\` & \`usageAttribution\`, open-gate durations, \`liveSummary\`, \`recentFlowEvents\`)
-  - \`insight_retro\` / \`retro\`: universal diagnostic retrospective across \`run\`, \`session\`, or \`scope\` (5 diagnostic dimensions, request-level allocation across overlapping Runs, dynamic semantic breakdowns, Git output ROI, Top-N context samples, \`format: 'json' | 'markdown'\`)
+  - \`insight_run\` / \`run <runId>\`: compact or full read-only Run detail (coordinator identity status, coverage, \`summary.waitBreakdown\`, per-dispatch \`linkEvidence\` & \`usageAttribution\`, open-gate durations, \`liveSummary\`, \`recentFlowEvents\`, optional \`extraRepoPaths\` for external Git \`codeOutput\`)
+  - \`insight_retro\` / \`retro\`: universal diagnostic retrospective across \`run\`, \`session\`, or \`scope\` (5 diagnostic dimensions, request-level allocation across overlapping Runs, dynamic semantic breakdowns, Git output ROI with optional \`extraRepoPaths\`, Top-N context samples, \`format: 'json' | 'markdown'\`)
   - \`insight_requests\` / \`requests\`: cursor-paginated per-request metrics (tokens, est. cost, \`tokensPerSec\`, duration, context delta)
   - \`insight_worktree_space\` / \`space --disk\`: Git diff stats, \`source\`/\`test\`/\`doc\` change distribution, disk size & 2-level directory breakdown
   - \`insight_storage\` / \`storage\`: read-only global archive size & missing-workspace diagnostics (CLI supports \`--clean <mode>\`)
 - Valid \`insight_retro\` schema examples (strict \`additionalProperties: false\` — use \`subjectType\` + \`runId\` / \`sessionId\`, never \`target\`):
   - Run: \`{"subjectType":"run","runId":"<run_id>","detail":"compact","format":"json","locale":"zh"}\`
+  - Run + external repo: \`{"subjectType":"run","runId":"<run_id>","extraRepoPaths":["/abs/path/to/external-repo"],"detail":"compact","format":"json","locale":"zh"}\`
   - Session: \`{"subjectType":"session","sessionId":"<native_session_id>","detail":"full","locale":"zh"}\`
 - Before writing a retrospective, call \`insight_retro\` once (with \`detail: 'full'\` when needed) and call \`insight_session_context\` on the highest-Context session(s).
 
