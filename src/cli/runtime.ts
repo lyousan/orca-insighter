@@ -1061,7 +1061,9 @@ export class InsighterService {
       await this.ensureWorktreeHierarchy(false)
     }
     const resolvedLinks =
-      subjectType === 'scope' || (subjectType === 'run' && q.runId && !isSessionRunId(q.runId))
+      subjectType === 'scope' ||
+      subjectType === 'session' ||
+      (subjectType === 'run' && q.runId && !isSessionRunId(q.runId))
         ? await this.resolveSessionLinksForQueries(subjectType === 'scope' ? Boolean(q.force) : false)
         : null
     return executeRetroQuery(q, {

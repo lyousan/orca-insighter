@@ -3021,7 +3021,12 @@ export function buildSessionSubagentGraph(
     children: subagents,
   }
   if (rootMetrics.primaryModel) runNode.model = rootMetrics.primaryModel
-  const rootMeta = resolveSemanticMeta({ title: rootTitle, nativeRole: rootFile.session.agentRole })
+  const rootHasCoordSignal = Boolean(rootFile.session.coordinatedRunIds && rootFile.session.coordinatedRunIds.length > 0)
+  const rootMeta = resolveSemanticMeta({
+    title: rootTitle,
+    nativeRole: rootFile.session.agentRole,
+    isCoordinator: rootHasCoordSignal,
+  })
   if (rootMeta) runNode.meta = rootMeta
   if (subagents.length > 0 && !runNode.meta?.role && subagents.some((s) => Boolean(s.meta?.role))) {
     runNode.meta = runNode.meta ? { ...runNode.meta, role: 'coordinator' } : { source: 'native', role: 'coordinator' }
