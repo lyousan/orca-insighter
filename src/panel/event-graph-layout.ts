@@ -181,6 +181,7 @@ const BASE_V_GAP = 56
 const PILL_H = 20
 const PILL_NODE_PAD = 6
 const PILL_PILL_PAD = 5
+const WAIT_BLOCK_RULE = 'time_parallelism.wait_or_preflight_block'
 const TIME_RAIL_MIN_X = 72
 
 function cmpStr(a: string, b: string): number {
@@ -286,8 +287,8 @@ function toLayoutNode(
   const flags = dedupeFlags(override?.suspiciousFlags ?? n.suspiciousFlags)
   const hasWait =
     n.kind === 'wait_gap' ||
-    flags.some((f) => f.ruleId === 'time_parallelism.wait_or_preflight_block')
-  const hasSusp = flags.some((f) => f.ruleId !== 'time_parallelism.wait_or_preflight_block')
+    flags.some((f) => f.ruleId === WAIT_BLOCK_RULE)
+  const hasSusp = flags.some((f) => f.ruleId !== WAIT_BLOCK_RULE)
   return {
     id: override?.id ?? n.id,
     primaryNodeId: override?.primaryNodeId ?? n.id,
@@ -438,12 +439,7 @@ export function computeEventGraphLayout(
 
   // ---------- Stage 1: Projection ----------
   if (mode === 'cycle') {
-    const foldedPulseIds = new Set<string>()
-    const hiddenHandoffIds = new Set<string>()
-    const aggregatedRawIds = new Set<string>()
-
     // 1a. Fold internal_error_streak pulses into their host span as self-loops
-    const selfLoopCountByHost = new Map<string, number>()
     for (let i = 0; i < graph.loops.length; i++) {
       const loop = graph.loops[i]
       if (loop.kind !== 'internal_error_streak') continue
@@ -453,7 +449,6 @@ export function computeEventGraphLayout(
         if (!pulse) continue
         const hostId = findHostSpanId(pulse)
         if (!hostId) continue
-        foldedPulseIds.add(pid)
         hiddenRawIds.add(pid)
         nodeIdMap[pid] = hostId
         const host = rawById.get(hostId)!
@@ -469,7 +464,6 @@ export function computeEventGraphLayout(
         hostProj.l2Evidence = mergeL2([hostProj.l2Evidence, pulse.l2Evidence])
         hostProj.inCriticalPath = hostProj.inCriticalPath || cpNodeSet.has(pid)
         const rounds = Math.max(1, loop.rounds || 1)
-        selfLoopCountByHost.set(hostId, (selfLoopCountByHost.get(hostId) ?? 0) + rounds)
         extraEdges.push({
           id: `proj_self_${synthEdgeSeq++}`,
           from: hostId,
@@ -555,7 +549,6 @@ export function computeEventGraphLayout(
           let baInferred = false
           for (let j = 0; j < abPairs.length; j++) {
             const p = abPairs[j]
-            hiddenHandoffIds.add(p.ho.id)
             hiddenRawIds.add(p.ho.id)
             const targetHost = p.from === aId ? aProj : bProj
             nodeIdMap[p.ho.id] = targetHost.id
@@ -573,20 +566,20 @@ export function computeEventGraphLayout(
           }
           for (let j = 0; j < memberNodes.length; j++) {
             const ho = memberNodes[j]
-            if (!hiddenHandoffIds.has(ho.id)) {
-              hiddenHandoffIds.add(ho.id)
+            if (!hiddenRawIds.has(ho.id)) {
               hiddenRawIds.add(ho.id)
               nodeIdMap[ho.id] = aProj.id
             }
           }
 
+          const infTag = locale === 'zh' ? '推断' : 'inferred'
           extraEdges.push({
             id: `proj_cyc_${synthEdgeSeq++}`,
             from: aId,
             to: bId,
             strength: abInferred ? 'inferred' : 'causal',
             kind: 'inbox',
-            label: `→ ×${Math.max(1, abCount)}`,
+            label: abInferred ? `→ ×${Math.max(1, abCount)} (${infTag})` : `→ ×${Math.max(1, abCount)}`,
             loopId: loop.id,
             isCycle: true,
             isSelfLoop: false,
@@ -601,9 +594,7 @@ export function computeEventGraphLayout(
             to: aId,
             strength: baInferred ? 'inferred' : 'causal',
             kind: 'follow_up',
-            label: baInferred
-              ? `↻ ×${Math.max(1, baCount)} (${locale === 'zh' ? '推断' : 'inferred'})`
-              : `↻ ×${Math.max(1, baCount)}`,
+            label: baInferred ? `↻ ×${Math.max(1, baCount)} (${infTag})` : `↻ ×${Math.max(1, baCount)}`,
             loopId: loop.id,
             isCycle: true,
             isSelfLoop: false,
@@ -651,7 +642,6 @@ export function computeEventGraphLayout(
           const l2Lists: EventL2Entry[][] = []
           for (let j = 0; j < grp.length; j++) {
             const m = grp[j]
-            aggregatedRawIds.add(m.id)
             hiddenRawIds.add(m.id)
             nodeIdMap[m.id] = aggId
             totalDur += m.durationMs
@@ -677,7 +667,7 @@ export function computeEventGraphLayout(
             ts: Math.min(...grp.map((m) => m.ts)),
             durationMs: totalDur,
             title: grp.length > 1 ? `${shortPillText(first.title, 28)} (${roleSuffix})` : first.title,
-            action: grp.length > 1 ? `×${grp.length} rounds` : first.action,
+            action: grp.length > 1 ? (locale === 'zh' ? `×${grp.length} 轮` : `×${grp.length} rounds`) : first.action,
             tokens: hasTok ? totalTok : null,
             contextPct: maxCtx,
             timingSplit: { llmMs, toolMs, waitMs },
@@ -738,9 +728,7 @@ export function computeEventGraphLayout(
     // 1c. Copy all remaining visible raw nodes
     for (let i = 0; i < graph.nodes.length; i++) {
       const n = graph.nodes[i]
-      if (hiddenRawIds.has(n.id) || foldedPulseIds.has(n.id) || hiddenHandoffIds.has(n.id) || aggregatedRawIds.has(n.id)) {
-        continue
-      }
+      if (hiddenRawIds.has(n.id)) continue
       nodeIdMap[n.id] = n.id
       if (!projNodes.has(n.id)) {
         projNodes.set(n.id, toLayoutNode(n, cpNodeSet))
@@ -1016,35 +1004,23 @@ export function computeEventGraphLayout(
       const nAnchoredBelowSameRow =
         anchorHostByPulse.has(n.id) && placedRowById.get(anchorHostByPulse.get(n.id)!) === lastRowIdx
 
-      if (
+      const rowShareEligible =
         !lastHasCyclePair &&
         !nInStaircase &&
         !lastInStaircase &&
         !nHasSameRowPred &&
         !nAnchoredBelowSameRow &&
         lastRow.length < 4 &&
-        n.ts === lastSample.ts &&
         !isDedicatedKind(n.kind) &&
-        !isDedicatedKind(lastSample.kind) &&
-        n.kind === lastSample.kind
-      ) {
-        canJoinPrev = true
-      } else if (
-        !lastHasCyclePair &&
-        !nInStaircase &&
-        !lastInStaircase &&
-        !nHasSameRowPred &&
-        !nAnchoredBelowSameRow &&
-        lastRow.length < 4 &&
-        n.kind === 'span' &&
-        lastSample.kind === 'span' &&
-        !isDedicatedKind(n.kind) &&
-        !isDedicatedKind(lastSample.kind) &&
-        // Share row only when they share the same topoRank (true parallel siblings) AND start close in time
-        (topoRank.get(n.id) ?? 0) === (topoRank.get(lastSample.id) ?? 0) &&
-        Math.abs(n.ts - lastSample.ts) <= 5_000
-      ) {
-        canJoinPrev = true
+        !isDedicatedKind(lastSample.kind)
+      if (rowShareEligible) {
+        const sameTsSameKind = n.ts === lastSample.ts && n.kind === lastSample.kind
+        const parallelSpanSibling =
+          n.kind === 'span' &&
+          lastSample.kind === 'span' &&
+          (topoRank.get(n.id) ?? 0) === (topoRank.get(lastSample.id) ?? 0) &&
+          Math.abs(n.ts - lastSample.ts) <= 5_000
+        canJoinPrev = sameTsSameKind || parallelSpanSibling
       }
     }
 

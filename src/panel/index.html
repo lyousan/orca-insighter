@@ -3083,9 +3083,14 @@
           evgCpInferredNote: '关键路径含启发式推断衔接（虚线），耗时占比仅供参考',
           evgCoverageV6Note: '部分会话来自旧版 v6 归档，已按聚合指标平滑降级展示',
           evgCoverageTruncNote: '事件图已按 IPC 预算裁剪部分细节',
-          evgHudFit: 'Fit',
+          evgHudFit: '适配',
           evgHud100: '100%',
           evgHudFlow: '流光',
+          evgChipGate: '等待门',
+          evgChipInferred: '推断',
+          evgChipLive: '实时',
+          evgDrawerContext: '上下文',
+          evgDrawerAction: '动作',
           evgHudFlowTitle: '切换流光粒子动画',
           evgRegionExpand: '线性展开 ↘',
           evgRegionCollapse: '收起循环 ↻',
@@ -3757,6 +3762,11 @@
           evgHudFit: 'Fit',
           evgHud100: '100%',
           evgHudFlow: 'Flow',
+          evgChipGate: 'Gate',
+          evgChipInferred: 'inferred',
+          evgChipLive: 'LIVE',
+          evgDrawerContext: 'Context',
+          evgDrawerAction: 'Action',
           evgHudFlowTitle: 'Toggle flow particles',
           evgRegionExpand: 'Unroll ↘',
           evgRegionCollapse: 'Cycle ↻',
@@ -9991,6 +10001,7 @@
       const PILL_H = 20
       const PILL_NODE_PAD = 6
       const PILL_PILL_PAD = 5
+      const WAIT_BLOCK_RULE = 'time_parallelism.wait_or_preflight_block'
       const TIME_RAIL_MIN_X = 72
 
       function cmpStr(a        , b        )         {
@@ -10096,8 +10107,8 @@
         const flags = dedupeFlags(override?.suspiciousFlags ?? n.suspiciousFlags)
         const hasWait =
           n.kind === 'wait_gap' ||
-          flags.some((f) => f.ruleId === 'time_parallelism.wait_or_preflight_block')
-        const hasSusp = flags.some((f) => f.ruleId !== 'time_parallelism.wait_or_preflight_block')
+          flags.some((f) => f.ruleId === WAIT_BLOCK_RULE)
+        const hasSusp = flags.some((f) => f.ruleId !== WAIT_BLOCK_RULE)
         return {
           id: override?.id ?? n.id,
           primaryNodeId: override?.primaryNodeId ?? n.id,
@@ -10248,12 +10259,7 @@
 
         // ---------- Stage 1: Projection ----------
         if (mode === 'cycle') {
-          const foldedPulseIds = new Set        ()
-          const hiddenHandoffIds = new Set        ()
-          const aggregatedRawIds = new Set        ()
-
           // 1a. Fold internal_error_streak pulses into their host span as self-loops
-          const selfLoopCountByHost = new Map                ()
           for (let i = 0; i < graph.loops.length; i++) {
             const loop = graph.loops[i]
             if (loop.kind !== 'internal_error_streak') continue
@@ -10263,7 +10269,6 @@
               if (!pulse) continue
               const hostId = findHostSpanId(pulse)
               if (!hostId) continue
-              foldedPulseIds.add(pid)
               hiddenRawIds.add(pid)
               nodeIdMap[pid] = hostId
               const host = rawById.get(hostId)
@@ -10279,7 +10284,6 @@
               hostProj.l2Evidence = mergeL2([hostProj.l2Evidence, pulse.l2Evidence])
               hostProj.inCriticalPath = hostProj.inCriticalPath || cpNodeSet.has(pid)
               const rounds = Math.max(1, loop.rounds || 1)
-              selfLoopCountByHost.set(hostId, (selfLoopCountByHost.get(hostId) ?? 0) + rounds)
               extraEdges.push({
                 id: `proj_self_${synthEdgeSeq++}`,
                 from: hostId,
@@ -10365,7 +10369,6 @@
                 let baInferred = false
                 for (let j = 0; j < abPairs.length; j++) {
                   const p = abPairs[j]
-                  hiddenHandoffIds.add(p.ho.id)
                   hiddenRawIds.add(p.ho.id)
                   const targetHost = p.from === aId ? aProj : bProj
                   nodeIdMap[p.ho.id] = targetHost.id
@@ -10383,20 +10386,20 @@
                 }
                 for (let j = 0; j < memberNodes.length; j++) {
                   const ho = memberNodes[j]
-                  if (!hiddenHandoffIds.has(ho.id)) {
-                    hiddenHandoffIds.add(ho.id)
+                  if (!hiddenRawIds.has(ho.id)) {
                     hiddenRawIds.add(ho.id)
                     nodeIdMap[ho.id] = aProj.id
                   }
                 }
 
+                const infTag = locale === 'zh' ? '推断' : 'inferred'
                 extraEdges.push({
                   id: `proj_cyc_${synthEdgeSeq++}`,
                   from: aId,
                   to: bId,
                   strength: abInferred ? 'inferred' : 'causal',
                   kind: 'inbox',
-                  label: `→ ×${Math.max(1, abCount)}`,
+                  label: abInferred ? `→ ×${Math.max(1, abCount)} (${infTag})` : `→ ×${Math.max(1, abCount)}`,
                   loopId: loop.id,
                   isCycle: true,
                   isSelfLoop: false,
@@ -10411,9 +10414,7 @@
                   to: aId,
                   strength: baInferred ? 'inferred' : 'causal',
                   kind: 'follow_up',
-                  label: baInferred
-                    ? `↻ ×${Math.max(1, baCount)} (${locale === 'zh' ? '推断' : 'inferred'})`
-                    : `↻ ×${Math.max(1, baCount)}`,
+                  label: baInferred ? `↻ ×${Math.max(1, baCount)} (${infTag})` : `↻ ×${Math.max(1, baCount)}`,
                   loopId: loop.id,
                   isCycle: true,
                   isSelfLoop: false,
@@ -10461,7 +10462,6 @@
                 const l2Lists                   = []
                 for (let j = 0; j < grp.length; j++) {
                   const m = grp[j]
-                  aggregatedRawIds.add(m.id)
                   hiddenRawIds.add(m.id)
                   nodeIdMap[m.id] = aggId
                   totalDur += m.durationMs
@@ -10487,7 +10487,7 @@
                   ts: Math.min(...grp.map((m) => m.ts)),
                   durationMs: totalDur,
                   title: grp.length > 1 ? `${shortPillText(first.title, 28)} (${roleSuffix})` : first.title,
-                  action: grp.length > 1 ? `×${grp.length} rounds` : first.action,
+                  action: grp.length > 1 ? (locale === 'zh' ? `×${grp.length} 轮` : `×${grp.length} rounds`) : first.action,
                   tokens: hasTok ? totalTok : null,
                   contextPct: maxCtx,
                   timingSplit: { llmMs, toolMs, waitMs },
@@ -10548,9 +10548,7 @@
           // 1c. Copy all remaining visible raw nodes
           for (let i = 0; i < graph.nodes.length; i++) {
             const n = graph.nodes[i]
-            if (hiddenRawIds.has(n.id) || foldedPulseIds.has(n.id) || hiddenHandoffIds.has(n.id) || aggregatedRawIds.has(n.id)) {
-              continue
-            }
+            if (hiddenRawIds.has(n.id)) continue
             nodeIdMap[n.id] = n.id
             if (!projNodes.has(n.id)) {
               projNodes.set(n.id, toLayoutNode(n, cpNodeSet))
@@ -10826,35 +10824,23 @@
             const nAnchoredBelowSameRow =
               anchorHostByPulse.has(n.id) && placedRowById.get(anchorHostByPulse.get(n.id) ) === lastRowIdx
 
-            if (
+            const rowShareEligible =
               !lastHasCyclePair &&
               !nInStaircase &&
               !lastInStaircase &&
               !nHasSameRowPred &&
               !nAnchoredBelowSameRow &&
               lastRow.length < 4 &&
-              n.ts === lastSample.ts &&
               !isDedicatedKind(n.kind) &&
-              !isDedicatedKind(lastSample.kind) &&
-              n.kind === lastSample.kind
-            ) {
-              canJoinPrev = true
-            } else if (
-              !lastHasCyclePair &&
-              !nInStaircase &&
-              !lastInStaircase &&
-              !nHasSameRowPred &&
-              !nAnchoredBelowSameRow &&
-              lastRow.length < 4 &&
-              n.kind === 'span' &&
-              lastSample.kind === 'span' &&
-              !isDedicatedKind(n.kind) &&
-              !isDedicatedKind(lastSample.kind) &&
-              // Share row only when they share the same topoRank (true parallel siblings) AND start close in time
-              (topoRank.get(n.id) ?? 0) === (topoRank.get(lastSample.id) ?? 0) &&
-              Math.abs(n.ts - lastSample.ts) <= 5_000
-            ) {
-              canJoinPrev = true
+              !isDedicatedKind(lastSample.kind)
+            if (rowShareEligible) {
+              const sameTsSameKind = n.ts === lastSample.ts && n.kind === lastSample.kind
+              const parallelSpanSibling =
+                n.kind === 'span' &&
+                lastSample.kind === 'span' &&
+                (topoRank.get(n.id) ?? 0) === (topoRank.get(lastSample.id) ?? 0) &&
+                Math.abs(n.ts - lastSample.ts) <= 5_000
+              canJoinPrev = sameTsSameKind || parallelSpanSibling
             }
           }
 
@@ -11980,7 +11966,13 @@
           const edge = layout.edges.find((e) => e.id === pill.edgeId)
           const fn = edge ? nodeById.get(edge.from) : null
           const tn = edge ? nodeById.get(edge.to) : null
-          const lit = lens === 'all' || (edge && ((lens === 'suspicious' && (edge.isCycle || edge.isSelfLoop)) || (evgNodeMatchesLens(fn, lens) && evgNodeMatchesLens(tn, lens))))
+          const lit =
+            lens === 'all' ||
+            (edge && (
+              (lens === 'critical' && edge.isCritical) ||
+              (lens === 'suspicious' && (edge.isCycle || edge.isSelfLoop)) ||
+              (evgNodeMatchesLens(fn, lens) && evgNodeMatchesLens(tn, lens))
+            ))
           const pEl = document.createElement('button')
           pEl.type = 'button'
           pEl.className =
@@ -12029,9 +12021,9 @@
 
           const chips = []
           if (n.roundLabel) chips.push(`<span class="evg-chip${n.hasSuspicious ? ' crit' : ''}">${escHtml(n.roundLabel)}</span>`)
-          if (n.kind === 'wait_gap') chips.push(`<span class="evg-chip wait">Gate</span>`)
-          if (n.confidence === 'inferred') chips.push(`<span class="evg-chip inferred">inferred</span>`)
-          if (ls === 'working') chips.push(`<span class="evg-chip good">LIVE</span>`)
+          if (n.kind === 'wait_gap') chips.push(`<span class="evg-chip wait">${escHtml(t('evgChipGate'))}</span>`)
+          if (n.confidence === 'inferred') chips.push(`<span class="evg-chip inferred">${escHtml(t('evgChipInferred'))}</span>`)
+          if (ls === 'working') chips.push(`<span class="evg-chip good">${escHtml(t('evgChipLive'))}</span>`)
           const dotCls =
             ls === 'working'
               ? 'live-dot working'
@@ -12936,10 +12928,10 @@
           [t('drawerStartedAt'), fmtDateTime(evNode.ts)],
           [t('drawerWallActive'), evNode.durationMs > 0 ? fmtDuration(evNode.durationMs) : '—'],
           ['Tokens', typeof evNode.tokens === 'number' ? fmtTokens(evNode.tokens) : '—'],
-          ['Context', typeof evNode.contextPct === 'number' ? `${evNode.contextPct}%` : '—'],
+          [t('evgDrawerContext'), typeof evNode.contextPct === 'number' ? `${evNode.contextPct}%` : '—'],
         ]
         if (evNode.agent) kv.push([t('sessHealthRole'), evNode.agent])
-        if (evNode.action) kv.push(['Action', evNode.action])
+        if (evNode.action) kv.push([t('evgDrawerAction'), evNode.action])
         $('drawer-grid').innerHTML = kv
           .map(([k, v]) => `<div class="drawer-kv"><span class="drawer-k">${escHtml(k)}</span><span class="drawer-v">${escHtml(v)}</span></div>`)
           .join('')
@@ -15249,24 +15241,30 @@
           }
         } else {
           const curTree = state.selectedNodeId ? state.nodeById.get(state.selectedNodeId) : null
-          state.flowMode = 'timeline'
-          state.tlView = 'eventgraph'
-          setFlowCardTab('chart')
-          closeDrawer()
-          switchTab('flow')
           const eg = state.lastGraph && state.lastGraph.eventGraph
+          let focusEvgId = null
           if (curTree && eg && Array.isArray(eg.nodes)) {
             const matchIds = new Set([curTree.id])
             if (curTree._mergedDispatchId) matchIds.add(curTree._mergedDispatchId)
             const matchedEv = eg.nodes.find((en) => en.linkedNodeId && matchIds.has(en.linkedNodeId))
             if (matchedEv) {
-              const projected = state.evgLastLayout ? resolveProjectedNodeId(state.evgLastLayout, matchedEv.id) : matchedEv.id
-              state.evgSelectedId = projected || matchedEv.id
-              renderEventGraph(state.lastGraph, $('tl-container'))
-              requestAnimationFrame(() => {
-                if (state.evgSelectedId) centerEvgOnNode(state.evgSelectedId)
-              })
+              const targetLayout = computeEventGraphLayout(eg, { loopMode: state.evgLoopMode, locale: state.lang })
+              const projected = resolveProjectedNodeId(targetLayout, matchedEv.id) || matchedEv.id
+              focusEvgId = projected
+              const targetNode = targetLayout.nodes.find((x) => x.id === projected)
+              if (targetNode && !evgNodeMatchesLens(targetNode, state.evgLens)) {
+                state.evgLens = 'all'
+              }
+              state.evgSelectedId = projected
             }
+          }
+          state.flowMode = 'timeline'
+          state.tlView = 'eventgraph'
+          setFlowCardTab('chart')
+          closeDrawer()
+          switchTab('flow')
+          if (focusEvgId) {
+            requestAnimationFrame(() => centerEvgOnNode(focusEvgId))
           }
         }
       })
