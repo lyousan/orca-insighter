@@ -284,14 +284,21 @@ test('context severity thresholds calibrate 200K out of red and Overview wires s
   }
 })
 
-test('flow timeline and gantt wire subagent lanes and unified session runs', () => {
+test('flow timeline replaces gantt with 2D vertical Event Flow Graph and keeps Feed subagent lanes & anomaly badges', () => {
   const html = fs.readFileSync(PANEL_PATH, 'utf8')
   const { zh, en } = loadPanelDicts(html)
   for (const sym of [
-    'function orderGanttLanes(',
-    'function buildRunSelectItems(',
-    '.tl-lane.is-subagent',
+    'function computeEventGraphLayout(',
+    'function renderEventGraph(',
+    '.evg-viewport',
+    '.evg-node',
+    '.evg-edge-pill',
     '.feed-item.is-subagent',
+    '.feed-flag-pill',
+    'id="drawer-evg-section"',
+    'function openEventDrawer(',
+    'data-orchview="eventgraph"',
+    'data-orchview="feed"',
     'legSubagentActive',
     "source === 'session'",
   ]) {
@@ -299,6 +306,22 @@ test('flow timeline and gantt wire subagent lanes and unified session runs', () 
   }
   assert.ok(!html.includes('buildSessionSubagentTopo'), 'Expected obsolete buildSessionSubagentTopo to be removed')
   assert.ok(!html.includes('applySessionTopoFallback'), 'Expected obsolete applySessionTopoFallback to be removed')
+  assert.ok(!html.includes('renderTimelineGantt'), 'Expected obsolete renderTimelineGantt to be replaced by Event Flow Graph')
+  assert.ok(!html.includes('orderGanttLanes'), 'Expected obsolete orderGanttLanes to be removed')
+  assert.ok(!html.includes('100vh'), 'Expected zero 100vh in src/panel/index.html')
+  assert.ok(!/<(?:link|script|img)\b[^>]*\b(?:href|src)=["']https?:\/\//i.test(html), 'Expected zero external links in src/panel/index.html')
+
+  // Verify no setInterval inside renderEventGraph
+  const evgStart = html.indexOf('function renderEventGraph(')
+  const evgEnd = html.indexOf('function renderTimeline(', evgStart)
+  assert.ok(evgStart >= 0 && evgEnd > evgStart)
+  assert.ok(!html.slice(evgStart, evgEnd).includes('setInterval'), 'Expected zero setInterval inside renderEventGraph')
+
+  // Verify standalone drawer no longer uses 100vh
+  const standaloneCss = fs.readFileSync(path.join(ROOT, 'src/web/standalone.css'), 'utf8')
+  const drawerRuleMatch = standaloneCss.match(/html\[data-surface="standalone"\]\s+\.drawer\s*\{[^}]*\}/)
+  assert.ok(drawerRuleMatch && !drawerRuleMatch[0].includes('100vh'), 'Expected standalone .drawer not to use 100vh')
+
   for (const key of [
     'orchSourceOrcaBadge',
     'orchSourceSessionBadge',
@@ -307,6 +330,24 @@ test('flow timeline and gantt wire subagent lanes and unified session runs', () 
     'orchSessionStrip',
     'orchSessionStripMeta',
     'legSubagentActive',
+    'viewEventGraph',
+    'evgLoopCycle',
+    'evgLoopUnrolled',
+    'evgLensAll',
+    'evgLensCritical',
+    'evgLensSuspicious',
+    'evgLensWait',
+    'evgCpInferredNote',
+    'evgRegionExpand',
+    'evgRegionCollapse',
+    'evgDrawerL2Title',
+    'evgDrawerRulesTitle',
+    'drawerJumpToEventGraph',
+    'drawerJumpToBranch',
+    'feedFlagError',
+    'feedFlagLoop',
+    'feedFlagCache',
+    'feedFlagWait',
   ]) {
     assert.ok(key in zh && key in en, `Expected ${key} in both zh and en dictionaries`)
   }
