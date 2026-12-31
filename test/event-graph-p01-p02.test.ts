@@ -34,7 +34,7 @@ function assertNoUndefined(value: unknown, p = 'root'): void {
 test('P01: codex v7 records sanitized error streak, compaction, abort/error, subagent_spawn, keeps fast path, and matches append', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-p01-codex-'))
   try {
-    assert.equal(PARSER_SCHEMA_VERSION, 7)
+    assert.equal(PARSER_SCHEMA_VERSION, 8)
     assert.equal(RETRO_THRESHOLDS.TOOL_ERROR_STREAK_WARN, 3)
     const canary = 'SECRET_CANARY_RAW_PROSE_987654'
     const lines = [
@@ -62,7 +62,7 @@ test('P01: codex v7 records sanitized error streak, compaction, abort/error, sub
     const fp = path.join(tmp, 'rollout-v7.jsonl')
     fs.writeFileSync(fp, lines.join('\n') + '\n')
     const full = await parseCodexFile(fp, statOf(fp))
-    assert.equal(full.schemaVersion, 7)
+    assert.equal(full.schemaVersion, 8)
     assert.equal(full.parseErrors, 0)
     assertNoUndefined(full.sessionEvents)
     const evs = full.sessionEvents ?? []
@@ -135,7 +135,7 @@ test('P01: pi v7 records model_change, compaction, error streak, abort, subagent
     const fp = path.join(tmp, 'pi-v7.jsonl')
     fs.writeFileSync(fp, lines.join('\n') + '\n')
     const full = await parsePiFile(fp, statOf(fp))
-    assert.equal(full.schemaVersion, 7)
+    assert.equal(full.schemaVersion, 8)
     assertNoUndefined(full.sessionEvents)
     const evs = full.sessionEvents ?? []
     assert.ok(!JSON.stringify(evs).includes(canary))
@@ -212,7 +212,7 @@ test('P01: agy v7 records sanitized streak, inferred compaction, subagent_spawn,
     ]
     fs.writeFileSync(fp, lines.join('\n') + '\n')
     const parsed = await parseAgyFile(fp, statOf(fp))
-    assert.equal(parsed.schemaVersion, 7)
+    assert.equal(parsed.schemaVersion, 8)
     assertNoUndefined(parsed.sessionEvents)
     const evs = parsed.sessionEvents ?? []
     assert.ok(!JSON.stringify(evs).includes(canary))
@@ -317,7 +317,7 @@ test('P01: legacy v6 archive loads cleanly without sessionEvents and IndexStore 
     })
     const res = await idx.refresh(14)
     assert.equal(res.fileCount, 1)
-    assert.equal(idx.getFiles()[0].schemaVersion, 7)
+    assert.equal(idx.getFiles()[0].schemaVersion, 8)
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
