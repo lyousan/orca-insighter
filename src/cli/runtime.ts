@@ -30,9 +30,9 @@ import { buildPricingStatusResponse, parsePricingOverrides, type PricingOverride
 import { queryRequests, querySessions, type SessionLinkMeta } from '../domain/requests'
 import {
   executeRetroQuery,
-  mergeWorkspacePathsWithExtra,
-  normalizeExtraRepoPaths,
+  resolveBoundedWorkspacePaths,
 } from '../worker/retro-runner'
+import { countDistinctLocalGitRepos } from '../worker/collectors/external-repos'
 import {
   buildFilteredRunsList,
   buildRunDetailResponse,
@@ -1054,16 +1054,23 @@ export class InsighterService {
       includeGraph: true,
       days: input.days,
     })) as RunGraphResponse
-    const extraRepos = normalizeExtraRepoPaths(input.extraRepoPaths)
+    const baseWsPaths: string[] = []
+    const walk = (node: TreeNodeDto) => {
+      if (node.workspacePath) baseWsPaths.push(node.workspacePath)
+      for (const ch of node.children) walk(ch)
+    }
+    walk(graph.tree)
+    const resolvedWs = await resolveBoundedWorkspacePaths({
+      baseWorkspacePaths: baseWsPaths,
+      explicitExtraRepoPaths: input.extraRepoPaths,
+      maxBasePaths: 8,
+    })
+    const distinctBaseGitRepos = resolvedWs.hasAdditionalRepos
+      ? 0
+      : await countDistinctLocalGitRepos(baseWsPaths, { maxPaths: 8 })
     let codeOutput: RunDetailResponse['codeOutput']
-    if (extraRepos.length > 0) {
-      const baseWsPaths: string[] = []
-      const walk = (node: TreeNodeDto) => {
-        if (node.workspacePath) baseWsPaths.push(node.workspacePath)
-        for (const ch of node.children) walk(ch)
-      }
-      walk(graph.tree)
-      const mergedPaths = mergeWorkspacePathsWithExtra(baseWsPaths, extraRepos, 8)
+    if (resolvedWs.hasAdditionalRepos || distinctBaseGitRepos >= 2) {
+      const mergedPaths = resolvedWs.workspacePaths
       const nowMs = Date.now()
       const endTs = graph.run.endedAt
       const measured = await this.worktreeSpace.measureWindowChanges(mergedPaths, {

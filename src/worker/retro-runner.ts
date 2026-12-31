@@ -44,7 +44,8 @@ import type {
   TreeNodeDto,
 } from '../protocol'
 import { buildSingleRunCoverage } from './link-resolver'
-import type { WorktreeSpaceCollector } from './collectors/worktree-space'
+import { discoverExternalRepoPaths } from './collectors/external-repos'
+import type { ShellRunner, WorktreeSpaceCollector } from './collectors/worktree-space'
 import type { RuntimeBindingsSnapshot } from './store/runtime-tracker'
 
 export interface RetroScopeMeta {
@@ -124,7 +125,8 @@ function defaultMakeError(message: string, code: 'invalid_params' | 'not_found')
   return err
 }
 
-const MAX_EXTRA_REPO_PATHS = 6
+export const MAX_EXTRA_REPO_PATHS = 6
+export const MAX_AUTO_DISCOVERED_REPOS = 4
 
 export function normalizeExtraRepoPaths(raw?: readonly string[]): string[] {
   if (!Array.isArray(raw) || raw.length === 0) return []
@@ -168,13 +170,63 @@ export function mergeWorkspacePathsWithExtra(
   return out
 }
 
+export interface ResolveBoundedWorkspacePathsInput {
+  baseWorkspacePaths: readonly string[]
+  explicitExtraRepoPaths?: readonly string[]
+  maxBasePaths: number
+  gitRunner?: ShellRunner
+}
+
+export interface ResolveBoundedWorkspacePathsResult {
+  workspacePaths: string[]
+  explicitExtraRepos: string[]
+  discoveredRepos: string[]
+  combinedExtraRepos: string[]
+  hasAdditionalRepos: boolean
+}
+
+export async function resolveBoundedWorkspacePaths(
+  input: ResolveBoundedWorkspacePathsInput
+): Promise<ResolveBoundedWorkspacePathsResult> {
+  const explicitExtraRepos = normalizeExtraRepoPaths(input.explicitExtraRepoPaths)
+  const remainingAutoSlots = Math.min(
+    MAX_AUTO_DISCOVERED_REPOS,
+    Math.max(0, MAX_EXTRA_REPO_PATHS - explicitExtraRepos.length)
+  )
+  const discoveredRepos =
+    remainingAutoSlots > 0
+      ? await discoverExternalRepoPaths({
+          baseWorkspacePaths: input.baseWorkspacePaths,
+          maxDiscovered: remainingAutoSlots,
+          maxBasePaths: input.maxBasePaths,
+          excludePaths: explicitExtraRepos,
+          gitRunner: input.gitRunner,
+        })
+      : []
+  const combinedExtraRepos = mergeWorkspacePathsWithExtra(
+    explicitExtraRepos,
+    discoveredRepos
+  ).slice(0, MAX_EXTRA_REPO_PATHS)
+  const workspacePaths = mergeWorkspacePathsWithExtra(
+    input.baseWorkspacePaths,
+    combinedExtraRepos,
+    input.maxBasePaths
+  )
+  return {
+    workspacePaths,
+    explicitExtraRepos,
+    discoveredRepos,
+    combinedExtraRepos,
+    hasAdditionalRepos: explicitExtraRepos.length > 0 || discoveredRepos.length > 0,
+  }
+}
+
 export async function executeRetroQuery(
   query: RetroQuery | undefined,
   deps: RetroRunnerDeps
 ): Promise<RetroReportDto> {
   const q = query ?? {}
   const extraRepos = normalizeExtraRepoPaths(q.extraRepoPaths)
-  const hasExtraRepos = extraRepos.length > 0
   const locale: 'zh' | 'en' = q.locale === 'en' ? 'en' : q.locale === 'zh' ? 'zh' : deps.defaultLocale
   const detail = q.detail === 'full' ? 'full' : 'compact'
   const maxCtxSamples = detail === 'full' ? 5 : 3
@@ -206,10 +258,16 @@ export async function executeRetroQuery(
     const matchedSids = new Set<string>()
     const metaBySid = new Map<string, SemanticMeta>()
     const wsSet = new Set<string>()
+    const nodeWorkspaceBySid = new Map<string, string>()
     const walk = (node: TreeNodeDto) => {
       if (node.workspacePath) {
         const nw = normalizeWorktreePath(node.workspacePath)
-        if (nw) wsSet.add(nw)
+        if (nw) {
+          wsSet.add(nw)
+          if (node.sessionId && !nodeWorkspaceBySid.has(node.sessionId)) {
+            nodeWorkspaceBySid.set(node.sessionId, nw)
+          }
+        }
       }
       if (node.sessionId) {
         matchedSids.add(node.sessionId)
@@ -236,7 +294,21 @@ export async function executeRetroQuery(
     const matchedFiles = dedupeSessionFilesBySession(
       allFiles.filter((f) => matchedSids.has(f.session.sessionId))
     )
+    const excludedCwdSids = new Set<string>()
     for (const f of matchedFiles) {
+      if (nodeWorkspaceBySid.has(f.session.sessionId)) {
+        excludedCwdSids.add(f.session.sessionId)
+        continue
+      }
+      if (
+        wsSet.size > 0 &&
+        graph.run.startedAt !== null &&
+        f.session.startedAt !== null &&
+        f.session.startedAt < graph.run.startedAt
+      ) {
+        excludedCwdSids.add(f.session.sessionId)
+        continue
+      }
       const nw = normalizeWorktreePath(f.session.cwd)
       if (nw) wsSet.add(nw)
     }
@@ -323,18 +395,34 @@ export async function executeRetroQuery(
       }
     }
 
-    const wsPaths = mergeWorkspacePathsWithExtra([...wsSet], extraRepos, 6)
+    const baseWsPaths = [...wsSet]
     const endTs = graph.run.endedAt
+    const resolvedWs = await resolveBoundedWorkspacePaths({
+      baseWorkspacePaths: baseWsPaths,
+      explicitExtraRepoPaths: extraRepos,
+      maxBasePaths: 6,
+    })
+    const hasAdditionalRepos = resolvedWs.hasAdditionalRepos
+    const wsPaths = resolvedWs.workspacePaths
     const codeOutput = await worktreeSpace.measureWindowChanges(wsPaths, {
       sinceMs: graph.run.startedAt,
       untilMs: endTs,
       includeUncommitted: endTs === null || nowMs - endTs <= 86_400_000,
-      attributionHint: !hasExtraRepos && wsPaths.length === 1 && !isSessionRunId(runId) ? 'exact_worktree' : 'worktree_window',
-      ...(hasExtraRepos ? { maxPaths: wsPaths.length } : {}),
+      attributionHint: !hasAdditionalRepos && wsPaths.length === 1 && !isSessionRunId(runId) ? 'exact_worktree' : 'worktree_window',
+      ...(hasAdditionalRepos ? { maxPaths: wsPaths.length } : {}),
       force: Boolean(q.force),
     })
     const contextAnalyses = await deps.sampleContexts(retroFiles, maxCtxSamples)
     const runCoverage = buildSingleRunCoverage(graph, { maxNotes: 4 })
+    const reportFiles =
+      excludedCwdSids.size > 0
+        ? retroFiles.map((f) => {
+            if (!excludedCwdSids.has(f.session.sessionId)) return f
+            const authoritativeWs = nodeWorkspaceBySid.get(f.session.sessionId) ?? null
+            if (f.session.cwd === authoritativeWs) return f
+            return { ...f, session: { ...f.session, cwd: authoritativeWs } }
+          })
+        : retroFiles
     return buildRetroReport({
       subjectType: 'run',
       subjectId: graph.run.runId,
@@ -345,7 +433,7 @@ export async function executeRetroQuery(
       workspacePaths: wsPaths,
       startedAt: graph.run.startedAt,
       endedAt: graph.run.endedAt,
-      files: retroFiles,
+      files: reportFiles,
       graph,
       linkUnit: 'dispatch',
       linkCoverage: runCoverage,
@@ -396,13 +484,20 @@ export async function executeRetroQuery(
         maxEnd = f.session.endedAt
       }
     }
-    const wsPaths = mergeWorkspacePathsWithExtra([...wsSet], extraRepos, 6)
+    const baseWsPaths = [...wsSet]
+    const resolvedWs = await resolveBoundedWorkspacePaths({
+      baseWorkspacePaths: baseWsPaths,
+      explicitExtraRepoPaths: extraRepos,
+      maxBasePaths: 6,
+    })
+    const hasAdditionalRepos = resolvedWs.hasAdditionalRepos
+    const wsPaths = resolvedWs.workspacePaths
     const codeOutput = await worktreeSpace.measureWindowChanges(wsPaths, {
       sinceMs: minStart,
       untilMs: maxEnd,
       includeUncommitted: maxEnd === null || nowMs - maxEnd <= 86_400_000,
       attributionHint: 'worktree_window',
-      ...(hasExtraRepos ? { maxPaths: wsPaths.length } : {}),
+      ...(hasAdditionalRepos ? { maxPaths: wsPaths.length } : {}),
       force: Boolean(q.force),
     })
     const contextAnalyses = await deps.sampleContexts(matchedFiles, maxCtxSamples)
@@ -490,13 +585,19 @@ export async function executeRetroQuery(
       : scopeMeta.scope === 'project' && scopeMeta.projectRootPaths.length > 0
         ? scopeMeta.projectRootPaths.slice(0, 6)
         : [...wsSet].slice(0, 6)
-  const wsPaths = mergeWorkspacePathsWithExtra(baseWsPaths, extraRepos, 6)
+  const resolvedWs = await resolveBoundedWorkspacePaths({
+    baseWorkspacePaths: baseWsPaths,
+    explicitExtraRepoPaths: extraRepos,
+    maxBasePaths: 6,
+  })
+  const hasAdditionalRepos = resolvedWs.hasAdditionalRepos
+  const wsPaths = resolvedWs.workspacePaths
   const codeOutput = await worktreeSpace.measureWindowChanges(wsPaths, {
     sinceMs: win.sinceMs,
     untilMs: win.untilMs,
     includeUncommitted: nowMs - winEnd <= 86_400_000,
-    attributionHint: !hasExtraRepos && scopeMeta.scope === 'workspace' && wsPaths.length === 1 ? 'exact_worktree' : 'worktree_window',
-    ...(hasExtraRepos ? { maxPaths: wsPaths.length } : {}),
+    attributionHint: !hasAdditionalRepos && scopeMeta.scope === 'workspace' && wsPaths.length === 1 ? 'exact_worktree' : 'worktree_window',
+    ...(hasAdditionalRepos ? { maxPaths: wsPaths.length } : {}),
     force: Boolean(q.force),
   })
   const contextAnalyses = await deps.sampleContexts(filteredFiles, maxCtxSamples)
