@@ -89,7 +89,7 @@ import { defaultGlobalDataDir, GlobalArchiveStore } from '../worker/store/global
 import { IndexStore, type IndexRoots } from '../worker/store/index-store'
 import { RuntimeTracker } from '../worker/store/runtime-tracker'
 
-const VERSION = '0.8.1'
+const VERSION = '0.9.0'
 const PLUGIN_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const DEFAULT_HISTORY_DAYS = 14
 const DEFAULT_REFRESH_TTL_MS = 15_000
