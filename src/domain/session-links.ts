@@ -208,7 +208,7 @@ export function resolveSessionLinks(input: ResolveSessionLinksInput): ResolvedSe
 
   // Build session lookup once across all runs to avoid O(R * N) rebuilds
   const sharedLookup = buildSessionLookup(input.files)
-  const buildOpts = { lookup: sharedLookup, pricing: input.pricing }
+  const buildOpts = { lookup: sharedLookup, pricing: input.pricing, skipEventGraph: true }
 
   for (const snap of sortedSnapshots) {
     const graph =

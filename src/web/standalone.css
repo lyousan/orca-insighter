@@ -606,23 +606,18 @@ html[data-surface="standalone"] #overview-cards .ov-card[data-card-id="time"] {
 }
 
 html[data-surface="standalone"] #overview-cards .ov-card[data-card-id="activity"] {
-  grid-column: span 7;
+  grid-column: span 12;
   order: 3;
-}
-
-html[data-surface="standalone"] #overview-cards .ov-card[data-card-id="rankings"] {
-  grid-column: span 5;
-  order: 4;
 }
 
 html[data-surface="standalone"] #overview-cards .ov-card[data-card-id="invocations"] {
   grid-column: span 12;
-  order: 5;
+  order: 4;
 }
 
 html[data-surface="standalone"] #overview-cards .ov-card[data-card-id="space"] {
   grid-column: span 12;
-  order: 6;
+  order: 5;
 }
 
 html[data-surface="standalone"] #card-invocations .inv-grid {
@@ -663,7 +658,7 @@ html[data-surface="standalone"] #overview-cards .ov-card[data-card-id="time"] .s
   padding: 7px 9px;
 }
 
-html[data-surface="standalone"] #overview-cards .ov-card[data-card-id="rankings"] .rank-list {
+html[data-surface="standalone"] #overview-cards .ov-card[data-card-id="activity"] .rank-list {
   gap: 7px;
 }
 
@@ -884,12 +879,6 @@ html[data-surface="standalone"] .branch-live-bar {
   font-size: 11.5px;
 }
 
-html[data-surface="standalone"] .branch-flow-toggle {
-  height: 25px;
-  padding: 0 9px;
-  font-size: 11px;
-}
-
 html[data-surface="standalone"] .branch-ticker-head {
   padding: 6px 11px;
   font-size: 11px;
@@ -1091,10 +1080,6 @@ html[data-surface="standalone"] #view-settings .diag-grid {
   gap: 8px;
 }
 
-html[data-surface="standalone"] #view-settings #guide-card {
-  grid-column: 1 / -1;
-}
-
 html[data-surface="standalone"] #view-settings .guide-prompt-pre {
   max-height: 340px;
   font-size: 11.5px;
@@ -1133,7 +1118,6 @@ html[data-surface="standalone"] #view-settings .about-list {
   html[data-surface="standalone"] #overview-cards .ov-card[data-card-id="tokens"],
   html[data-surface="standalone"] #overview-cards .ov-card[data-card-id="time"],
   html[data-surface="standalone"] #overview-cards .ov-card[data-card-id="activity"],
-  html[data-surface="standalone"] #overview-cards .ov-card[data-card-id="rankings"],
   html[data-surface="standalone"] #overview-cards .ov-card[data-card-id="invocations"],
   html[data-surface="standalone"] #overview-cards .ov-card[data-card-id="space"] {
     grid-column: span 12;

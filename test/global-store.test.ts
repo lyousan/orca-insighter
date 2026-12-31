@@ -107,6 +107,22 @@ test('GlobalArchiveStore persists gzipped archive and registry, retains removed 
     assert.equal(stats.archivedRequests, 5)
     assert.equal(stats.missingWorkspaceCount, 1)
     assert.equal(stats.missingWorkspaceSessions, 1)
+
+    // Persist and load run-snapshots.v1.json.gz, included in cacheBytes and removed on cleanup('all')
+    store2.saveRunSnapshots({ version: 1, entries: [{ runId: 'r1', updatedAt: '2026-12-30T10:00:00Z' }] })
+    await store2.flushNow()
+    assert.ok(fs.existsSync(path.join(dataDir, 'run-snapshots.v1.json.gz')))
+    const loadedSnaps = await store2.loadRunSnapshots()
+    assert.deepEqual(loadedSnaps, { version: 1, entries: [{ runId: 'r1', updatedAt: '2026-12-30T10:00:00Z' }] })
+    const statsWithSnaps = await store2.getStats({
+      globalStorageEnabled: true,
+      cleanupOnRemove: false,
+      cacheBytes: 512,
+      liveWorkspacePaths: new Set([liveWs]),
+    })
+    assert.ok(statsWithSnaps.cacheBytes > 512)
+    await store2.cleanup('all', { liveWorkspacePaths: new Set([liveWs]) })
+    assert.equal(fs.existsSync(path.join(dataDir, 'run-snapshots.v1.json.gz')), false)
     store2.dispose()
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })

@@ -167,6 +167,13 @@ async function discoverGeneric(
   })
 }
 
+function hasCarry(prev: ParsedSessionFile | undefined): boolean {
+  if (!prev) return false
+  if (prev.provider === 'codex') return Boolean(prev.codexCarry)
+  if (prev.provider === 'pi') return Boolean(prev.piCarry)
+  return Boolean(prev.agyCarry)
+}
+
 export class IndexStore {
   private readonly roots: IndexRoots
   private readonly entries = new Map<string, ParsedSessionFile>()
@@ -302,6 +309,20 @@ export class IndexStore {
     return parseErrors
   }
 
+  seedFromArchive(files: readonly ParsedSessionFile[]): number {
+    let seeded = 0
+    for (const f of files) {
+      if ((f.schemaVersion ?? 1) !== PARSER_SCHEMA_VERSION) continue
+      if (this.entries.has(f.filePath)) continue
+      this.entries.set(f.filePath, f)
+      seeded++
+    }
+    if (seeded > 0) {
+      this.filesCache = null
+    }
+    return seeded
+  }
+
   getFiles(): readonly ParsedSessionFile[] {
     if (!this.filesCache) {
       this.filesCache = [...this.entries.values()]
@@ -423,10 +444,10 @@ export class IndexStore {
         continue
       }
       const isAppend = Boolean(
-        prev &&
-          (prev.schemaVersion ?? 1) === PARSER_SCHEMA_VERSION &&
-          ((file.size > prev.size && file.size >= prev.byteOffset) ||
-            (file.provider === 'agy' && sameFile && !sameAgyDb && file.size >= prev.byteOffset))
+        hasCarry(prev) &&
+          (prev!.schemaVersion ?? 1) === PARSER_SCHEMA_VERSION &&
+          ((file.size > prev!.size && file.size >= prev!.byteOffset) ||
+            (file.provider === 'agy' && sameFile && !sameAgyDb && file.size >= prev!.byteOffset))
       )
       toParse.push({ file, prev, isAppend, dbVer })
     }
@@ -573,10 +594,10 @@ export class IndexStore {
       }
 
       const isAppend = Boolean(
-        prev &&
-          (prev.schemaVersion ?? 1) === PARSER_SCHEMA_VERSION &&
-          ((st.size > prev.size && st.size >= prev.byteOffset) ||
-            (provider === 'agy' && sameFile && !sameAgyDb && st.size >= prev.byteOffset))
+        hasCarry(prev) &&
+          (prev!.schemaVersion ?? 1) === PARSER_SCHEMA_VERSION &&
+          ((st.size > prev!.size && st.size >= prev!.byteOffset) ||
+            (provider === 'agy' && sameFile && !sameAgyDb && st.size >= prev!.byteOffset))
       )
       try {
         let next: ParsedSessionFile

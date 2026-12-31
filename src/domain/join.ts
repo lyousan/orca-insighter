@@ -1450,6 +1450,7 @@ export function mergeRunSummaries(
 export interface BuildRunGraphOptions {
   pricing?: PricingEvalContext
   lookup?: SessionLookup
+  skipEventGraph?: boolean
 }
 
 export function buildRunGraph(
@@ -3094,7 +3095,9 @@ export function buildRunGraph(
     flowEvents: liveEnrich.flowEvents,
     liveSummary: liveEnrich.liveSummary,
   }
-  runGraphOut.eventGraph = buildEventGraph({ graph: runGraphOut, files, snapshot, nowMs })
+  if (!opts?.skipEventGraph) {
+    runGraphOut.eventGraph = buildEventGraph({ graph: runGraphOut, files, snapshot, nowMs })
+  }
   return runGraphOut
 }
 
@@ -3593,13 +3596,11 @@ function enrichGraphLiveAndFlow(
   }
 
   const aggList = [...pairAgg.values()].sort((a, b) => b.latestAt - a.latestAt)
-  const topRecentKeys = new Set(aggList.slice(0, 2).map((e) => `${e.from}=>${e.to}`))
 
   for (const item of aggList) {
     const targetNode = nodeById.get(item.to)
     const isActive =
-      topRecentKeys.has(`${item.from}=>${item.to}`) ||
-      nowMs - item.latestAt <= ACTIVE_HANDOFF_RECENCY_MS ||
+      (nowMs >= item.latestAt && nowMs - item.latestAt <= ACTIVE_HANDOFF_RECENCY_MS) ||
       targetNode?.liveState === 'working'
     edges.push({
       from: item.from,

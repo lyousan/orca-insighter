@@ -199,7 +199,7 @@ export async function executeRetroQuery(
       !q.force &&
       !isSessionRunId(runId) &&
       validConfs.length === 0 &&
-      Boolean(deps.siblingRunGraphs?.get(runId))
+      Boolean(deps.siblingRunGraphs?.get(runId)?.eventGraph)
     const graph = canReuseGraph
       ? deps.siblingRunGraphs!.get(runId)!
       : await deps.getRunGraph(runId, confFilter, Boolean(q.force))

@@ -145,10 +145,25 @@ test('overview cards default rankings before space with drag handles, persistenc
   const ovEnd = html.indexOf('<div class="footer num">', ovStart)
   const ovSlice = html.slice(ovStart, ovEnd)
   const cardIds = [...ovSlice.matchAll(/data-card-id="([^"]+)"/g)].map((m) => m[1])
-  assert.deepEqual(cardIds, ['tokens', 'activity', 'rankings', 'time', 'invocations', 'space'])
+  assert.deepEqual(cardIds, ['tokens', 'activity', 'time', 'invocations', 'space'])
   const handleCount = (ovSlice.match(/class="card-drag-handle"/g) || []).length
-  assert.equal(handleCount, 6)
+  assert.equal(handleCount, 5)
   assert.ok(html.includes('ui:overviewCardOrder'), 'Expected overview card order persistence key')
+  assert.ok(
+    /class="flow-card-tab active"[^>]*data-ovtab="activity"/.test(ovSlice),
+    'Expected activity tab to be active by default in merged overview card'
+  )
+  assert.ok(ovSlice.includes('data-ovtab="rankings"'), 'Expected rankings tab inside merged overview card')
+  assert.ok(ovSlice.includes('id="ov-panel-activity"') && ovSlice.includes('id="ov-panel-rankings"'), 'Expected both overview tab panels')
+  const actCardStart = ovSlice.indexOf('data-card-id="activity"')
+  const timeCardStart = ovSlice.indexOf('data-card-id="time"')
+  const mergedCardHtml = ovSlice.slice(actCardStart, timeCardStart)
+  assert.ok(mergedCardHtml.includes('id="rank-list"'), 'Expected #rank-list inside merged activity card')
+  assert.ok(!ovSlice.includes('data-card-id="rankings"'), 'Expected separate rankings card to be removed')
+  assert.ok(
+    /\.flow-card-tabs\.ov-card-tabs\s*\{[^}]*border-bottom:\s*0/.test(html),
+    'Expected .flow-card-tabs.ov-card-tabs to override .flow-card-tabs border-bottom to avoid double line'
+  )
 
   assert.ok(html.includes('reqLblRate'), 'Expected reqLblRate in request card rendering')
   assert.ok(html.includes('function fmtTokenRate('), 'Expected fmtTokenRate helper')
@@ -666,6 +681,10 @@ test('panel inline script parses cleanly, removes legacy preset/bodapi symbols, 
   const retroCardHtml = html.slice(retroCardStart, retroCardEnd)
   assert.ok(retroCardHtml.includes('id="flow-retro-findings"'), 'Expected findings inside #flow-retro-card')
   assert.ok(!retroCardHtml.includes('id="flow-retro-dim-tabs"'), 'Expected #flow-retro-card to be pure diagnostics')
+  const retroOpenTag = html.slice(html.lastIndexOf('<div', retroCardStart), html.indexOf('>', retroCardStart) + 1)
+  assert.ok(!retroOpenTag.includes('hidden'), 'Expected #flow-retro-card not to start hidden (prevents layout shift)')
+  assert.ok(retroOpenTag.includes('is-loading'), 'Expected #flow-retro-card to start with is-loading placeholder')
+  assert.ok(retroCardHtml.includes('flow-retro-skel-summary') && retroCardHtml.includes('flow-retro-skel-badge'), 'Expected skeleton spans inside #flow-retro-card')
 
   const flowStart = html.indexOf('id="view-flow"')
   const flowEnd = html.indexOf('id="view-requests"', flowStart)
@@ -748,23 +767,36 @@ test('diagnostics unify severity labels into calm 提醒/Notice and standalone b
     'liveWaiting',
     'liveParked',
     'liveDone',
-    'branchFlowToggle',
     'branchTickerTitle',
     'legHandoff',
     'flowTabChart',
     'flowTabBreakdown',
     'branchCamFocus',
     'branchCamOverview',
+    'evgCamFocus',
+    'evgCamOverview',
+    'flowRetroLoading',
+    'ovInsightsTabAria',
     'branchFoldAll',
     'branchExpandAll',
   ]) {
     assert.ok(key in zh && key in en, `Expected new i18n key ${key} in zh and en`)
   }
+  for (const removedKey of [
+    'evgHudFit',
+    'evgHud100',
+    'evgHudFlow',
+    'evgHudFlowTitle',
+    'branchFlowToggle',
+    'branchFlowToggleCount',
+    'branchFlowToggleTitle',
+  ]) {
+    assert.ok(!(removedKey in zh) && !(removedKey in en), `Expected removed i18n key ${removedKey} absent from zh and en`)
+  }
   for (const sym of [
     'id="card-invocations"',
     'function renderInvocations(',
     'id="branch-live-bar"',
-    'id="btn-branch-flow"',
     'id="branch-flow-ticker"',
     'function renderBranchLiveBar(',
     'function renderBranchFlowTicker(',
@@ -775,12 +807,21 @@ test('diagnostics unify severity labels into calm 提醒/Notice and standalone b
     'branch-flow-packet',
     'animateMotion',
     "branchCameraMode: 'focus'",
+    "evgCameraMode: 'focus'",
     'function findBranchFocusTargets(',
     'function focusCurrentBranch(',
     'function syncBranchToolbarButtons(',
+    'function findEvgFocusTargets(',
+    'function focusCurrentEvg(',
+    'function syncEvgToolbarButtons(',
+    'function renderFlowRetroSkeleton(',
   ]) {
     assert.ok(html.includes(sym), `Expected ${sym} in src/panel/index.html`)
   }
+  assert.ok(!html.includes('id="btn-branch-flow"'), 'Expected #btn-branch-flow toggle to be removed')
+  assert.ok(!html.includes('id="btn-evg-100"'), 'Expected #btn-evg-100 button to be removed')
+  assert.ok(!html.includes('branchShowFlow'), 'Expected branchShowFlow flag to be removed')
+  assert.ok(!html.includes('evgShowFlow'), 'Expected evgShowFlow flag to be removed')
   assert.ok(!html.includes('branch-flow-path'), 'Expected extra curved branch-flow-path arcs to be removed')
   assert.ok(!html.includes('branch-flow-badge'), 'Expected floating branch-flow-badge overlays to be removed')
 
@@ -814,6 +855,7 @@ test('diagnostics unify severity labels into calm 提醒/Notice and standalone b
   assert.ok(renderBranchStart >= 0 && renderBranchEnd > renderBranchStart, 'Expected renderTreeBranch function bounds')
   const renderBranchBody = html.slice(renderBranchStart, renderBranchEnd)
   assert.ok(!renderBranchBody.includes('showTmTooltip('), 'Expected renderTreeBranch not to show hover floating tooltips')
+  assert.ok(!renderBranchBody.includes("createFlowPacketEl(rec.motion, 'idle'"), 'Expected renderTreeBranch not to fall back to ambient idle historical dots')
   const blankClickMatch = renderBranchBody.match(/vp\.addEventListener\('click',[\s\S]*?\n        \}\)/)
   assert.ok(blankClickMatch, 'Expected blank-canvas click handler in renderTreeBranch')
   assert.ok(blankClickMatch![0].includes('state.selectedNodeId = null'), 'Expected blank-canvas click to clear selectedNodeId')
@@ -827,4 +869,25 @@ test('diagnostics unify severity labels into calm 提醒/Notice and standalone b
   assert.ok(!expandBtnMatch![0].includes('depth >= 1'), 'Expected fold-all to collapse all parent nodes symmetrically')
   assert.ok(html.includes('focusCurrentBranch({ expand: false })'), 'Expected passive camera update not to undo manual collapse')
   assert.ok(html.includes('focusCurrentBranch({ expand: true })'), 'Expected explicit Current trigger to expand ancestors')
+
+  // Settings card order: plugin settings, skill mcp, API pricing, runtime status, cleanup, about
+  const setStart = html.indexOf('id="view-settings"')
+  const setEnd = html.indexOf('</section>', setStart)
+  assert.ok(setStart >= 0 && setEnd > setStart, 'Expected #view-settings section')
+  const setSlice = html.slice(setStart, setEnd)
+  const cardTitleOrder = [
+    'settingsTitle',
+    'guideTitle',
+    'pricingCardTitle',
+    'diagTitle',
+    'storageCardTitle',
+    'aboutTitle',
+  ]
+  const indices = cardTitleOrder.map((k) => setSlice.indexOf(`data-i18n="${k}"`))
+  for (let i = 0; i < indices.length; i++) {
+    assert.ok(indices[i] >= 0, `Expected ${cardTitleOrder[i]} inside #view-settings`)
+    if (i > 0) {
+      assert.ok(indices[i] > indices[i - 1], `Expected ${cardTitleOrder[i]} after ${cardTitleOrder[i - 1]} in #view-settings`)
+    }
+  }
 })

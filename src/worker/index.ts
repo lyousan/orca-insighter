@@ -50,6 +50,7 @@ import type {
   ProjectOptionDto,
   RunsListResponse,
   SessionContextBreakdownResponse,
+  SessionsListResponse,
   StatusResponse,
   StorageCleanupMode,
   StorageCleanupResult,
@@ -191,6 +192,10 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
   let lastAgentFallbackAt = 0
   let liveStatusRev = 0
   let archiveRev = 0
+  let linkRev = 0
+  let lastSavedSnapshotVer = 0
+  let disposed = false
+  let linkNotifyPromise: Promise<unknown> | null = null
   let globalStorageEnabled = true
   let cleanupOnRemove = false
   let hasSeenProjectList = false
@@ -229,6 +234,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
   const lineageRunWorkspaces = new Map<string, string[]>()
   const overviewCache = new Map<string, OverviewResponse>()
   const activityCache = new Map<string, TokenActivityResponse>()
+  const sessionsCache = new Map<string, SessionsListResponse>()
   const sessionCtxCache = new Map<string, SessionContextBreakdownResponse>()
   let allWorkspaces: CatalogWorkspaceEntry[] = []
   let allWorktrees: RawWorktreeInfo[] = []
@@ -298,6 +304,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       archiveRev++
       overviewCache.clear()
       activityCache.clear()
+      sessionsCache.clear()
       store.markRequestsReset()
     }
     const parsedOv = parsePricingOverrides(pricingOverridesJson)
@@ -307,12 +314,14 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       pricingRev++
       overviewCache.clear()
       activityCache.clear()
+      sessionsCache.clear()
       store.markRequestsReset()
     }
     if (historyDays !== prevDays) {
       desiredIndexDays = Math.max(desiredIndexDays, historyDays)
       overviewCache.clear()
       activityCache.clear()
+      sessionsCache.clear()
       store.markRequestsReset()
     }
     if (spaceTimer && spacePollIntervalSec !== prevPollSec) {
@@ -923,6 +932,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         schedulePersistSpaceHistory()
         overviewCache.clear()
         activityCache.clear()
+        sessionsCache.clear()
         store.markRequestsReset()
       }
     }
@@ -1044,13 +1054,26 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     return promise
   }
 
+  function persistCompletedRunSnapshotsIfChanged(): void {
+    if (!globalStorageEnabled) return
+    if (cli.snapshotCacheVersion === lastSavedSnapshotVer) return
+    lastSavedSnapshotVer = cli.snapshotCacheVersion
+    globalArchive.saveRunSnapshots(cli.exportCompletedSnapshots())
+  }
+
   async function resolveWorkerSessionLinks(force = false) {
+    const prevLinkRev = linkResolver.revision
     const resolved = await linkResolver.resolve({
       files: getEffectiveFiles(),
       bindings: tracker.snapshot(),
       pricing: getPricingEvalContext(),
       force,
     })
+    if (linkResolver.revision !== prevLinkRev) {
+      linkRev++
+      sessionsCache.clear()
+    }
+    persistCompletedRunSnapshotsIfChanged()
     sessionLinks.clear()
     for (const [sid, meta] of resolved.links.entries()) {
       sessionLinks.set(sid, meta)
@@ -1076,6 +1099,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
           if (res.changed) {
             overviewCache.clear()
             activityCache.clear()
+            sessionsCache.clear()
             await updateStatusBar()
             notifyPanels('scan', { requestsChanged: res.requestsChanged })
           }
@@ -1243,7 +1267,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
   }
 
   function notifyPanels(
-    reason: 'scan' | 'workspace' | 'settings' | 'space' | 'watch' | 'agent',
+    reason: 'scan' | 'workspace' | 'settings' | 'space' | 'watch' | 'agent' | 'links',
     opts?: { requestsChanged?: boolean }
   ): void {
     const payload = {
@@ -1251,7 +1275,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       timestamp: Date.now(),
       statusBarText: lastStatusText,
       revision: store.requestsRevision,
-      requestsChanged: opts?.requestsChanged ?? reason !== 'space',
+      requestsChanged: opts?.requestsChanged ?? (reason !== 'space' && reason !== 'links'),
     }
     orca.panels.post('insight.updated', payload)
     emitWebEvent('insight.updated', payload)
@@ -1265,6 +1289,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     }
     overviewCache.clear()
     activityCache.clear()
+    sessionsCache.clear()
     scheduleThrottledStatusBarUpdate()
     notifyPanels(reason, { requestsChanged: res.requestsChanged })
     return res
@@ -1292,6 +1317,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     if (changed) {
       overviewCache.clear()
       activityCache.clear()
+      sessionsCache.clear()
       clearStatusBarThrottleTimer()
       await updateStatusBar()
       notifyPanels(reason, { requestsChanged })
@@ -1392,6 +1418,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
           archiveRev++
           overviewCache.clear()
           activityCache.clear()
+          sessionsCache.clear()
           store.markRequestsReset()
         } else {
           globalArchive.markWorkspaceRemoved(removedPath)
@@ -1654,6 +1681,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         pricingRev++
         overviewCache.clear()
         activityCache.clear()
+        sessionsCache.clear()
         store.markRequestsReset()
         await persistPricingCache()
         await updateStatusBar()
@@ -1741,7 +1769,9 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       archiveRev++
       overviewCache.clear()
       activityCache.clear()
+      sessionsCache.clear()
       linkResolver.invalidate()
+      lastSavedSnapshotVer = cli.snapshotCacheVersion
       store.markRequestsReset()
       await updateStatusBar()
       notifyPanels('settings', { requestsChanged: true })
@@ -1875,7 +1905,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
           })
         },
         sampleContexts: (files, maxCount) =>
-          sampleTopSessionContexts(files, maxCount, sessionCtxCache, 20),
+          sampleTopSessionContexts(files, maxCount, sessionCtxCache, 30),
       })
     }),
     handlePanel('insight.requests', async (input) => {
@@ -1917,19 +1947,88 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         await ensureHistoryForRange(input.dateRange, input.dateRange === 'all' ? 200 : 500)
       }
       const scopeMeta = resolveScopeMeta(input)
-      const resolvedLinks = await resolveWorkerSessionLinks(false)
-      return querySessions(getEffectiveFiles(), input, {
-        historyDays,
-        activeWorkspacePath,
-        selectedWorkspacePath: scopeMeta.selectedWorkspacePath,
-        projectRootPaths: scopeMeta.projectRootPaths,
-        excludeRootPaths: scopeMeta.excludeRootPaths,
-        childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
-        sessionLinks: resolvedLinks.links,
-        linkCoverage: resolvedLinks.coverage,
-        sessionLiveStatuses: tracker.snapshot().latestStatusBySession,
-        pricing: getPricingEvalContext(),
-      })
+      const effFiles = getEffectiveFiles()
+      const trackerSnap = tracker.snapshot()
+      const hasConfFilter =
+        (Array.isArray(input?.confidences) && input.confidences.length > 0) ||
+        Boolean(input?.confidence && input.confidence !== 'all')
+      const timeBucket = Math.floor(Date.now() / 30_000)
+      const cacheKey = `${store.revision}|${archiveRev}|${liveStatusRev}|${pricingRev}|${pricingCatalog.revision}|${linkRev}|${timeBucket}|${historyDays}|${store.indexedDays}|${scopeMeta.scope}|${scopeMeta.selectedProjectId ?? ''}|${scopeMeta.selectedWorkspacePath ?? ''}|${scopeMeta.projectRootPaths.length}|${activeWorkspacePath ?? ''}|${JSON.stringify(input ?? {})}`
+      const cached = sessionsCache.get(cacheKey)
+      if (cached) {
+        sessionsCache.delete(cacheKey)
+        sessionsCache.set(cacheKey, cached)
+        return cached
+      }
+
+      const buildSessionsResponse = (
+        links: ReadonlyMap<string, SessionLinkMeta>,
+        coverage?: ReturnType<typeof linkResolver.getCachedLinks> extends never ? never : Parameters<typeof querySessions>[2]['linkCoverage']
+      ): SessionsListResponse =>
+        querySessions(effFiles, input, {
+          historyDays,
+          activeWorkspacePath,
+          selectedWorkspacePath: scopeMeta.selectedWorkspacePath,
+          projectRootPaths: scopeMeta.projectRootPaths,
+          excludeRootPaths: scopeMeta.excludeRootPaths,
+          childWorktreePaths: scopeMeta.childWorktrees.map((c) => c.path),
+          sessionLinks: links,
+          linkCoverage: coverage,
+          sessionLiveStatuses: trackerSnap.latestStatusBySession,
+          pricing: getPricingEvalContext(),
+        })
+
+      if (hasConfFilter || linkResolver.hasFreshCache(effFiles, trackerSnap)) {
+        const resolvedLinks = await resolveWorkerSessionLinks(false)
+        const res = buildSessionsResponse(resolvedLinks.links, resolvedLinks.coverage)
+        sessionsCache.set(cacheKey, res)
+        while (sessionsCache.size > 8) {
+          const oldest = sessionsCache.keys().next().value
+          if (oldest === undefined) break
+          sessionsCache.delete(oldest)
+        }
+        return res
+      }
+
+      const resolvePromise = resolveWorkerSessionLinks(false)
+      let timeoutTimer: ReturnType<typeof setTimeout> | null = null
+      const resolvedInBudget = await Promise.race([
+        resolvePromise.then((resolved) => ({ ok: true as const, resolved })),
+        new Promise<{ ok: false }>((resolve) => {
+          timeoutTimer = setTimeout(() => resolve({ ok: false }), 150)
+          if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref()
+        }),
+      ])
+      if (timeoutTimer) clearTimeout(timeoutTimer)
+
+      if (resolvedInBudget.ok) {
+        const res = buildSessionsResponse(
+          resolvedInBudget.resolved.links,
+          resolvedInBudget.resolved.coverage
+        )
+        sessionsCache.set(cacheKey, res)
+        while (sessionsCache.size > 8) {
+          const oldest = sessionsCache.keys().next().value
+          if (oldest === undefined) break
+          sessionsCache.delete(oldest)
+        }
+        return res
+      }
+
+      if (linkNotifyPromise !== resolvePromise) {
+        linkNotifyPromise = resolvePromise
+        void resolvePromise
+          .then(() => {
+            if (!disposed) notifyPanels('links', { requestsChanged: false })
+          })
+          .catch(() => {
+            // Non-fatal background link resolution failure
+          })
+          .finally(() => {
+            if (linkNotifyPromise === resolvePromise) linkNotifyPromise = null
+          })
+      }
+      return buildSessionsResponse(linkResolver.getCachedLinks())
     }),
     handlePanel('insight.sessionContext', async (input) => {
       if (!input || typeof input.sessionId !== 'string' || !input.sessionId) {
@@ -1961,7 +2060,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       }
       const res = await analyzeSessionContext(file)
       sessionCtxCache.set(cacheKey, res)
-      while (sessionCtxCache.size > 20) {
+      while (sessionCtxCache.size > 30) {
         const oldest = sessionCtxCache.keys().next().value
         if (oldest === undefined) break
         sessionCtxCache.delete(oldest)
@@ -1990,6 +2089,11 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     await probeAgySqliteMode()
     await readSettings()
     await globalArchive.load()
+    if (globalStorageEnabled) {
+      store.seedFromArchive(globalArchive.getArchivedFiles())
+      const savedSnaps = await globalArchive.loadRunSnapshots()
+      if (savedSnaps) cli.importCompletedSnapshots(savedSnaps)
+    }
     try {
       const savedBindings = await orca.storage.get(BINDINGS_STORAGE_KEY)
       if (savedBindings) tracker.importPersistedBindings(savedBindings)
@@ -2007,6 +2111,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       if (savedPricing && pricingCatalog.importCache(savedPricing)) {
         pricingRev++
         overviewCache.clear()
+        sessionsCache.clear()
         store.markRequestsReset()
       }
     } catch {
@@ -2022,6 +2127,15 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       }
     }
     await runRefresh(false, 'scan')
+    if (!options?.disableTimer && !disposed) {
+      void resolveWorkerSessionLinks(false)
+        .then(() => {
+          if (!disposed) notifyPanels('links', { requestsChanged: false })
+        })
+        .catch(() => {
+          // Non-fatal background link warmup error
+        })
+    }
     if (pricingSyncEnabled && pricingAutoSync) {
       void pricingCatalog
         .sync({ force: false, autoSync: pricingAutoSync })
@@ -2030,6 +2144,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
           pricingRev++
           overviewCache.clear()
           activityCache.clear()
+          sessionsCache.clear()
           store.markRequestsReset()
           await persistPricingCache()
           await updateStatusBar()
@@ -2062,6 +2177,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
 
   return {
     async dispose() {
+      disposed = true
       logWatcher.dispose()
       globalArchive.dispose()
       webEventListeners.clear()

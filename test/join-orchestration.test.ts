@@ -1658,3 +1658,120 @@ test('join links Codex workers via recorded_orca_session_id, strips worktreeId p
   assert.ok(summaries[0].workspacePaths.includes('/workspace/bodapi/w2-fallback'))
   assert.ok(summaries[0].workspacePaths.includes('/workspace/bodapi/w2-resource'))
 })
+
+test('handoff/message edges are active only for real-time recency or working target, and skipEventGraph omits eventGraph', () => {
+  const now = 1_700_000_600_000
+  const oldRoot = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'hist_root',
+    session: {
+      provider: 'agy',
+      sessionId: 'hist_root',
+      parentSessionId: null,
+      cwd: '/workspace/hist',
+      branch: 'main',
+      models: ['gemini-2.5-pro'],
+      contextWindow: 200_000,
+      peakContextUsed: 10_000,
+      transcriptBytes: 500,
+      artifactsBytes: 0,
+      startedAt: now - 600_000,
+      endedAt: now - 500_000,
+      subagentRoles: { hist_child: 'hist-worker' },
+    },
+    flowEvents: [
+      { ts: now - 520_000, targetName: 'hist-worker', kind: 'handoff', summary: 'old handoff' },
+    ],
+  })
+  const oldChild = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'hist_child',
+    session: {
+      provider: 'agy',
+      sessionId: 'hist_child',
+      parentSessionId: 'hist_root',
+      cwd: '/workspace/hist',
+      branch: 'main',
+      models: ['gemini-2.5-pro'],
+      contextWindow: 200_000,
+      peakContextUsed: 10_000,
+      transcriptBytes: 500,
+      artifactsBytes: 0,
+      startedAt: now - 520_000,
+      endedAt: now - 480_000,
+      lastStatus: 'completed',
+      agentRole: 'hist-worker',
+    },
+  })
+  const histGraph = buildSessionSubagentGraph('hist_root', [oldRoot, oldChild], new RuntimeTracker().snapshot(), 'all', now)
+  assert.ok(histGraph)
+  const histEdge = histGraph!.edges.find((e) => e.type === 'handoff')
+  assert.ok(histEdge, 'expected historical handoff edge')
+  assert.equal(histEdge!.active, false, 'historical completed handoff older than 90s must not be active')
+
+  const liveRoot = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'live_root',
+    session: {
+      provider: 'agy',
+      sessionId: 'live_root',
+      parentSessionId: null,
+      cwd: '/workspace/live',
+      branch: 'main',
+      models: ['gemini-2.5-pro'],
+      contextWindow: 200_000,
+      peakContextUsed: 10_000,
+      transcriptBytes: 500,
+      artifactsBytes: 0,
+      startedAt: now - 60_000,
+      endedAt: now - 5_000,
+      subagentRoles: { live_child: 'live-worker' },
+    },
+    flowEvents: [
+      { ts: now - 15_000, targetName: 'live-worker', kind: 'handoff', summary: 'recent handoff' },
+    ],
+  })
+  const liveChild = makeSessionFile({
+    provider: 'agy',
+    sessionId: 'live_child',
+    session: {
+      provider: 'agy',
+      sessionId: 'live_child',
+      parentSessionId: 'live_root',
+      cwd: '/workspace/live',
+      branch: 'main',
+      models: ['gemini-2.5-pro'],
+      contextWindow: 200_000,
+      peakContextUsed: 10_000,
+      transcriptBytes: 500,
+      artifactsBytes: 0,
+      startedAt: now - 15_000,
+      endedAt: now - 2_000,
+      lastStatus: 'completed',
+      agentRole: 'live-worker',
+    },
+  })
+  const liveGraph = buildSessionSubagentGraph('live_root', [liveRoot, liveChild], new RuntimeTracker().snapshot(), 'all', now)
+  assert.ok(liveGraph)
+  const liveEdge = liveGraph!.edges.find((e) => e.type === 'handoff')
+  assert.ok(liveEdge, 'expected live handoff edge')
+  assert.equal(liveEdge!.active, true, 'recent handoff within 90s must be active')
+
+  const runSnap = {
+    run: { id: 'run_skip_eg', objective: 'Skip event graph', created_at: now - 60_000 },
+    tasks: [{ id: 't1', run_id: 'run_skip_eg', task_title: 'T1', status: 'completed', created_at: now - 60_000 }],
+    workers: [{ dispatchId: 'ctx_1', taskId: 't1', runId: 'run_skip_eg', workerState: 'succeeded' }],
+    dispatchesByTask: new Map([
+      ['t1', { id: 'ctx_1', task_id: 't1', run_id: 'run_skip_eg', assignee_orca_session_id: 'live_root', dispatched_at: now - 60_000 }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+  const skipped = buildRunGraph(runSnap, [liveRoot], new RuntimeTracker().snapshot(), 'all', now, {
+    skipEventGraph: true,
+  })
+  assert.equal(skipped.eventGraph, undefined)
+  assert.equal(skipped.summary.taskCount, 1)
+  assert.equal(skipped.tree.children.length, 1)
+})

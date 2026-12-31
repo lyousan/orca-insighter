@@ -178,6 +178,7 @@ export class InsighterService {
   private archiveLoaded = false
   private archiveMtimeMs = 0
   private registryMtimeMs = 0
+  private lastSavedSnapshotVer = 0
   private readonly sessionLinks = new Map<string, SessionLinkMeta>()
   private readonly sessionCtxCache = new Map<string, SessionContextBreakdownResponse>()
   private readonly workspaceLabels = new Map<string, string>()
@@ -271,6 +272,11 @@ export class InsighterService {
       this.archiveLoaded = true
       this.archiveMtimeMs = aMtime
       this.registryMtimeMs = rMtime
+      if (this.globalStorageEnabled && this.store.lastScanAt === null) {
+        this.store.seedFromArchive(this.globalArchive.getArchivedFiles())
+        const savedSnaps = await this.globalArchive.loadRunSnapshots()
+        if (savedSnaps) this.cli.importCompletedSnapshots(savedSnaps)
+      }
     }
   }
 
@@ -526,6 +532,10 @@ export class InsighterService {
       pricing: { index: this.pricingCatalog.index, overrides: this.pricingOverrides },
       force,
     })
+    if (this.globalStorageEnabled && this.cli.snapshotCacheVersion !== this.lastSavedSnapshotVer) {
+      this.lastSavedSnapshotVer = this.cli.snapshotCacheVersion
+      this.globalArchive.saveRunSnapshots(this.cli.exportCompletedSnapshots())
+    }
     this.sessionLinks.clear()
     for (const [sid, meta] of resolved.links.entries()) {
       this.sessionLinks.set(sid, meta)

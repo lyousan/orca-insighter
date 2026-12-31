@@ -264,6 +264,7 @@ export class RuntimeLinkResolver {
   private readonly ttlMs: number
   private cached: { at: number; key: string; result: ResolvedSessionLinksResult } | null = null
   private inFlight: { key: string; promise: Promise<ResolvedSessionLinksResult> } | null = null
+  public revision = 0
 
   constructor(cli: OrcaCliCollector, ttlMs = DEFAULT_CACHE_TTL_MS) {
     this.cli = cli
@@ -272,6 +273,21 @@ export class RuntimeLinkResolver {
 
   invalidate(): void {
     this.cached = null
+  }
+
+  hasCachedResult(): boolean {
+    return this.cached !== null
+  }
+
+  hasFreshCache(
+    files: readonly ParsedSessionFile[],
+    bindings: RuntimeBindingsSnapshot,
+    nowMs = Date.now(),
+    maxRuns = DEFAULT_MAX_RUNS
+  ): boolean {
+    if (!this.cached) return false
+    const key = `${fingerprintInputs(files, bindings)}:${maxRuns}`
+    return this.cached.key === key && nowMs - this.cached.at < this.ttlMs
   }
 
   getCachedLinks(): ReadonlyMap<string, SessionLinkMeta> {
@@ -316,6 +332,7 @@ export class RuntimeLinkResolver {
           nowMs,
         })
         this.cached = { at: Date.now(), key, result }
+        this.revision++
         return result
       }
 
@@ -325,7 +342,9 @@ export class RuntimeLinkResolver {
 
       const fetched = await mapBounded(validRuns, SNAPSHOT_CONCURRENCY, async (r) => {
         try {
-          return await this.cli.getRunSnapshot(r.id, Boolean(opts.force))
+          return await this.cli.getRunSnapshot(r.id, Boolean(opts.force), {
+            expectedUpdatedAt: r.updated_at,
+          })
         } catch (err) {
           partialFailures = true
           warnings.push(`getRunSnapshot(${r.id}) 失败: ${err instanceof Error ? err.message : String(err)}`)
@@ -356,6 +375,7 @@ export class RuntimeLinkResolver {
         nowMs,
       })
       this.cached = { at: Date.now(), key, result }
+      this.revision++
       return result
     })()
 

@@ -19,6 +19,7 @@ const gunzip = promisify(gunzipCb)
 
 const ARCHIVE_FILE = 'archive.v1.json.gz'
 const REGISTRY_FILE = 'registry.v1.json'
+const RUN_SNAPSHOTS_FILE = 'run-snapshots.v1.json.gz'
 const DEFAULT_PERSIST_DEBOUNCE_MS = 4_000
 const DAY_MS = 86_400_000
 
@@ -99,6 +100,7 @@ export class GlobalArchiveStore {
   private readonly dataDir: string | null
   private readonly archivePath: string | null
   private readonly registryPath: string | null
+  private readonly runSnapshotsPath: string | null
   private readonly persistDebounceMs: number
 
   private readonly archivedByPath = new Map<string, ParsedSessionFile>()
@@ -106,9 +108,11 @@ export class GlobalArchiveStore {
   private readonly workspacesByPath = new Map<string, ArchivedWorkspaceRecord>()
   private readonly purgedWorkspacePaths = new Set<string>()
   private minRetainedTs: number | null = null
+  private runSnapshotsPayload: unknown = null
 
   private archiveDirty = false
   private registryDirty = false
+  private runSnapshotsDirty = false
   private persistTimer: ReturnType<typeof setTimeout> | null = null
   private flushTail: Promise<void> = Promise.resolve()
 
@@ -116,6 +120,7 @@ export class GlobalArchiveStore {
     this.dataDir = dataDir
     this.archivePath = dataDir ? path.join(dataDir, ARCHIVE_FILE) : null
     this.registryPath = dataDir ? path.join(dataDir, REGISTRY_FILE) : null
+    this.runSnapshotsPath = dataDir ? path.join(dataDir, RUN_SNAPSHOTS_FILE) : null
     this.persistDebounceMs = opts?.persistDebounceMs ?? DEFAULT_PERSIST_DEBOUNCE_MS
   }
 
@@ -220,6 +225,28 @@ export class GlobalArchiveStore {
     if (typeof this.persistTimer.unref === 'function') this.persistTimer.unref()
   }
 
+  getArchivedFiles(): readonly ParsedSessionFile[] {
+    return [...this.archivedByPath.values()]
+  }
+
+  async loadRunSnapshots(): Promise<unknown | null> {
+    if (!this.runSnapshotsPath) return null
+    try {
+      const raw = await fs.readFile(this.runSnapshotsPath)
+      const jsonBuf = await gunzip(raw)
+      return JSON.parse(jsonBuf.toString('utf8')) as unknown
+    } catch {
+      return null
+    }
+  }
+
+  saveRunSnapshots(payload: unknown): void {
+    if (!this.dataDir) return
+    this.runSnapshotsPayload = payload
+    this.runSnapshotsDirty = true
+    this.schedulePersist()
+  }
+
   async flushNow(): Promise<void> {
     if (this.persistTimer) {
       clearTimeout(this.persistTimer)
@@ -228,6 +255,7 @@ export class GlobalArchiveStore {
     if (!this.dataDir) {
       this.archiveDirty = false
       this.registryDirty = false
+      this.runSnapshotsDirty = false
       return
     }
     const task = this.flushTail.then(async () => {
@@ -252,6 +280,11 @@ export class GlobalArchiveStore {
           workspaces: [...this.workspacesByPath.values()],
         }
         await atomicWriteFile(this.registryPath, JSON.stringify(payload))
+      }
+      if (this.runSnapshotsDirty && this.runSnapshotsPath) {
+        this.runSnapshotsDirty = false
+        const gz = await gzip(Buffer.from(JSON.stringify(this.runSnapshotsPayload), 'utf8'))
+        await atomicWriteFile(this.runSnapshotsPath, gz)
       }
     })
     this.flushTail = task.then(
@@ -613,7 +646,8 @@ export class GlobalArchiveStore {
       archivedRequests += f.requests.length
     }
     const missing = await this.getMissingWorkspaceSummary(opts.liveWorkspacePaths)
-    const cacheBytes = Math.max(0, Math.round(opts.cacheBytes))
+    const runSnapshotsBytes = await safeFileSize(this.runSnapshotsPath)
+    const cacheBytes = Math.max(0, Math.round(opts.cacheBytes)) + runSnapshotsBytes
 
     return {
       generatedAt: Date.now(),
@@ -658,6 +692,11 @@ export class GlobalArchiveStore {
       }
       this.minRetainedTs = now
       this.purgedWorkspacePaths.clear()
+      this.runSnapshotsPayload = null
+      this.runSnapshotsDirty = false
+      if (this.runSnapshotsPath) {
+        await fs.unlink(this.runSnapshotsPath).catch(() => {})
+      }
       this.archiveDirty = true
       this.registryDirty = true
     } else if (mode === 'older_than_7d' || mode === 'older_than_30d') {

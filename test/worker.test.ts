@@ -1371,3 +1371,239 @@ test('worker runtime retains removed workspace data in Project Overview by defau
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('OrcaCliCollector validates completed snapshot cache by updated_at and roundtrips persisted snapshots', async () => {
+  let runShowCalls = 0
+  let serverUpdatedAt = '2026-12-30T10:00:00Z'
+  const collector1 = new OrcaCliCollector(async (args) => {
+    if (args[0] === 'orchestration' && args[1] === 'run-show') {
+      runShowCalls++
+      return {
+        ok: true,
+        result: { run: { id: 'run_done', objective: 'Done Run', updated_at: serverUpdatedAt } },
+      }
+    }
+    if (args[0] === 'orchestration' && args[1] === 'task-list') {
+      return { ok: true, result: { tasks: [] } }
+    }
+    if (args[0] === 'orchestration' && args[1] === 'gate-list') {
+      return { ok: true, result: { gates: [] } }
+    }
+    if (args[0] === 'orchestration' && args[1] === 'worker-list') {
+      return { ok: true, result: { workers: [], page: { hasMore: false, nextCursor: null } } }
+    }
+    if (args[0] === 'orchestration' && args[1] === 'inbox') {
+      return { ok: true, result: { messages: [] } }
+    }
+    return { ok: true, result: {} }
+  })
+
+  await collector1.getRunSnapshot('run_done', false, { expectedUpdatedAt: serverUpdatedAt })
+  assert.equal(runShowCalls, 1)
+
+  // Matching updated_at hits cache with zero CLI calls
+  await collector1.getRunSnapshot('run_done', false, { expectedUpdatedAt: serverUpdatedAt })
+  assert.equal(runShowCalls, 1)
+
+  // Export and import into a fresh collector (at=0 forces updated_at validation)
+  const exported = collector1.exportCompletedSnapshots()
+  assert.equal(exported.entries.length, 1)
+  const collector2 = new OrcaCliCollector(async (args) => {
+    if (args[0] === 'orchestration' && args[1] === 'run-show') {
+      runShowCalls++
+      return {
+        ok: true,
+        result: { run: { id: 'run_done', objective: 'Updated Run', updated_at: serverUpdatedAt } },
+      }
+    }
+    if (args[0] === 'orchestration' && args[1] === 'task-list') return { ok: true, result: { tasks: [] } }
+    if (args[0] === 'orchestration' && args[1] === 'gate-list') return { ok: true, result: { gates: [] } }
+    if (args[0] === 'orchestration' && args[1] === 'worker-list') {
+      return { ok: true, result: { workers: [], page: { hasMore: false, nextCursor: null } } }
+    }
+    if (args[0] === 'orchestration' && args[1] === 'inbox') return { ok: true, result: { messages: [] } }
+    return { ok: true, result: {} }
+  })
+  assert.equal(collector2.importCompletedSnapshots(exported), 1)
+
+  // Matching expectedUpdatedAt serves disk-imported snapshot with zero CLI calls
+  const hitSnap = await collector2.getRunSnapshot('run_done', false, { expectedUpdatedAt: serverUpdatedAt })
+  assert.equal(hitSnap.run.objective, 'Done Run')
+  assert.equal(runShowCalls, 1)
+
+  // Changed updated_at invalidates snapshot and refetches
+  serverUpdatedAt = '2026-12-30T11:00:00Z'
+  const freshSnap = await collector2.getRunSnapshot('run_done', false, { expectedUpdatedAt: serverUpdatedAt })
+  assert.equal(freshSnap.run.objective, 'Updated Run')
+  assert.equal(runShowCalls, 2)
+})
+
+test('IndexStore.seedFromArchive skips unchanged files and safely full-reparses when seeded file grows without carry', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-seed-'))
+  try {
+    const codexDir = path.join(tmp, 'codex')
+    const missing = path.join(tmp, 'missing')
+    fs.mkdirSync(codexDir, { recursive: true })
+    const cPath = path.join(codexDir, 'c1.jsonl')
+    const nowIso = new Date().toISOString()
+    const baseLines = [
+      JSON.stringify({ timestamp: nowIso, type: 'session_meta', payload: { id: 'seed_s1', cwd: '/workspace/s', git: { branch: 'main' } } }),
+      JSON.stringify({ timestamp: nowIso, type: 'turn_context', payload: { model: 'gpt-5', cwd: '/workspace/s' } }),
+      JSON.stringify({
+        timestamp: nowIso,
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: {
+            total_token_usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100, reasoning_output_tokens: 0, total_tokens: 1100 },
+            last_token_usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100, reasoning_output_tokens: 0, total_tokens: 1100 },
+          },
+        },
+      }),
+    ]
+    fs.writeFileSync(cPath, baseLines.join('\n') + '\n', 'utf8')
+
+    const s1 = new IndexStore({ codexDir, piDir: missing, agyOrcaDir: missing, agyGeminiDir: missing })
+    await s1.refresh(14)
+    const parsed = s1.getFiles()[0]
+    assert.ok(parsed)
+    const { codexCarry: _drop, ...stripped } = parsed
+
+    // Seed a fresh store with stripped archive entry -> refresh hits cache (0 reparsed)
+    const s2 = new IndexStore({ codexDir, piDir: missing, agyOrcaDir: missing, agyGeminiDir: missing })
+    assert.equal(s2.seedFromArchive([stripped]), 1)
+    const rHit = await s2.refresh(14)
+    assert.equal(rHit.cacheHits, 1)
+    assert.equal(rHit.reparsedFiles, 0)
+    assert.equal(rHit.appendedFiles, 0)
+
+    // Grow file on disk -> lacks carry, so store must full-reparse cleanly and mark reset
+    const extraLine = JSON.stringify({
+      timestamp: new Date(Date.now() + 1000).toISOString(),
+      type: 'event_msg',
+      payload: {
+        type: 'token_count',
+        info: {
+          total_token_usage: { input_tokens: 2500, cached_input_tokens: 0, output_tokens: 300, reasoning_output_tokens: 0, total_tokens: 2800 },
+          last_token_usage: { input_tokens: 1500, cached_input_tokens: 0, output_tokens: 200, reasoning_output_tokens: 0, total_tokens: 1700 },
+        },
+      },
+    })
+    fs.appendFileSync(cPath, extraLine + '\n', 'utf8')
+    const rGrow = await s2.refresh(14)
+    assert.equal(rGrow.appendedFiles, 0)
+    assert.equal(rGrow.reparsedFiles, 1)
+    assert.equal(s2.getFiles()[0].requests.length, 2)
+    assert.ok(s2.getFiles()[0].codexCarry)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('insight.sessions returns quickly on slow cold link resolution and emits insight.updated(links) when resolved', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-sess-fast-'))
+  try {
+    const codexDir = path.join(tmp, 'codex')
+    const missing = path.join(tmp, 'missing')
+    fs.mkdirSync(codexDir, { recursive: true })
+    const nowMs = Date.now()
+    const iso = new Date(nowMs - 60_000).toISOString()
+    fs.writeFileSync(
+      path.join(codexDir, 'c1.jsonl'),
+      [
+        JSON.stringify({ timestamp: iso, type: 'session_meta', payload: { id: 'fast_s1', cwd: '/workspace/fast', git: { branch: 'main' } } }),
+        JSON.stringify({ timestamp: iso, type: 'turn_context', payload: { model: 'gpt-5', cwd: '/workspace/fast' } }),
+        JSON.stringify({
+          timestamp: iso,
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              total_token_usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100, reasoning_output_tokens: 0, total_tokens: 1100 },
+              last_token_usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 100, reasoning_output_tokens: 0, total_tokens: 1100 },
+            },
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    )
+
+    let releaseCli: (() => void) | null = null
+    const slowGate = new Promise<void>((resolve) => {
+      releaseCli = resolve
+    })
+    const slowCli = new OrcaCliCollector(async (args) => {
+      if (args[0] === 'orchestration' && args[1] === 'run-list') {
+        await slowGate
+        return {
+          ok: true,
+          result: { runs: [{ id: 'run_slow', objective: 'Slow', updated_at: iso }], nextCursor: null },
+        }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'run-show') {
+        return { ok: true, result: { run: { id: 'run_slow', objective: 'Slow', updated_at: iso } } }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'task-list') {
+        return { ok: true, result: { tasks: [{ id: 't_s', run_id: 'run_slow', task_title: 'T', status: 'completed', created_at: iso }] } }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'dispatch-show') {
+        return { ok: true, result: { dispatch: { id: 'ctx_s', task_id: 't_s', run_id: 'run_slow', assignee_orca_session_id: 'fast_s1', dispatched_at: iso } } }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'gate-list') return { ok: true, result: { gates: [] } }
+      if (args[0] === 'orchestration' && args[1] === 'worker-list') return { ok: true, result: { workers: [], page: { hasMore: false, nextCursor: null } } }
+      if (args[0] === 'orchestration' && args[1] === 'inbox') return { ok: true, result: { messages: [] } }
+      return { ok: true, result: { worktrees: [] } }
+    })
+
+    const host = mockHost({
+      'workspace.list': { workspaces: [] },
+      'workspace.readContext': { workspaceId: 'w::/workspace/fast', branch: 'main', displayName: 'fast' },
+    })
+    let disposeRuntime: (() => void) | null = null
+    const worker = await mountWorker(
+      {
+        default(orca) {
+          const runtime = createWorkerRuntime(orca, {
+            roots: { codexDir, piDir: missing, agyOrcaDir: missing, agyGeminiDir: missing },
+            dataDir: null,
+            cli: slowCli,
+            worktreeSpace: new WorktreeSpaceCollector(async () => ({ ok: false, stdout: '' })),
+            disableTimer: true,
+            disablePricingSync: true,
+          })
+          disposeRuntime = () => runtime.dispose()
+        },
+        deactivate() {
+          disposeRuntime?.()
+        },
+      },
+      { host }
+    )
+
+    const t0 = Date.now()
+    const prov = (await worker.request('insight.sessions', { scope: 'all', dateRange: '7d' })) as {
+      items: Array<{ sessionId: string; confidence: string }>
+    }
+    const elapsed = Date.now() - t0
+    assert.ok(elapsed < 1000, `Expected non-blocking sessions fast path, took ${elapsed}ms`)
+    assert.equal(prov.items.length, 1)
+    assert.equal(prov.items[0].confidence, 'unlinked')
+
+    releaseCli!()
+    await waitForPost(worker, (p) => {
+      if (p.event !== 'insight.updated') return false
+      const payload = p.payload as { reason?: string; requestsChanged?: boolean } | undefined
+      return payload?.reason === 'links' && payload.requestsChanged === false
+    })
+
+    const warm = (await worker.request('insight.sessions', { scope: 'all', dateRange: '7d' })) as {
+      items: Array<{ sessionId: string; confidence: string }>
+    }
+    assert.equal(warm.items[0].confidence, 'exact')
+
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})

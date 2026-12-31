@@ -332,10 +332,30 @@
       .orch-row-2 { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px; align-items: center; }
 
       /* Recent Token Activity Card (GitHub Heatmap + Stacked Bar Chart) */
+      .ov-tab-card { gap: 8px; }
+      .ov-card-tabs-head {
+        border-bottom: 1px solid var(--border);
+        padding-bottom: 0;
+        align-items: stretch;
+        margin: 0 -1px 1px;
+      }
+      .ov-card-tab-bar { gap: 6px; min-width: 0; flex: 1; align-items: stretch; }
+      .ov-card-tab-bar > .card-drag-handle { align-self: center; margin-bottom: 3px; }
+      .flow-card-tabs.ov-card-tabs { border-bottom: 0; margin: 0; min-width: 0; flex: 1; }
+      .ov-tab-panel { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+      .ov-rank-controls {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        flex-wrap: wrap;
+        gap: 6px;
+        min-width: 0;
+      }
       .act-controls {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        flex-wrap: wrap;
         gap: 6px;
         min-width: 0;
         margin-top: -2px;
@@ -1141,24 +1161,6 @@
       .branch-live-stat.working { color: var(--fg); font-weight: 600; }
       .branch-live-stat.waiting { color: var(--lvl-warn); font-weight: 500; }
       .branch-live-stat.error { color: var(--lvl-err); font-weight: 600; }
-      .branch-flow-toggle {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        height: 22px;
-        padding: 0 7px;
-        border-radius: 999px;
-        border: 1px solid var(--border);
-        background: var(--bg);
-        color: var(--muted);
-        font: inherit;
-        font-size: 10px;
-        font-weight: 500;
-        cursor: pointer;
-        white-space: nowrap;
-      }
-      .branch-flow-toggle:hover { border-color: var(--border-strong); color: var(--fg); }
-      .branch-flow-toggle.active { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: var(--accent-soft); color: var(--fg); font-weight: 600; }
 
       .branch-edge-line {
         transition: stroke 120ms ease, stroke-width 120ms ease, opacity 120ms ease;
@@ -1600,7 +1602,6 @@
         gap: 6px;
         flex: 0 0 auto;
       }
-      .evg-bar-sep { width: 1px; height: 14px; background: var(--border); flex: 0 0 1px; }
       .evg-seg {
         display: inline-flex;
         align-items: center;
@@ -1990,7 +1991,11 @@
       .sess-health-pill.err { background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--fg); }
       .badge.notice { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
       .flow-retro-card { gap: 0; border-color: color-mix(in srgb, var(--accent) 28%, var(--border)); }
-      .flow-retro-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; user-select: none; min-width: 0; }
+      .flow-retro-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer; user-select: none; min-width: 0; min-height: 19px; }
+      .flow-retro-card.is-loading .flow-retro-head { cursor: default; }
+      .flow-retro-card.is-loading #flow-retro-chev { opacity: 0.35; }
+      .flow-retro-skel-summary { display: inline-block; width: 136px; max-width: 100%; height: 11px; vertical-align: middle; }
+      .flow-retro-skel-badge { display: inline-block; width: 48px; height: 17px; border-radius: 999px; }
       .flow-retro-title-wrap { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }
       .flow-retro-badges { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; }
       .flow-retro-body { display: flex; flex-direction: column; gap: 7px; padding-top: 6px; border-top: 1px solid var(--border); margin-top: 6px; }
@@ -2403,9 +2408,9 @@
                 <div id="kpi-tok-note" class="note num" data-i18n="tokNoteDefault">输入为未命中缓存部分；缓存率 = 缓存读 / 总输入 · 按公开 API 单价估算（仅供参考，非订阅实付）</div>
               </div>
 
-              <div class="card ov-card" data-card-id="activity">
-                <div class="card-head">
-                  <div class="card-head-left">
+              <div class="card ov-card ov-tab-card" data-card-id="activity">
+                <div class="card-head ov-card-tabs-head">
+                  <div class="card-head-left ov-card-tab-bar">
                     <span class="card-drag-handle" role="button" tabindex="0" data-i18n-title="ovCardDragHint" data-i18n-aria="ovCardDragHint" title="拖动调整卡片顺序" aria-label="拖动调整卡片顺序">
                       <svg width="10" height="12" viewBox="0 0 10 12" fill="currentColor" aria-hidden="true">
                         <circle cx="3" cy="2.5" r="1"/><circle cx="7" cy="2.5" r="1"/>
@@ -2413,62 +2418,56 @@
                         <circle cx="3" cy="9.5" r="1"/><circle cx="7" cy="9.5" r="1"/>
                       </svg>
                     </span>
-                    <span class="card-title" data-i18n="actCardTitle">近期 Tokens 统计</span>
-                  </div>
-                  <div class="dim-tabs" role="group" data-i18n-aria="actViewAria" aria-label="统计图视图">
-                    <button class="dim-btn active" data-actview="heatmap" type="button" data-i18n="actViewHeatmap">热力图</button>
-                    <button class="dim-btn" data-actview="bar" type="button" data-i18n="actViewBar">柱状图</button>
-                  </div>
-                </div>
-                <div class="act-controls">
-                  <span id="act-summary" class="act-summary num">—</span>
-                </div>
-                <div id="act-chart-scroll" class="act-chart-scroll">
-                  <div id="activity-chart-mount"></div>
-                </div>
-                <div class="act-legend-row">
-                  <div class="act-legend-left">
-                    <span id="act-span-label" class="note num">—</span>
-                    <span id="act-expanding" class="act-expanding hidden" data-i18n="actExpanding">正在索引更早记录…</span>
-                  </div>
-                  <div id="act-hm-legend" class="act-legend-swatches">
-                    <span data-i18n="actLess">少</span>
-                    <span class="act-swatch" style="background:var(--hm-0)"></span>
-                    <span class="act-swatch" style="background:var(--hm-1)"></span>
-                    <span class="act-swatch" style="background:var(--hm-2)"></span>
-                    <span class="act-swatch" style="background:var(--hm-3)"></span>
-                    <span class="act-swatch" style="background:var(--hm-4)"></span>
-                    <span data-i18n="actMore">多</span>
-                  </div>
-                  <div id="act-bar-legend" class="act-bar-legend hidden">
-                    <span class="act-bar-legend-item"><span class="dot" style="background:var(--c-input)"></span><span data-i18n="tokInput">输入</span></span>
-                    <span class="act-bar-legend-item"><span class="dot" style="background:var(--c-cache)"></span><span data-i18n="tokCacheRead">缓存读</span></span>
-                    <span class="act-bar-legend-item"><span class="dot" style="background:var(--c-cache-write)"></span><span data-i18n="tokCacheWrite">缓存写</span></span>
-                    <span class="act-bar-legend-item"><span class="dot" style="background:var(--c-output)"></span><span data-i18n="tokOutput">输出</span></span>
+                    <div class="flow-card-tabs ov-card-tabs" role="tablist" data-i18n-aria="ovInsightsTabAria" aria-label="近期统计与维度排行">
+                      <button class="flow-card-tab active" data-ovtab="activity" role="tab" aria-selected="true" type="button" data-i18n="actCardTitle">近期 Tokens 统计</button>
+                      <button class="flow-card-tab" data-ovtab="rankings" role="tab" aria-selected="false" type="button" data-i18n="rankingsTitle">维度排行</button>
+                    </div>
                   </div>
                 </div>
-              </div>
-
-              <div class="card ov-card" data-card-id="rankings">
-                <div class="card-head">
-                  <div class="card-head-left">
-                    <span class="card-drag-handle" role="button" tabindex="0" data-i18n-title="ovCardDragHint" data-i18n-aria="ovCardDragHint" title="拖动调整卡片顺序" aria-label="拖动调整卡片顺序">
-                      <svg width="10" height="12" viewBox="0 0 10 12" fill="currentColor" aria-hidden="true">
-                        <circle cx="3" cy="2.5" r="1"/><circle cx="7" cy="2.5" r="1"/>
-                        <circle cx="3" cy="6" r="1"/><circle cx="7" cy="6" r="1"/>
-                        <circle cx="3" cy="9.5" r="1"/><circle cx="7" cy="9.5" r="1"/>
-                      </svg>
-                    </span>
-                    <span class="card-title" data-i18n="rankingsTitle">维度排行</span>
+                <div id="ov-panel-activity" class="ov-tab-panel" role="tabpanel">
+                  <div class="act-controls">
+                    <span id="act-summary" class="act-summary num">—</span>
+                    <div class="dim-tabs" role="group" data-i18n-aria="actViewAria" aria-label="统计图视图">
+                      <button class="dim-btn active" data-actview="heatmap" type="button" data-i18n="actViewHeatmap">热力图</button>
+                      <button class="dim-btn" data-actview="bar" type="button" data-i18n="actViewBar">柱状图</button>
+                    </div>
                   </div>
-                  <div class="dim-tabs" role="group" data-i18n-aria="rankingsAria" aria-label="排行维度">
-                    <button class="dim-btn active" data-dim="agent" type="button" data-i18n="dimAgent">Agent</button>
-                    <button class="dim-btn" data-dim="model" type="button" data-i18n="dimModel">Model</button>
-                    <button class="dim-btn" data-dim="worktree" type="button" data-i18n="dimWorktree">Worktree</button>
-                    <button class="dim-btn" data-dim="session" type="button" data-i18n="dimSession">Session</button>
+                  <div id="act-chart-scroll" class="act-chart-scroll">
+                    <div id="activity-chart-mount"></div>
+                  </div>
+                  <div class="act-legend-row">
+                    <div class="act-legend-left">
+                      <span id="act-span-label" class="note num">—</span>
+                      <span id="act-expanding" class="act-expanding hidden" data-i18n="actExpanding">正在索引更早记录…</span>
+                    </div>
+                    <div id="act-hm-legend" class="act-legend-swatches">
+                      <span data-i18n="actLess">少</span>
+                      <span class="act-swatch" style="background:var(--hm-0)"></span>
+                      <span class="act-swatch" style="background:var(--hm-1)"></span>
+                      <span class="act-swatch" style="background:var(--hm-2)"></span>
+                      <span class="act-swatch" style="background:var(--hm-3)"></span>
+                      <span class="act-swatch" style="background:var(--hm-4)"></span>
+                      <span data-i18n="actMore">多</span>
+                    </div>
+                    <div id="act-bar-legend" class="act-bar-legend hidden">
+                      <span class="act-bar-legend-item"><span class="dot" style="background:var(--c-input)"></span><span data-i18n="tokInput">输入</span></span>
+                      <span class="act-bar-legend-item"><span class="dot" style="background:var(--c-cache)"></span><span data-i18n="tokCacheRead">缓存读</span></span>
+                      <span class="act-bar-legend-item"><span class="dot" style="background:var(--c-cache-write)"></span><span data-i18n="tokCacheWrite">缓存写</span></span>
+                      <span class="act-bar-legend-item"><span class="dot" style="background:var(--c-output)"></span><span data-i18n="tokOutput">输出</span></span>
+                    </div>
                   </div>
                 </div>
-                <div id="rank-list" class="rank-list"></div>
+                <div id="ov-panel-rankings" class="ov-tab-panel hidden" role="tabpanel">
+                  <div class="ov-rank-controls">
+                    <div class="dim-tabs" role="group" data-i18n-aria="rankingsAria" aria-label="排行维度">
+                      <button class="dim-btn active" data-dim="agent" type="button" data-i18n="dimAgent">Agent</button>
+                      <button class="dim-btn" data-dim="model" type="button" data-i18n="dimModel">Model</button>
+                      <button class="dim-btn" data-dim="worktree" type="button" data-i18n="dimWorktree">Worktree</button>
+                      <button class="dim-btn" data-dim="session" type="button" data-i18n="dimSession">Session</button>
+                    </div>
+                  </div>
+                  <div id="rank-list" class="rank-list"></div>
+                </div>
               </div>
 
               <div class="card ov-card" data-card-id="time">
@@ -2683,14 +2682,14 @@
               <svg id="tl-ov-svg" class="tl-ov-svg" viewBox="0 0 300 18" preserveAspectRatio="none"></svg>
             </div>
           </div>
-          <div id="flow-retro-card" class="card flow-retro-card hidden">
+          <div id="flow-retro-card" class="card flow-retro-card is-loading" aria-busy="true">
             <div id="flow-retro-head" class="flow-retro-head">
               <div class="flow-retro-title-wrap">
                 <span id="flow-retro-chev" class="dir-chev">▸</span>
                 <span class="card-title" data-i18n="flowRetroTitle">运行诊断</span>
-                <span id="flow-retro-summary" class="note num" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+                <span id="flow-retro-summary" class="note num" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span class="skel flow-retro-skel-summary" aria-hidden="true"></span></span>
               </div>
-              <div id="flow-retro-badges" class="flow-retro-badges num"></div>
+              <div id="flow-retro-badges" class="flow-retro-badges num"><span class="skel flow-retro-skel-badge" aria-hidden="true"></span></div>
             </div>
             <div id="flow-retro-collapse" class="collapsible" aria-hidden="true" inert>
               <div class="collapsible-inner">
@@ -2735,8 +2734,7 @@
                     <button id="btn-evg-out" class="btn-xs" type="button" data-i18n-aria="branchZoomOut" aria-label="缩小">−</button>
                     <span id="evg-zoom-pct" class="branch-zoom-pct num">100%</span>
                     <button id="btn-evg-in" class="btn-xs" type="button" data-i18n-aria="branchZoomIn" aria-label="放大">+</button>
-                    <button id="btn-evg-fit" class="btn-xs" type="button" data-i18n="evgHudFit">适配</button>
-                    <button id="btn-evg-100" class="btn-xs" type="button" data-i18n="evgHud100">100%</button>
+                    <button id="btn-evg-fit" class="btn-xs" type="button" data-i18n="evgCamOverview">全貌</button>
                   </div>
                   <div id="tl-gantt-actions" class="tree-toolbar-actions hidden">
                     <button id="btn-gantt-out" class="btn-xs" type="button" data-i18n-aria="ganttZoomOut" aria-label="缩小时间轴">−</button>
@@ -2750,7 +2748,6 @@
               <div id="flow-tree-pane">
                 <div id="branch-live-bar" class="branch-live-bar num hidden">
                   <div id="branch-live-counts" class="branch-live-counts"></div>
-                  <button id="btn-branch-flow" class="branch-flow-toggle active hidden" type="button" data-i18n-title="branchFlowToggleTitle" title="切换显示关系线上的流向圆点动画"></button>
                 </div>
                 <div id="tree-root"></div>
                 <div id="branch-flow-ticker" class="branch-flow-ticker hidden">
@@ -2873,89 +2870,6 @@
             </div>
           </div>
 
-          <div class="card" id="pricing-settings-card">
-            <div class="card-head">
-              <span class="card-title" data-i18n="pricingCardTitle">API 单价与模型覆盖</span>
-              <button id="btn-pricing-sync" class="btn-xs" type="button" data-i18n="pricingSyncNow">更新单价</button>
-            </div>
-            <div class="pricing-meta-row num">
-              <span id="pricing-sync-meta">—</span>
-              <label class="pricing-toggle">
-                <input id="set-pricing-autosync" type="checkbox" checked />
-                <span data-i18n="pricingAutoSyncLabel">自动同步</span>
-              </label>
-            </div>
-            <div id="pricing-sync-err" class="pricing-err hidden"></div>
-            <div class="setting-row">
-              <div class="setting-head">
-                <span class="setting-label" data-i18n="pricingDetectedTitle">已检测模型与匹配</span>
-                <span id="pricing-unmatched-badge" class="badge num">—</span>
-              </div>
-              <div id="pricing-model-list" class="pricing-model-list"></div>
-              <div id="pricing-ov-err" class="pricing-err hidden"></div>
-            </div>
-          </div>
-
-          <div class="card" id="storage-settings-card">
-            <div class="card-head">
-              <span class="card-title" data-i18n="storageCardTitle">插件存储与数据清理</span>
-              <span id="storage-total-badge" class="badge num">—</span>
-            </div>
-            <div class="legend-grid">
-              <div class="stat-cell">
-                <span class="stat-label" data-i18n="storageTotalSize">数据总体积</span>
-                <span id="storage-total-val" class="stat-val num">—</span>
-              </div>
-              <div class="stat-cell">
-                <span class="stat-label" data-i18n="storageArchivedSessions">已归档会话</span>
-                <span id="storage-sessions-val" class="stat-val num">—</span>
-              </div>
-              <div class="stat-cell">
-                <span class="stat-label" data-i18n="storageMissingWs">不存在工作区</span>
-                <span id="storage-missing-val" class="stat-val num">—</span>
-              </div>
-            </div>
-            <div id="storage-breakdown-note" class="note num">—</div>
-            <div class="cleanup-grid">
-              <button class="btn" type="button" data-cleanup="older_than_7d" data-i18n="storageClean7d">清理 7 天前</button>
-              <button class="btn" type="button" data-cleanup="older_than_30d" data-i18n="storageClean30d">清理 30 天前</button>
-              <button class="btn" type="button" data-cleanup="missing_workspaces" data-i18n="storageCleanMissing">清理不存在工作区</button>
-              <button class="btn btn-danger-soft" type="button" data-cleanup="all" data-i18n="storageCleanAll">清理全部数据</button>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <span class="card-title" data-i18n="diagTitle">运行状态与诊断</span>
-              <button id="btn-diag-refresh" class="btn-xs" type="button" data-i18n="btnRefreshStatus">刷新状态</button>
-            </div>
-            <div id="diag-grid" class="diag-grid num">
-              <div class="stat-cell"><span class="stat-label" data-i18n="diagVersion">插件版本</span><span id="diag-version" class="stat-val">—</span></div>
-              <div class="stat-cell"><span class="stat-label" data-i18n="diagSqlite">SQLite 模式</span><span id="diag-sqlite" class="stat-val">—</span></div>
-              <div class="stat-cell"><span class="stat-label" data-i18n="diagFiles">已索引文件 / 会话</span><span id="diag-files" class="stat-val">—</span></div>
-              <div class="stat-cell"><span class="stat-label" data-i18n="diagReqs">已索引请求数</span><span id="diag-reqs" class="stat-val">—</span></div>
-              <div class="stat-cell"><span class="stat-label" data-i18n="diagScan">最近扫描耗时</span><span id="diag-scan" class="stat-val">—</span></div>
-              <div class="stat-cell"><span class="stat-label" data-i18n="diagMem">Worker 内存 / 错误</span><span id="diag-mem" class="stat-val">—</span></div>
-            </div>
-            <div class="drawer-actions">
-              <button id="btn-set-export" class="btn" type="button" data-i18n="btnExportSnapshot">导出脱敏快照 (JSON)</button>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <span class="card-title" data-i18n="aboutTitle">插件说明与数据口径</span>
-              <span class="badge" data-i18n="badgeLocalReadOnly">本地只读</span>
-            </div>
-            <div class="about-list">
-              <div class="about-item" data-i18n-html="aboutNavHtml"><b>视图导航：</b><code>概览</code>（消耗与工作区空间）、<code>会话</code>（父子嵌套会话与上下文构成）、<code>编排</code>（整合目录树 / 分支图 / 事件图 / 甘特图与共用筛选）、<code>请求</code>（逐请求明细）、<code>设置</code>（配置、诊断与说明）。</div>
-              <div class="about-item" data-i18n-html="aboutSubagentHtml"><b>Subagent 关联：</b>Codex 解析 <code>parent_thread_id</code>、<code>source.subagent.thread_spawn.parent_thread_id</code> 与 <code>forked_from_id</code>；Antigravity（<code>agy</code>）同时读取 Orca <code>agy-sessions</code> 与独立 <code>~/.gemini/antigravity/brain</code> 下的 <code>conversation_summaries.db</code>（含 WAL 实时刷新）；无编排记录时 Flow 树视图会自动兜底展示会话内子代理树。</div>
-              <div class="about-item" data-i18n-html="aboutTokenHtml"><b>Token 与费用口径：</b>跨 Agent 统一归一化为「未命中输入 / 缓存读 / 缓存写 / 输出」；缓存命中率 = 缓存读 / (未命中输入 + 缓存读 + 缓存写)。费用统一按公开 API 单价（models.dev / OpenRouter / LiteLLM / 内置快照）估算，不重复计算 Reasoning，仅供参考。</div>
-              <div class="about-item" data-i18n-html="aboutTimeHtml"><b>时间与并行度：</b>按有效执行轮次统计「模型推理 / 工具执行 / 轮内等待」，剔除回答后未关闭工作区的轮间闲置；多 Agent 并行度通过活跃区间并集计算累计工时、去重墙钟与并行加速。</div>
-              <div class="about-item" data-i18n-html="aboutPrivacyHtml"><b>隐私安全：</b>仅读取本机已有的 Agent 会话日志与 Orca 编排状态；仅在启用单价自动同步时拉取公开价格表，不上传任何会话内容。</div>
-            </div>
-          </div>
-
           <div id="guide-card" class="card guide-card">
             <div id="guide-head" class="guide-head">
               <div class="guide-title-wrap">
@@ -2994,6 +2908,89 @@
                   <div class="note" data-i18n="guideNote">核对版本与重复注册：检查客户端 MCP 列表应包含 11 个 insight_* 只读工具，或运行 status --json 查看当前版本。</div>
                 </div>
               </div>
+            </div>
+          </div>
+
+          <div class="card" id="pricing-settings-card">
+            <div class="card-head">
+              <span class="card-title" data-i18n="pricingCardTitle">API 单价与模型覆盖</span>
+              <button id="btn-pricing-sync" class="btn-xs" type="button" data-i18n="pricingSyncNow">更新单价</button>
+            </div>
+            <div class="pricing-meta-row num">
+              <span id="pricing-sync-meta">—</span>
+              <label class="pricing-toggle">
+                <input id="set-pricing-autosync" type="checkbox" checked />
+                <span data-i18n="pricingAutoSyncLabel">自动同步</span>
+              </label>
+            </div>
+            <div id="pricing-sync-err" class="pricing-err hidden"></div>
+            <div class="setting-row">
+              <div class="setting-head">
+                <span class="setting-label" data-i18n="pricingDetectedTitle">已检测模型与匹配</span>
+                <span id="pricing-unmatched-badge" class="badge num">—</span>
+              </div>
+              <div id="pricing-model-list" class="pricing-model-list"></div>
+              <div id="pricing-ov-err" class="pricing-err hidden"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title" data-i18n="diagTitle">运行状态与诊断</span>
+              <button id="btn-diag-refresh" class="btn-xs" type="button" data-i18n="btnRefreshStatus">刷新状态</button>
+            </div>
+            <div id="diag-grid" class="diag-grid num">
+              <div class="stat-cell"><span class="stat-label" data-i18n="diagVersion">插件版本</span><span id="diag-version" class="stat-val">—</span></div>
+              <div class="stat-cell"><span class="stat-label" data-i18n="diagSqlite">SQLite 模式</span><span id="diag-sqlite" class="stat-val">—</span></div>
+              <div class="stat-cell"><span class="stat-label" data-i18n="diagFiles">已索引文件 / 会话</span><span id="diag-files" class="stat-val">—</span></div>
+              <div class="stat-cell"><span class="stat-label" data-i18n="diagReqs">已索引请求数</span><span id="diag-reqs" class="stat-val">—</span></div>
+              <div class="stat-cell"><span class="stat-label" data-i18n="diagScan">最近扫描耗时</span><span id="diag-scan" class="stat-val">—</span></div>
+              <div class="stat-cell"><span class="stat-label" data-i18n="diagMem">Worker 内存 / 错误</span><span id="diag-mem" class="stat-val">—</span></div>
+            </div>
+            <div class="drawer-actions">
+              <button id="btn-set-export" class="btn" type="button" data-i18n="btnExportSnapshot">导出脱敏快照 (JSON)</button>
+            </div>
+          </div>
+
+          <div class="card" id="storage-settings-card">
+            <div class="card-head">
+              <span class="card-title" data-i18n="storageCardTitle">插件存储与数据清理</span>
+              <span id="storage-total-badge" class="badge num">—</span>
+            </div>
+            <div class="legend-grid">
+              <div class="stat-cell">
+                <span class="stat-label" data-i18n="storageTotalSize">数据总体积</span>
+                <span id="storage-total-val" class="stat-val num">—</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label" data-i18n="storageArchivedSessions">已归档会话</span>
+                <span id="storage-sessions-val" class="stat-val num">—</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label" data-i18n="storageMissingWs">不存在工作区</span>
+                <span id="storage-missing-val" class="stat-val num">—</span>
+              </div>
+            </div>
+            <div id="storage-breakdown-note" class="note num">—</div>
+            <div class="cleanup-grid">
+              <button class="btn" type="button" data-cleanup="older_than_7d" data-i18n="storageClean7d">清理 7 天前</button>
+              <button class="btn" type="button" data-cleanup="older_than_30d" data-i18n="storageClean30d">清理 30 天前</button>
+              <button class="btn" type="button" data-cleanup="missing_workspaces" data-i18n="storageCleanMissing">清理不存在工作区</button>
+              <button class="btn btn-danger-soft" type="button" data-cleanup="all" data-i18n="storageCleanAll">清理全部数据</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title" data-i18n="aboutTitle">插件说明与数据口径</span>
+              <span class="badge" data-i18n="badgeLocalReadOnly">本地只读</span>
+            </div>
+            <div class="about-list">
+              <div class="about-item" data-i18n-html="aboutNavHtml"><b>视图导航：</b><code>概览</code>（消耗与工作区空间）、<code>会话</code>（父子嵌套会话与上下文构成）、<code>编排</code>（整合目录树 / 分支图 / 事件图 / 甘特图与共用筛选）、<code>请求</code>（逐请求明细）、<code>设置</code>（配置、诊断与说明）。</div>
+              <div class="about-item" data-i18n-html="aboutSubagentHtml"><b>Subagent 关联：</b>Codex 解析 <code>parent_thread_id</code>、<code>source.subagent.thread_spawn.parent_thread_id</code> 与 <code>forked_from_id</code>；Antigravity（<code>agy</code>）同时读取 Orca <code>agy-sessions</code> 与独立 <code>~/.gemini/antigravity/brain</code> 下的 <code>conversation_summaries.db</code>（含 WAL 实时刷新）；无编排记录时 Flow 树视图会自动兜底展示会话内子代理树。</div>
+              <div class="about-item" data-i18n-html="aboutTokenHtml"><b>Token 与费用口径：</b>跨 Agent 统一归一化为「未命中输入 / 缓存读 / 缓存写 / 输出」；缓存命中率 = 缓存读 / (未命中输入 + 缓存读 + 缓存写)。费用统一按公开 API 单价（models.dev / OpenRouter / LiteLLM / 内置快照）估算，不重复计算 Reasoning，仅供参考。</div>
+              <div class="about-item" data-i18n-html="aboutTimeHtml"><b>时间与并行度：</b>按有效执行轮次统计「模型推理 / 工具执行 / 轮内等待」，剔除回答后未关闭工作区的轮间闲置；多 Agent 并行度通过活跃区间并集计算累计工时、去重墙钟与并行加速。</div>
+              <div class="about-item" data-i18n-html="aboutPrivacyHtml"><b>隐私安全：</b>仅读取本机已有的 Agent 会话日志与 Orca 编排状态；仅在启用单价自动同步时拉取公开价格表，不上传任何会话内容。</div>
             </div>
           </div>
         </section>
@@ -3164,6 +3161,7 @@
           spaceReadFailed: '磁盘与变更信息读取失败',
           rankingsTitle: '维度排行',
           rankingsAria: '排行维度',
+          ovInsightsTabAria: '近期统计与维度排行',
           rankingsEmpty: '当前工作区在筛选条件下暂无记录。',
           footerScan: '{files} 文件 · {ms}ms',
           footerCache: '缓存命中 {hits}/{files}',
@@ -3190,6 +3188,7 @@
           orchLoadRunsFailed: '加载编排记录失败：{msg}',
           orchLoadGraphFailed: '加载编排详情失败：{msg}',
           flowRetroTitle: '运行诊断',
+          flowRetroLoading: '正在分析运行诊断…',
           flowRetroHealthy: '健康',
           flowRetroNoticeBadge: '{count} 条提醒',
           flowRetroSummaryLine: '等待 {wait} · 返修 {rework} · 报错 {err} · 压缩 {compact}',
@@ -3246,9 +3245,10 @@
           evgCpInferredNote: '关键路径含启发式推断衔接（虚线），耗时占比仅供参考',
           evgCoverageV6Note: '部分会话来自旧版 v6 归档，已按聚合指标平滑降级展示',
           evgCoverageTruncNote: '事件图已按 IPC 预算裁剪部分细节',
-          evgHudFit: '适配',
-          evgHud100: '100%',
-          evgHudFlow: '流光',
+          evgCamFocus: '当前',
+          evgCamFocusTitle: '聚焦到当前事件节点',
+          evgCamOverview: '全貌',
+          evgCamOverviewTitle: '适配显示完整事件图',
           evgChipGate: '等待门',
           evgChipInferred: '推断',
           evgChipLive: '实时',
@@ -3258,7 +3258,6 @@
           evgChipJoin: '汇合',
           evgDrawerContext: '上下文',
           evgDrawerAction: '动作',
-          evgHudFlowTitle: '切换流光粒子动画',
           evgRegionExpand: '线性展开 ↘',
           evgRegionCollapse: '收起循环 ↻',
           evgLegCausal: '强因果（实线）',
@@ -3322,9 +3321,6 @@
           flowKindRetry: '重试',
           branchNodeLastOut: '→ 交给 {to}: {sum}',
           branchNodeLastIn: '← 来自 {from}: {sum}',
-          branchFlowToggle: '流向动画',
-          branchFlowToggleCount: '流向 ({count})',
-          branchFlowToggleTitle: '切换显示关系线上的流向圆点动画',
           branchTickerTitle: '最近流转 ({count})',
           branchFlowTooltipCount: '{count} 次交接',
           branchFlowDoneTag: '完成',
@@ -3838,6 +3834,7 @@
           spaceReadFailed: 'Failed to read disk and diff info',
           rankingsTitle: 'Rankings',
           rankingsAria: 'Ranking dimension',
+          ovInsightsTabAria: 'Token activity and rankings',
           rankingsEmpty: 'No records match the current filters.',
           footerScan: '{files} files · {ms}ms',
           footerCache: 'Cache hits {hits}/{files}',
@@ -3864,6 +3861,7 @@
           orchLoadRunsFailed: 'Failed to load runs: {msg}',
           orchLoadGraphFailed: 'Failed to load run graph: {msg}',
           flowRetroTitle: 'Run Diagnostics',
+          flowRetroLoading: 'Analyzing run diagnostics…',
           flowRetroHealthy: 'Healthy',
           flowRetroNoticeBadge: '{count} Notice',
           flowRetroSummaryLine: 'Wait {wait} · Rework {rework} · Err {err} · Compact {compact}',
@@ -3920,9 +3918,10 @@
           evgCpInferredNote: 'Critical path includes heuristic inferred segments (dashed)',
           evgCoverageV6Note: 'Some sessions use legacy v6 archives; shown with aggregate fallback',
           evgCoverageTruncNote: 'Event graph trimmed to stay within IPC budget',
-          evgHudFit: 'Fit',
-          evgHud100: '100%',
-          evgHudFlow: 'Flow',
+          evgCamFocus: 'Current',
+          evgCamFocusTitle: 'Focus on active event node',
+          evgCamOverview: 'Overview',
+          evgCamOverviewTitle: 'Fit entire event graph in view',
           evgChipGate: 'Gate',
           evgChipInferred: 'inferred',
           evgChipLive: 'LIVE',
@@ -3932,7 +3931,6 @@
           evgChipJoin: 'Join',
           evgDrawerContext: 'Context',
           evgDrawerAction: 'Action',
-          evgHudFlowTitle: 'Toggle flow particles',
           evgRegionExpand: 'Unroll ↘',
           evgRegionCollapse: 'Cycle ↻',
           evgLegCausal: 'Causal (solid)',
@@ -3996,9 +3994,6 @@
           flowKindRetry: 'Retry',
           branchNodeLastOut: '→ to {to}: {sum}',
           branchNodeLastIn: '← from {from}: {sum}',
-          branchFlowToggle: 'Flow',
-          branchFlowToggleCount: 'Flow ({count})',
-          branchFlowToggleTitle: 'Toggle moving flow direction dots along relation lines',
           branchTickerTitle: 'Recent Flow ({count})',
           branchFlowTooltipCount: '{count} handoffs',
           branchFlowDoneTag: 'done',
@@ -4412,7 +4407,8 @@
         sessionOptions: [],
         worktreeMode: 'children',
         dim: 'agent',
-        overviewCardOrder: ['tokens', 'activity', 'rankings', 'time', 'space'],
+        ovInsightsTab: 'activity',
+        overviewCardOrder: ['tokens', 'activity', 'time', 'invocations', 'space'],
         showWarn: false,
         catalogProjects: [],
         catalogWorkspaces: [],
@@ -4476,7 +4472,6 @@
         branchFocusCursor: 0,
         branchHoverNodeId: null,
         branchHoverEdge: null,
-        branchShowFlow: true,
         branchHighlightEdge: null,
         dispToTopoId: new Map(),
         branchTickerCollapsed: false,
@@ -4493,11 +4488,10 @@
         hasFlowOverview: false,
         evgLoopMode: 'cycle',
         evgLens: 'all',
-        evgShowFlow: true,
         evgZoom: 1,
         evgTx: 0,
         evgTy: 0,
-        evgCameraMode: 'readable',
+        evgCameraMode: 'focus',
         evgSelectedId: null,
         evgDrawerNodeId: null,
         evgLastLayout: null,
@@ -6244,7 +6238,7 @@
         state.evgZoom = 1
         state.evgTx = 0
         state.evgTy = 0
-        state.evgCameraMode = 'readable'
+        state.evgCameraMode = 'focus'
         state.evgSelectedId = null
         state.evgDrawerNodeId = null
         state.evgLastLayout = null
@@ -6269,7 +6263,7 @@
         state.lastOverview = null
         state.lastActivity = null
         state.lastFlowRetro = null
-        hideFlowRetroCards()
+        renderFlowRetroSkeleton()
       }
 
       function reloadForScopeChange() {
@@ -6780,7 +6774,7 @@
       }
 
       // ---------- Overview Card Drag-and-Drop Reorder ----------
-      const DEFAULT_OVERVIEW_CARD_ORDER = ['tokens', 'activity', 'rankings', 'time', 'invocations', 'space']
+      const DEFAULT_OVERVIEW_CARD_ORDER = ['tokens', 'activity', 'time', 'invocations', 'space']
       const OV_ORDER_STORAGE_KEY = 'ui:overviewCardOrder'
       const OV_ORDER_LS_KEY = 'insighter:overviewCardOrder:v1'
       let overviewDragState = null
@@ -6791,7 +6785,8 @@
           if (
             joined === 'tokens,time,rankings,space' ||
             joined === 'tokens,activity,time,rankings,space' ||
-            joined === 'tokens,activity,rankings,time,space'
+            joined === 'tokens,activity,rankings,time,space' ||
+            joined === 'tokens,activity,rankings,time,invocations,space'
           ) {
             return [...DEFAULT_OVERVIEW_CARD_ORDER]
           }
@@ -6799,7 +6794,8 @@
         const valid = new Set(DEFAULT_OVERVIEW_CARD_ORDER)
         const out = []
         if (Array.isArray(raw)) {
-          for (const id of raw) {
+          for (const rawId of raw) {
+            const id = rawId === 'rankings' ? 'activity' : rawId
             if (typeof id === 'string' && valid.has(id) && !out.includes(id)) out.push(id)
           }
         }
@@ -7792,6 +7788,31 @@
       let actResizeObserver = null
       let actRenderLastW = 0
 
+      function syncOvInsightsTabUI() {
+        const active = state.ovInsightsTab === 'rankings' ? 'rankings' : 'activity'
+        document.querySelectorAll('.flow-card-tab[data-ovtab]').forEach((btn) => {
+          const isAct = btn.dataset.ovtab === active
+          btn.classList.toggle('active', isAct)
+          btn.setAttribute('aria-selected', isAct ? 'true' : 'false')
+        })
+        const actPanel = $('ov-panel-activity')
+        const rankPanel = $('ov-panel-rankings')
+        if (actPanel) actPanel.classList.toggle('hidden', active !== 'activity')
+        if (rankPanel) rankPanel.classList.toggle('hidden', active !== 'rankings')
+      }
+
+      function setOvInsightsTab(nextTab) {
+        const resolved = nextTab === 'rankings' ? 'rankings' : 'activity'
+        state.ovInsightsTab = resolved
+        hideTmTooltip()
+        syncOvInsightsTabUI()
+        if (resolved === 'activity' && state.tab === 'overview') {
+          requestAnimationFrame(() => {
+            if (state.lastActivity) renderTokenActivity(state.lastActivity)
+          })
+        }
+      }
+
       function syncActivityViewButtons() {
         const isBar = state.activityView === 'bar'
         document.querySelectorAll('.dim-btn[data-actview]').forEach((b) => {
@@ -8108,8 +8129,11 @@
           if (seq !== state.overviewSeq) return
           $('overview-skeleton').classList.add('hidden')
           $('overview-body').classList.remove('hidden')
+          const errHtml = `<div class="empty-state">${escHtml(t('loadFailed', { msg: err && err.message ? err.message : String(err) }))}</div>`
           const list = $('rank-list')
-          list.innerHTML = `<div class="empty-state">${escHtml(t('loadFailed', { msg: err && err.message ? err.message : String(err) }))}</div>`
+          if (list) list.innerHTML = errHtml
+          const actMount = $('activity-chart-mount')
+          if (actMount) actMount.innerHTML = errHtml
         } finally {
           endLoad()
         }
@@ -8709,6 +8733,7 @@
         }
         stage.style.transform = `translate(${Math.round(clamped.tx)}px, ${Math.round(clamped.ty)}px)`
         vp.style.backgroundPosition = `${Math.round(clamped.tx)}px ${Math.round(clamped.ty)}px`
+        syncBranchToolbarButtons()
       }
 
       function applyBranchZoom(nextZoom, anchorClientX, anchorClientY) {
@@ -9094,10 +9119,9 @@
         return g
       }
 
-      function renderBranchLiveBar(topoRoot, graph, flowDotCount) {
+      function renderBranchLiveBar(topoRoot, graph, liveFlowCount) {
         const bar = $('branch-live-bar')
         const countsEl = $('branch-live-counts')
-        const toggleBtn = $('btn-branch-flow')
         if (!bar || !countsEl) return
         if (!topoRoot || state.treeView !== 'branch' || state.flowMode === 'timeline') {
           bar.classList.add('hidden')
@@ -9125,17 +9149,8 @@
         if (sum.error > 0) appendStat('error', t('liveError', { count: sum.error }), 'error')
         bar.classList.remove('hidden')
 
-        if (toggleBtn) {
-          if (flowDotCount > 0) {
-            toggleBtn.classList.remove('hidden')
-            toggleBtn.classList.toggle('active', Boolean(state.branchShowFlow))
-            toggleBtn.textContent = t('branchFlowToggleCount', { count: flowDotCount })
-          } else {
-            toggleBtn.classList.add('hidden')
-          }
-        }
         const legH = $('leg-handoff-wrap')
-        if (legH) legH.classList.toggle('hidden', !(flowDotCount > 0 && state.branchShowFlow))
+        if (legH) legH.classList.toggle('hidden', !(liveFlowCount > 0))
       }
 
       function renderBranchFlowTicker(graph) {
@@ -9485,9 +9500,13 @@
           activeFlowEdgeIds.add(pe.edgeId)
         }
 
-        const flowDotCount = flowRecordByKey.size + liveWorkingPulses.length
-        const showFlow = Boolean(state.branchShowFlow && flowDotCount > 0)
-        renderBranchLiveBar(topoRoot, state.lastGraph, flowDotCount)
+        const activeRecs = [...flowRecordByKey.values()]
+          .filter((r) => r.active)
+          .sort((a, b) => (b.latestAt || 0) - (a.latestAt || 0))
+          .slice(0, 5)
+        const liveFlowCount = activeRecs.length + liveWorkingPulses.length
+        const showFlow = liveFlowCount > 0
+        renderBranchLiveBar(topoRoot, state.lastGraph, liveFlowCount)
         renderBranchFlowTicker(state.lastGraph)
 
         // Build per-node latest incoming/outgoing narrative context from graph.flowEvents
@@ -9608,8 +9627,6 @@
         }
 
         if (showFlow) {
-          const allRecs = [...flowRecordByKey.values()].sort((a, b) => (b.latestAt || 0) - (a.latestAt || 0))
-          const activeRecs = allRecs.filter((r) => r.active).slice(0, 5)
           let usedDots = 0
           activeRecs.forEach((rec, i) => {
             ambientFlowLayer.appendChild(createFlowPacketEl(rec.motion, 'active', (i % 4) * 0.45))
@@ -9620,11 +9637,6 @@
             ambientFlowLayer.appendChild(createFlowPacketEl(p.motion, 'active', ((i + usedDots) % 4) * 0.42))
             usedDots++
           })
-          if (usedDots === 0 && allRecs.length > 0) {
-            allRecs.slice(0, 2).forEach((rec, i) => {
-              ambientFlowLayer.appendChild(createFlowPacketEl(rec.motion, 'idle', i * 0.7))
-            })
-          }
         }
 
         stage.appendChild(svg)
@@ -10009,6 +10021,7 @@
         if (ganttLeg) ganttLeg.classList.toggle('hidden', !isGantt)
         syncFlowCardTabUI()
         if (isTree && state.treeView === 'branch') syncBranchToolbarButtons()
+        if (isEvg) syncEvgToolbarButtons()
         if (!isEvg) destroyEvgCtx()
         if (!isGantt) destroyGanttCtx()
       }
@@ -12071,6 +12084,16 @@
           lastShownY = sy
         }
         evgVp.style.backgroundPosition = `${Math.round(tx)}px ${Math.round(ty)}px`
+        syncEvgToolbarButtons()
+      }
+
+      function syncEvgToolbarButtons() {
+        const fitBtn = $('btn-evg-fit')
+        if (fitBtn) {
+          const isFocus = state.evgCameraMode === 'focus'
+          fitBtn.textContent = isFocus ? t('evgCamOverview') : t('evgCamFocus')
+          fitBtn.title = isFocus ? t('evgCamOverviewTitle') : t('evgCamFocusTitle')
+        }
       }
 
       function applyEvgZoom(nextZoom, anchorClientX, anchorClientY) {
@@ -12092,22 +12115,89 @@
         applyEvgTransform()
       }
 
-      function focusEvgReadable() {
+      function findEvgFocusTargets(layout) {
+        if (!layout || !Array.isArray(layout.nodes) || layout.nodes.length === 0) return []
+        const lens = state.evgLens || 'all'
+        const lensMatched = layout.nodes.filter((n) => evgNodeMatchesLens(n, lens))
+        const poolBase = lensMatched.length > 0 ? lensMatched : layout.nodes
+        const nonMilestones = poolBase.filter((n) => n.kind !== 'milestone')
+        const pool = nonMilestones.length > 0 ? nonMilestones : poolBase
+        const liveOf = (n) => {
+          const linked = n.linkedNodeId ? state.nodeById.get(n.linkedNodeId) : null
+          if (linked) return resolveNodeLiveState(linked)
+          if (n.kind === 'wait_gap') return 'waiting'
+          if (n.kind === 'error_pulse' || n.hasSelfLoop) return 'error'
+          return 'done'
+        }
+        const byRecency = (a, b) =>
+          Math.max(b.endTs || 0, b.ts || 0) - Math.max(a.endTs || 0, a.ts || 0) || (b.y || 0) - (a.y || 0)
+
+        const working = pool.filter((n) => liveOf(n) === 'working').sort(byRecency)
+        if (working.length > 0) return working
+        const waiting = pool.filter((n) => liveOf(n) === 'waiting').sort(byRecency)
+        if (waiting.length > 0) return waiting
+        const errored = pool.filter((n) => liveOf(n) === 'error').sort(byRecency)
+        if (errored.length > 0) return errored
+        return [[...pool].sort(byRecency)[0]]
+      }
+
+      function focusEvgNodes(nodeIds, opts) {
         if (!evgViewCtx) return false
-        const { evgVp, totalW, totalH } = evgViewCtx
+        const { evgVp, nodes } = evgViewCtx
         if (!evgVp.clientWidth || !evgVp.clientHeight) return false
+        const wanted = new Set(nodeIds || [])
+        const matched = nodes.filter((it) => wanted.has(it.id))
+        if (matched.length === 0) return false
         const vw = evgVp.clientWidth
         const vh = evgVp.clientHeight
         const axisW = getEvgAxisW()
         const contentW = Math.max(120, vw - axisW)
-        const pad = 18
-        const fitW = (contentW - pad * 2) / Math.max(1, totalW)
-        const z = Math.max(0.72, Math.min(1.0, fitW))
+        const ordered = (nodeIds || []).map((id) => matched.find((it) => it.id === id)).filter(Boolean)
+        const primary = ordered[0] || matched[0]
+        let z
+        let cx
+        let cy
+        if (matched.length === 1) {
+          z = Math.max(0.72, Math.min(1.0, (contentW - 40) / (primary.w * 1.35)))
+          cx = primary.x + primary.w / 2
+          cy = primary.y + primary.h / 2
+        } else {
+          let minX = Infinity
+          let minY = Infinity
+          let maxX = -Infinity
+          let maxY = -Infinity
+          for (const it of matched) {
+            if (it.x < minX) minX = it.x
+            if (it.y < minY) minY = it.y
+            if (it.x + it.w > maxX) maxX = it.x + it.w
+            if (it.y + it.h > maxY) maxY = it.y + it.h
+          }
+          const boxW = Math.max(1, maxX - minX)
+          const boxH = Math.max(1, maxY - minY)
+          const fitZoom = Math.min((contentW - 44) / boxW, (vh - 44) / boxH)
+          if (fitZoom >= 0.65) {
+            z = Math.min(1.0, fitZoom)
+            cx = (minX + maxX) / 2
+            cy = (minY + maxY) / 2
+          } else {
+            z = Math.max(0.72, Math.min(1.0, (contentW - 40) / (primary.w * 1.35)))
+            cx = primary.x + primary.w / 2
+            cy = primary.y + primary.h / 2
+          }
+        }
         state.evgZoom = z
-        state.evgTx = axisW + (contentW - totalW * z) / 2
-        state.evgTy = totalH * z <= vh - pad * 2 ? (vh - totalH * z) / 2 : pad
+        state.evgTx = axisW + contentW / 2 - cx * z
+        state.evgTy = vh / 2 - cy * z
+        if (opts && opts.setMode) state.evgCameraMode = opts.setMode
         applyEvgTransform()
+        syncEvgToolbarButtons()
         return true
+      }
+
+      function focusCurrentEvg() {
+        const targets = findEvgFocusTargets(state.evgLastLayout)
+        if (targets.length === 0) return fitEvgView()
+        return focusEvgNodes(targets.map((n) => n.id), { setMode: 'focus' })
       }
 
       function fitEvgView() {
@@ -12124,13 +12214,17 @@
         state.evgTx = axisW + (contentW - totalW * z) / 2
         state.evgTy = Math.max(pad, (vh - totalH * z) / 2)
         applyEvgTransform()
+        syncEvgToolbarButtons()
         return true
       }
 
       function applyEvgCameraOrTransform() {
-        if (state.evgCameraMode === 'readable') focusEvgReadable()
+        if (state.evgCameraMode === 'focus') focusCurrentEvg()
         else if (state.evgCameraMode === 'fit') fitEvgView()
-        else applyEvgTransform()
+        else {
+          applyEvgTransform()
+          syncEvgToolbarButtons()
+        }
       }
 
       function centerEvgOnNode(projectedId) {
@@ -12164,7 +12258,7 @@
             : null
           state.evgLastLayout = nextLayout
         }
-        state.evgCameraMode = 'readable'
+        state.evgCameraMode = 'focus'
         renderEventGraph(state.lastGraph, $('tl-container'))
         requestAnimationFrame(() => applyEvgCameraOrTransform())
         if ($('drawer').classList.contains('open') && state.evgDrawerNodeId && state.evgLastLayout) {
@@ -12273,21 +12367,6 @@
           loopSeg.appendChild(b)
         }
         modeGroup.appendChild(loopSeg)
-
-        const barSep = document.createElement('span')
-        barSep.className = 'evg-bar-sep'
-        modeGroup.appendChild(barSep)
-
-        const flowBtn = document.createElement('button')
-        flowBtn.type = 'button'
-        flowBtn.className = 'branch-flow-toggle' + (state.evgShowFlow ? ' active' : '')
-        flowBtn.title = t('evgHudFlowTitle')
-        flowBtn.innerHTML = `<span class="live-dot ${state.evgShowFlow ? 'working' : 'parked'}"></span><span>${escHtml(t('evgHudFlow'))}</span>`
-        flowBtn.addEventListener('click', () => {
-          state.evgShowFlow = !state.evgShowFlow
-          renderEventGraph(state.lastGraph, $('tl-container'))
-        })
-        modeGroup.appendChild(flowBtn)
 
         barMain.appendChild(modeGroup)
         toolbarCard.appendChild(barMain)
@@ -12450,7 +12529,7 @@
           }
           svg.appendChild(path)
 
-          if (state.evgShowFlow && bothMatch && (e.isCycle || e.isSelfLoop || isLiveEdge || (lens === 'critical' && e.isCritical))) {
+          if (bothMatch && (e.isCycle || e.isSelfLoop || isLiveEdge || (lens === 'critical' && e.isCritical))) {
             const dot = document.createElementNS(SVG_NS, 'circle')
             dot.setAttribute('r', e.isCycle || e.isSelfLoop ? '3.3' : '2.9')
             dot.setAttribute('fill', palette[mk])
@@ -12616,7 +12695,7 @@
           ? new ResizeObserver(() => {
               if (!evgViewCtx || evgViewCtx.evgVp !== evgVp || !evgVp.clientWidth || !evgVp.clientHeight) return
               const nw = evgVp.clientWidth
-              if (state.evgCameraMode === 'readable' || state.evgCameraMode === 'fit' || Math.abs(nw - lastVpW) > 24) {
+              if (state.evgCameraMode === 'focus' || state.evgCameraMode === 'fit' || Math.abs(nw - lastVpW) > 24) {
                 lastVpW = nw
                 applyEvgCameraOrTransform()
               } else {
@@ -12641,7 +12720,7 @@
           resizeObs,
         }
 
-        if (state.evgCameraMode === 'readable' || state.evgCameraMode === 'fit') {
+        if (state.evgCameraMode === 'focus' || state.evgCameraMode === 'fit') {
           requestAnimationFrame(() => applyEvgCameraOrTransform())
         } else {
           applyEvgTransform()
@@ -12690,7 +12769,17 @@
           else if (e.key === 'ArrowDown') state.evgTy -= step
           else if (e.key === '+' || e.key === '=') { e.preventDefault(); state.evgCameraMode = 'manual'; applyEvgZoom(state.evgZoom + 0.15); return }
           else if (e.key === '-') { e.preventDefault(); state.evgCameraMode = 'manual'; applyEvgZoom(state.evgZoom - 0.15); return }
-          else if (e.key === '0') { e.preventDefault(); state.evgCameraMode = 'fit'; fitEvgView(); return }
+          else if (e.key === '0') {
+            e.preventDefault()
+            if (state.evgCameraMode === 'focus') {
+              state.evgCameraMode = 'fit'
+              fitEvgView()
+            } else {
+              state.evgCameraMode = 'focus'
+              focusCurrentEvg()
+            }
+            return
+          }
           else return
           e.preventDefault()
           state.evgCameraMode = 'manual'
@@ -12840,6 +12929,7 @@
         const seq = ++state.runsSeq
         beginLoad()
         if (!state.runsLoaded) {
+          renderFlowRetroSkeleton()
           renderTreeSkeleton()
           renderTimelineSkeleton()
         }
@@ -12971,7 +13061,11 @@
 
       function hideFlowRetroCards() {
         const retroCard = $('flow-retro-card')
-        if (retroCard) retroCard.classList.add('hidden')
+        if (retroCard) {
+          retroCard.classList.remove('is-loading')
+          retroCard.removeAttribute('aria-busy')
+          retroCard.classList.add('hidden')
+        }
         const tabWrap = $('flow-retro-dim-tabs')
         if (tabWrap) {
           tabWrap.innerHTML = ''
@@ -12981,13 +13075,51 @@
         if (dList) dList.innerHTML = `<div class="note">${escHtml(t('retroEmpty'))}</div>`
       }
 
+      function renderFlowRetroSkeleton() {
+        const card = $('flow-retro-card')
+        if (card) {
+          card.classList.remove('hidden')
+          card.classList.add('is-loading')
+          card.setAttribute('aria-busy', 'true')
+        }
+        const sumEl = $('flow-retro-summary')
+        if (sumEl) {
+          sumEl.innerHTML = `<span class="skel flow-retro-skel-summary" title="${escHtml(t('flowRetroLoading'))}" aria-hidden="true"></span>`
+        }
+        const badges = $('flow-retro-badges')
+        if (badges) {
+          badges.innerHTML = `<span class="skel flow-retro-skel-badge" aria-hidden="true"></span>`
+        }
+        if (!state.flowRetroCollapsed) {
+          const confNoteEl = $('flow-retro-conf-note')
+          if (confNoteEl) confNoteEl.classList.add('hidden')
+          const codeEl = $('flow-retro-code')
+          if (codeEl) codeEl.classList.add('hidden')
+          const fList = $('flow-retro-findings')
+          if (fList) {
+            fList.innerHTML =
+              `<div class="skel" style="height:28px;width:100%"></div>` +
+              `<div class="skel" style="height:28px;width:86%"></div>`
+          }
+        }
+        if (!state.lastFlowRetro) {
+          const dList = $('flow-retro-dim-list')
+          if (dList) {
+            dList.innerHTML =
+              `<div class="skel" style="height:30px;width:100%"></div>` +
+              `<div class="skel" style="height:30px;width:90%"></div>`
+          }
+        }
+      }
+
       function renderFlowRetroCard(report) {
         const card = $('flow-retro-card')
         if (!report) {
           hideFlowRetroCards()
           return
         }
-        card.classList.remove('hidden')
+        card.classList.remove('hidden', 'is-loading')
+        card.removeAttribute('aria-busy')
         $('flow-retro-chev').textContent = '▸'
         $('flow-retro-chev').classList.toggle('open', !state.flowRetroCollapsed)
         setCollapsibleOpen($('flow-retro-collapse'), !state.flowRetroCollapsed)
@@ -13139,13 +13271,17 @@
         }
       }
 
-      async function loadFlowRetro(runId, force = false) {
+      async function loadFlowRetro(runId, force = false, silent = false) {
         if (!runId) {
           state.lastFlowRetro = null
           hideFlowRetroCards()
           return
         }
         const seq = ++state.flowRetroSeq
+        const isDifferentRun = !state.lastFlowRetro || (state.lastFlowRetro.subject && state.lastFlowRetro.subject.id !== runId)
+        if (!silent && isDifferentRun) {
+          renderFlowRetroSkeleton()
+        }
         try {
           const req = {
             subjectType: 'run',
@@ -13172,6 +13308,7 @@
         const seq = ++state.graphSeq
         if (!silent) {
           beginLoad()
+          renderFlowRetroSkeleton()
           if (state.tab === 'flow') {
             if (state.flowMode !== 'timeline') renderTreeSkeleton()
             else renderTimelineSkeleton()
@@ -13202,7 +13339,7 @@
             state.evgZoom = 1
             state.evgTx = 0
             state.evgTy = 0
-            state.evgCameraMode = 'readable'
+            state.evgCameraMode = 'focus'
             state.evgSelectedId = null
             state.evgDrawerNodeId = null
             state.evgLastLayout = null
@@ -13234,7 +13371,7 @@
           const nowRetro = Date.now()
           if (!silent || isNewRun || force || nowRetro - (state.lastFlowRetroAt || 0) >= 15000) {
             state.lastFlowRetroAt = nowRetro
-            void loadFlowRetro(graph.run.runId, force)
+            void loadFlowRetro(graph.run.runId, force, silent && !isNewRun)
           }
           if (state.tab === 'flow') {
             if (state.flowMode !== 'timeline') renderTreeView()
@@ -13976,6 +14113,7 @@
             cleanupTreemapsInside(detailPane)
             detailPane.innerHTML = `<div class="sess-detail-empty">${escHtml(t('sessDetailEmpty'))}</div>`
             detailPane.dataset.sessId = ''
+            detailPane.dataset.renderKey = ''
             detailPane.classList.toggle('hidden', !splitMode)
           }
           return
@@ -14146,16 +14284,27 @@
           })
         }
 
+        function sessionDetailRenderKey(item) {
+          if (!item) return ''
+          return `${item.sessionId}|${item.endedAt || 0}|${item.requestCount || 0}|${item.totalTokens || 0}|${item.confidence || ''}|${item.status || ''}|${state.lang}`
+        }
+
         function renderSessionDetailPane(item) {
           if (!detailPane) return
+          const nextKey = sessionDetailRenderKey(item)
+          if (nextKey && detailPane.dataset.renderKey === nextKey && detailPane.childElementCount > 0) {
+            return
+          }
           cleanupTreemapsInside(detailPane)
           detailPane.innerHTML = ''
           if (!item) {
             detailPane.dataset.sessId = ''
+            detailPane.dataset.renderKey = ''
             detailPane.innerHTML = `<div class="sess-detail-empty">${escHtml(t('sessDetailEmpty'))}</div>`
             return
           }
           detailPane.dataset.sessId = item.sessionId
+          detailPane.dataset.renderKey = nextKey
           const st = item.status || 'completed'
           const hdr = document.createElement('div')
           hdr.className = 'sess-detail-header'
@@ -14331,7 +14480,9 @@
             targetEl.appendChild(card)
           }
         }
-        for (const r of roots) renderSessionNode(r, list, false)
+        const frag = document.createDocumentFragment()
+        for (const r of roots) renderSessionNode(r, frag, false)
+        list.appendChild(frag)
         if (detailPane) {
           if (splitMode) {
             detailPane.classList.remove('hidden')
@@ -14341,15 +14492,16 @@
             cleanupTreemapsInside(detailPane)
             detailPane.innerHTML = ''
             detailPane.dataset.sessId = ''
+            detailPane.dataset.renderKey = ''
             detailPane.classList.add('hidden')
           }
         }
         pruneDetachedTreemaps()
       }
 
-      async function loadSessions() {
+      async function loadSessions(showSkeleton = !state.sessLoaded) {
         const seq = ++state.sessSeq
-        renderSessionsSkeleton()
+        if (showSkeleton && state.sessItems.length === 0) renderSessionsSkeleton()
         beginLoad()
         try {
           const req = { sort: state.sessSort, limit: 60, ...buildScopeQueryParams() }
@@ -15021,7 +15173,8 @@
             else renderTimeline(state.lastGraph)
           }
           syncBranchToolbarButtons()
-          if (state.lastFlowRetro) void loadFlowRetro(state.lastGraph.run.runId, false)
+          syncEvgToolbarButtons()
+          if (state.lastFlowRetro) void loadFlowRetro(state.lastGraph.run.runId, false, true)
         }
         if (state.reqLoaded) renderRequests()
         renderRequestsNewBanner()
@@ -15490,7 +15643,7 @@
           if (state.tab === 'flow') {
             await loadRuns(true)
           } else if (state.tab === 'sessions') {
-            await loadSessions()
+            await loadSessions(false)
           } else if (state.tab === 'requests') {
             await loadRequests(false)
           } else if (state.tab === 'settings') {
@@ -15648,6 +15801,7 @@
         }, 120)
       })
       $('flow-retro-head').addEventListener('click', () => {
+        if ($('flow-retro-card').classList.contains('is-loading')) return
         state.flowRetroCollapsed = !state.flowRetroCollapsed
         $('flow-retro-chev').textContent = '▸'
         $('flow-retro-chev').classList.toggle('open', !state.flowRetroCollapsed)
@@ -15669,6 +15823,7 @@
           } else {
             state.flowMode = 'timeline'
             state.tlView = v
+            if (v === 'eventgraph') state.evgCameraMode = 'focus'
             renderTimeline(state.lastGraph)
           }
         })
@@ -15729,24 +15884,27 @@
       $('btn-evg-out').addEventListener('click', () => {
         state.evgCameraMode = 'manual'
         applyEvgZoom(state.evgZoom - 0.15)
+        syncEvgToolbarButtons()
       })
       $('btn-evg-in').addEventListener('click', () => {
         state.evgCameraMode = 'manual'
         applyEvgZoom(state.evgZoom + 0.15)
+        syncEvgToolbarButtons()
       })
       $('btn-evg-fit').addEventListener('click', () => {
-        state.evgCameraMode = 'fit'
-        fitEvgView()
-      })
-      $('btn-evg-100').addEventListener('click', () => {
-        state.evgCameraMode = 'manual'
-        state.evgZoom = 1
-        if (evgViewCtx) {
-          const axisW = getEvgAxisW()
-          state.evgTx = axisW + Math.max(12, ((evgViewCtx.evgVp.clientWidth || 720) - axisW - evgViewCtx.totalW) / 2)
-          state.evgTy = 16
+        if (!evgViewCtx) {
+          state.evgCameraMode = state.evgCameraMode === 'focus' ? 'fit' : 'focus'
+          renderTimeline(state.lastGraph)
+          return
         }
-        applyEvgTransform()
+        if (state.evgCameraMode === 'focus') {
+          state.evgCameraMode = 'fit'
+          fitEvgView()
+        } else {
+          state.evgCameraMode = 'focus'
+          focusCurrentEvg()
+        }
+        syncEvgToolbarButtons()
       })
       $('btn-gantt-out').addEventListener('click', () => {
         applyGanttZoom(state.ganttZoom / 1.35)
@@ -15806,6 +15964,9 @@
           void loadOverview(false)
         }
       })
+      document.querySelectorAll('.flow-card-tab[data-ovtab]').forEach((btn) => {
+        btn.addEventListener('click', () => setOvInsightsTab(btn.dataset.ovtab))
+      })
       document.querySelectorAll('.dim-btn[data-dim]').forEach((btn) => {
         btn.addEventListener('click', () => {
           state.dim = btn.dataset.dim
@@ -15820,13 +15981,6 @@
           syncInvocationsTabUI()
         })
       })
-      const btnBranchFlow = $('btn-branch-flow')
-      if (btnBranchFlow) {
-        btnBranchFlow.addEventListener('click', () => {
-          state.branchShowFlow = !state.branchShowFlow
-          if (state.topoRoot && state.treeView === 'branch') renderTreeBranch(state.topoRoot)
-        })
-      }
       const tickerHead = $('branch-ticker-head')
       if (tickerHead) {
         tickerHead.addEventListener('click', () => {
@@ -15970,6 +16124,10 @@
             }
           } else if (reason === 'workspace') {
             void checkWorkspaceVisibilitySync()
+          } else if (reason === 'links') {
+            if (state.tab === 'sessions') {
+              void loadSessions(false)
+            }
           } else {
             if (!payload || payload.requestsChanged !== false) {
               if (state.tab === 'requests') {
@@ -16031,7 +16189,7 @@
               const targetWt = resolveTargetSpacePath()
               if (targetWt) void loadWorktreeSpace(targetWt, false, false)
             } else if (state.tab === 'sessions') {
-              void loadSessions()
+              void loadSessions(false)
             } else if (state.tab === 'requests') {
               state.reqStale = false
               if (state.reqLoaded) void syncRequestsIncremental()
@@ -16489,7 +16647,7 @@
           if (state.tab === 'sessions' && state.sessLoaded) {
             renderSessions()
           } else if (state.tab === 'overview') {
-            if (state.lastActivity) renderTokenActivity(state.lastActivity)
+            if (state.ovInsightsTab === 'activity' && state.lastActivity) renderTokenActivity(state.lastActivity)
           } else if (state.tab === 'flow' && state.flowMode === 'timeline' && state.tlView === 'eventgraph' && evgViewCtx) {
             applyEvgCameraOrTransform()
           } else if (state.tab === 'flow' && state.flowMode === 'timeline' && state.tlView === 'gantt' && ganttViewCtx) {
@@ -16507,6 +16665,7 @@
 
       applyStaticI18n()
       syncLangButtons()
+      syncOvInsightsTabUI()
       syncActivityViewButtons()
       syncSpaceViewButtons()
       syncAllFilterControls()

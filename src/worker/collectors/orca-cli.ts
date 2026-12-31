@@ -411,10 +411,14 @@ export class OrcaCliCollector {
   private inFlightWorkers: Promise<{ workers: RawWorker[]; warnings: string[] }> | null = null
   private readonly runWorkersCache = new Map<string, { at: number; ttlMs: number; data: { workers: RawWorker[]; warnings: string[] } }>()
   private readonly inFlightRunWorkers = new Map<string, Promise<{ workers: RawWorker[]; warnings: string[] }>>()
-  private readonly snapshotCache = new Map<string, { at: number; ttlMs: number; data: RunSnapshot }>()
+  private readonly snapshotCache = new Map<
+    string,
+    { at: number; ttlMs: number; hasActive: boolean; updatedAt: string | number | null; data: RunSnapshot }
+  >()
   private readonly inFlightSnapshots = new Map<string, Promise<RunSnapshot>>()
   private readonly agentInfoCache = new Map<string, { at: number; data: RawCreatorAgentInfo | null }>()
   private readonly inFlightAgentInfo = new Map<string, Promise<RawCreatorAgentInfo | null>>()
+  public snapshotCacheVersion = 0
 
   constructor(runner: OrcaCliRunner = defaultOrcaCliRunner()) {
     this.runner = runner
@@ -607,11 +611,32 @@ export class OrcaCliCollector {
     }
   }
 
-  async getRunSnapshot(runId: string, force = false): Promise<RunSnapshot> {
+  async getRunSnapshot(
+    runId: string,
+    force = false,
+    opts?: { expectedUpdatedAt?: string | number | null }
+  ): Promise<RunSnapshot> {
     const now = Date.now()
+    const hasExpected = opts?.expectedUpdatedAt !== undefined && opts?.expectedUpdatedAt !== null
     if (!force) {
       const cached = this.snapshotCache.get(runId)
-      if (cached && now - cached.at < cached.ttlMs) return cached.data
+      if (cached) {
+        const expectedMatches =
+          hasExpected &&
+          cached.updatedAt !== null &&
+          String(opts!.expectedUpdatedAt) === String(cached.updatedAt)
+        const expectedDiffers =
+          hasExpected &&
+          cached.updatedAt !== null &&
+          String(opts!.expectedUpdatedAt) !== String(cached.updatedAt)
+        if (!cached.hasActive && expectedMatches) {
+          cached.at = now
+          return cached.data
+        }
+        if (!expectedDiffers && now - cached.at < cached.ttlMs) {
+          return cached.data
+        }
+      }
       const pending = this.inFlightSnapshots.get(runId)
       if (pending) return pending
     }
@@ -624,13 +649,152 @@ export class OrcaCliCollector {
         const st = `${w.workerState ?? ''} ${w.dispatchStatus ?? ''} ${w.projection?.stage?.activity ?? ''}`.toLowerCase()
         return st.includes('ready') || st.includes('active') || st.includes('working') || st.includes('wait') || st.includes('block') || st.includes('dispatched')
       })
-      this.snapshotCache.set(runId, { at: Date.now(), ttlMs: hasActive ? CACHE_TTL_MS : 120_000, data: snap })
+      const updatedAt = snap.run.updated_at ?? opts?.expectedUpdatedAt ?? null
+      this.snapshotCache.set(runId, {
+        at: Date.now(),
+        ttlMs: hasActive ? CACHE_TTL_MS : 120_000,
+        hasActive,
+        updatedAt,
+        data: snap,
+      })
+      if (!hasActive && snap.warnings.length === 0 && updatedAt !== null) {
+        this.snapshotCacheVersion++
+      }
       return snap
     } finally {
       if (this.inFlightSnapshots.get(runId) === promise) {
         this.inFlightSnapshots.delete(runId)
       }
     }
+  }
+
+  exportCompletedSnapshots(maxEntries = 60): {
+    version: 1
+    entries: Array<{
+      runId: string
+      updatedAt: string | number
+      snapshot: {
+        run: RawRun
+        tasks: RawTask[]
+        workers: RawWorker[]
+        dispatchesByTask: Array<[string, RawDispatchDetail]>
+        workerDetailsByDispatch: Array<[string, RawWorkerDetail]>
+        gates: RawGate[]
+        warnings: string[]
+        creatorsByOrcaSessionId?: Array<[string, RawCreatorAgentInfo]>
+        inboxMessages?: RawInboxMessage[]
+        inboxAvailable?: boolean
+      }
+    }>
+  } {
+    const candidates: Array<{
+      runId: string
+      updatedAt: string | number
+      sortTs: number
+      data: RunSnapshot
+    }> = []
+    for (const [runId, entry] of this.snapshotCache.entries()) {
+      if (entry.hasActive || entry.data.warnings.length > 0 || entry.updatedAt === null) continue
+      const parsedTs =
+        typeof entry.updatedAt === 'number'
+          ? entry.updatedAt
+          : Date.parse(String(entry.updatedAt))
+      candidates.push({
+        runId,
+        updatedAt: entry.updatedAt,
+        sortTs: Number.isFinite(parsedTs) ? parsedTs : 0,
+        data: entry.data,
+      })
+    }
+    candidates.sort((a, b) => b.sortTs - a.sortTs || a.runId.localeCompare(b.runId))
+    return {
+      version: 1,
+      entries: candidates.slice(0, Math.max(1, maxEntries)).map((c) => ({
+        runId: c.runId,
+        updatedAt: c.updatedAt,
+        snapshot: {
+          run: c.data.run,
+          tasks: c.data.tasks,
+          workers: c.data.workers,
+          dispatchesByTask: [...c.data.dispatchesByTask.entries()],
+          workerDetailsByDispatch: [...c.data.workerDetailsByDispatch.entries()],
+          gates: c.data.gates,
+          warnings: c.data.warnings,
+          ...(c.data.creatorsByOrcaSessionId
+            ? { creatorsByOrcaSessionId: [...c.data.creatorsByOrcaSessionId.entries()] }
+            : {}),
+          ...(c.data.inboxMessages ? { inboxMessages: c.data.inboxMessages } : {}),
+          ...(typeof c.data.inboxAvailable === 'boolean'
+            ? { inboxAvailable: c.data.inboxAvailable }
+            : {}),
+        },
+      })),
+    }
+  }
+
+  importCompletedSnapshots(raw: unknown): number {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 0
+    const rec = raw as { version?: unknown; entries?: unknown }
+    if (rec.version !== 1 || !Array.isArray(rec.entries)) return 0
+    const now = Date.now()
+    let imported = 0
+    for (const item of rec.entries) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const e = item as Record<string, unknown>
+      const runId = typeof e.runId === 'string' && e.runId ? e.runId : null
+      const updatedAt =
+        typeof e.updatedAt === 'string' ||
+        (typeof e.updatedAt === 'number' && Number.isFinite(e.updatedAt))
+          ? e.updatedAt
+          : null
+      const s = e.snapshot as Record<string, unknown> | undefined
+      if (!runId || updatedAt === null || !s || typeof s !== 'object') continue
+      if (
+        !s.run ||
+        typeof s.run !== 'object' ||
+        !Array.isArray(s.tasks) ||
+        !Array.isArray(s.workers) ||
+        !Array.isArray(s.dispatchesByTask) ||
+        !Array.isArray(s.workerDetailsByDispatch) ||
+        !Array.isArray(s.gates) ||
+        !Array.isArray(s.warnings)
+      ) {
+        continue
+      }
+      const existing = this.snapshotCache.get(runId)
+      if (existing && existing.at > 0 && now - existing.at < existing.ttlMs) continue
+      const snap: RunSnapshot = {
+        run: s.run as RawRun,
+        tasks: s.tasks as RawTask[],
+        workers: s.workers as RawWorker[],
+        dispatchesByTask: new Map(s.dispatchesByTask as Array<[string, RawDispatchDetail]>),
+        workerDetailsByDispatch: new Map(
+          s.workerDetailsByDispatch as Array<[string, RawWorkerDetail]>
+        ),
+        gates: s.gates as RawGate[],
+        warnings: s.warnings as string[],
+        ...(Array.isArray(s.creatorsByOrcaSessionId)
+          ? {
+              creatorsByOrcaSessionId: new Map(
+                s.creatorsByOrcaSessionId as Array<[string, RawCreatorAgentInfo]>
+              ),
+            }
+          : {}),
+        ...(Array.isArray(s.inboxMessages)
+          ? { inboxMessages: s.inboxMessages as RawInboxMessage[] }
+          : {}),
+        ...(typeof s.inboxAvailable === 'boolean' ? { inboxAvailable: s.inboxAvailable } : {}),
+      }
+      this.snapshotCache.set(runId, {
+        at: 0,
+        ttlMs: 120_000,
+        hasActive: false,
+        updatedAt,
+        data: snap,
+      })
+      imported++
+    }
+    return imported
   }
 
   private async fetchRunSnapshot(runId: string, force: boolean): Promise<RunSnapshot> {

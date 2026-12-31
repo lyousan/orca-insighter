@@ -289,7 +289,7 @@ export interface StatusResponse {
 }
 
 export interface InsightUpdatedEvent {
-  reason: 'scan' | 'workspace' | 'settings' | 'space' | 'watch' | 'agent'
+  reason: 'scan' | 'workspace' | 'settings' | 'space' | 'watch' | 'agent' | 'links'
   timestamp: number
   statusBarText: string
   revision?: number
