@@ -826,6 +826,7 @@ export interface RunGraphResponse {
     objective: string
     startedAt: number | null
     endedAt: number | null
+    isActive?: boolean
     coordinatorHandle: string | null
     meta?: SemanticMeta
     coordinatorLink?: CoordinatorLinkDto

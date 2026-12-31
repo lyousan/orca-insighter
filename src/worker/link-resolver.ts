@@ -259,10 +259,36 @@ export async function buildFilteredRunsList(opts: {
   }
 }
 
+function countTotalRequests(files: readonly ParsedSessionFile[]): number {
+  let total = 0
+  for (const f of files) total += f.requests.length
+  return total
+}
+
+function hasAnyActiveRun(graphs: ReadonlyMap<string, RunGraphResponse>): boolean {
+  for (const g of graphs.values()) {
+    if (g.run.startedAt !== null && (g.run.isActive ?? g.run.endedAt === null)) {
+      return true
+    }
+  }
+  return false
+}
+
 export class RuntimeLinkResolver {
   private readonly cli: OrcaCliCollector
   private readonly ttlMs: number
-  private cached: { at: number; key: string; result: ResolvedSessionLinksResult } | null = null
+  private cached: {
+    at: number
+    resultNowMs: number
+    key: string
+    snapshots: RunSnapshot[]
+    orcaSourceStatus: LinkCoverageDto['orcaSourceStatus']
+    checkedScope: LinkCoverageDto['checkedScope']
+    warnings: string[]
+    hasActiveRun: boolean
+    fileRequestTotal: number
+    result: ResolvedSessionLinksResult
+  } | null = null
   private inFlight: { key: string; promise: Promise<ResolvedSessionLinksResult> } | null = null
   public revision = 0
 
@@ -298,6 +324,38 @@ export class RuntimeLinkResolver {
     return this.cached?.result.graphsByRunId
   }
 
+  private refreshActiveCacheInMemory(opts: {
+    files: readonly ParsedSessionFile[]
+    bindings: RuntimeBindingsSnapshot
+    pricing?: PricingEvalContext
+    nowMs: number
+    fileRequestTotal: number
+  }): ResolvedSessionLinksResult {
+    const entry = this.cached!
+    if (
+      !entry.hasActiveRun ||
+      (opts.nowMs <= entry.resultNowMs && opts.fileRequestTotal === entry.fileRequestTotal)
+    ) {
+      return entry.result
+    }
+    const refreshed = resolveSessionLinks({
+      snapshots: entry.snapshots,
+      files: opts.files,
+      bindings: opts.bindings,
+      pricing: opts.pricing,
+      orcaSourceStatus: entry.orcaSourceStatus,
+      checkedScope: entry.checkedScope,
+      warnings: entry.warnings,
+      nowMs: opts.nowMs,
+    })
+    entry.result = refreshed
+    entry.resultNowMs = opts.nowMs
+    entry.fileRequestTotal = opts.fileRequestTotal
+    entry.hasActiveRun = hasAnyActiveRun(refreshed.graphsByRunId)
+    this.revision++
+    return refreshed
+  }
+
   async resolve(opts: {
     files: readonly ParsedSessionFile[]
     bindings: RuntimeBindingsSnapshot
@@ -309,12 +367,32 @@ export class RuntimeLinkResolver {
     const nowMs = opts.nowMs ?? Date.now()
     const maxRuns = opts.maxRuns ?? DEFAULT_MAX_RUNS
     const key = `${fingerprintInputs(opts.files, opts.bindings)}:${maxRuns}`
+    const fileRequestTotal = countTotalRequests(opts.files)
 
     if (!opts.force && this.cached && this.cached.key === key && nowMs - this.cached.at < this.ttlMs) {
-      return this.cached.result
+      if (!this.cached.hasActiveRun) {
+        return this.cached.result
+      }
+      return this.refreshActiveCacheInMemory({
+        files: opts.files,
+        bindings: opts.bindings,
+        pricing: opts.pricing,
+        nowMs,
+        fileRequestTotal,
+      })
     }
     if (!opts.force && this.inFlight && this.inFlight.key === key) {
-      return this.inFlight.promise
+      const resolved = await this.inFlight.promise
+      if (this.cached && this.cached.key === key && this.cached.hasActiveRun) {
+        return this.refreshActiveCacheInMemory({
+          files: opts.files,
+          bindings: opts.bindings,
+          pricing: opts.pricing,
+          nowMs,
+          fileRequestTotal,
+        })
+      }
+      return resolved
     }
 
     const promise = (async (): Promise<ResolvedSessionLinksResult> => {
@@ -331,7 +409,18 @@ export class RuntimeLinkResolver {
           warnings: runsRes.warnings,
           nowMs,
         })
-        this.cached = { at: Date.now(), key, result }
+        this.cached = {
+          at: opts.nowMs ?? Date.now(),
+          resultNowMs: nowMs,
+          key,
+          snapshots: [],
+          orcaSourceStatus: 'unavailable',
+          checkedScope: 'none',
+          warnings: [...runsRes.warnings],
+          hasActiveRun: false,
+          fileRequestTotal,
+          result,
+        }
         this.revision++
         return result
       }
@@ -374,7 +463,18 @@ export class RuntimeLinkResolver {
         warnings,
         nowMs,
       })
-      this.cached = { at: Date.now(), key, result }
+      this.cached = {
+        at: opts.nowMs ?? Date.now(),
+        resultNowMs: nowMs,
+        key,
+        snapshots,
+        orcaSourceStatus,
+        checkedScope,
+        warnings,
+        hasActiveRun: hasAnyActiveRun(result.graphsByRunId),
+        fileRequestTotal,
+        result,
+      }
       this.revision++
       return result
     })()

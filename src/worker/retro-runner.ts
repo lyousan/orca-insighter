@@ -14,6 +14,7 @@ import {
   buildSessionSubagentGraph,
   collectExactWorkerSessionIdsFromGraphs,
   getGraphCoordinatorLinks,
+  graphHasExternallyClaimedAgyCoordinator,
   isSessionRunId,
 } from '../domain/join'
 import {
@@ -82,21 +83,57 @@ export interface RetroRunnerDeps {
   makeError?: (message: string, code: 'invalid_params' | 'not_found') => Error
 }
 
+function isGraphActiveRun(g: RunGraphResponse): boolean {
+  return g.run.startedAt !== null && (g.run.isActive ?? g.run.endedAt === null)
+}
+
+function resolveAllocWindowEnd(g: RunGraphResponse, clockMs: number): number | null {
+  if (isGraphActiveRun(g)) {
+    return Math.max(g.run.endedAt ?? g.run.startedAt!, clockMs)
+  }
+  return g.run.endedAt
+}
+
 function collectCoordinatorSessionIds(
   graphs?: ReadonlyMap<string, RunGraphResponse>,
   extraGraph?: RunGraphResponse | null
 ): Set<string> {
   const out = new Set<string>()
-  const addFrom = (g: RunGraphResponse | null | undefined) => {
+  const addFrom = (
+    g: RunGraphResponse | null | undefined,
+    externalWorkerSids?: ReadonlySet<string>
+  ) => {
     if (!g || isSessionRunId(g.run.runId)) return
+    let ownDispatches: Set<string> | null = null
+    if (externalWorkerSids && externalWorkerSids.size > 0) {
+      ownDispatches = new Set<string>()
+      const walkOwn = (n: TreeNodeDto) => {
+        if (n.kind === 'dispatch' && n.sessionId) ownDispatches!.add(n.sessionId)
+        for (const ch of n.children) walkOwn(ch)
+      }
+      walkOwn(g.tree)
+    }
     for (const cl of getGraphCoordinatorLinks(g.run)) {
-      if (cl.sessionId) out.add(cl.sessionId)
+      if (!cl.sessionId) continue
+      if (
+        ownDispatches &&
+        (cl.provider ?? g.run.provider) === 'agy' &&
+        externalWorkerSids!.has(cl.sessionId) &&
+        !ownDispatches.has(cl.sessionId)
+      ) {
+        continue
+      }
+      out.add(cl.sessionId)
     }
   }
   if (graphs) {
-    for (const g of graphs.values()) addFrom(g)
+    for (const g of graphs.values()) {
+      addFrom(g, collectExactWorkerSessionIdsFromGraphs(graphs, g.run.runId))
+    }
   }
-  addFrom(extraGraph)
+  if (extraGraph) {
+    addFrom(extraGraph, collectExactWorkerSessionIdsFromGraphs(graphs, extraGraph.run.runId))
+  }
   return out
 }
 
@@ -256,13 +293,16 @@ export async function executeRetroQuery(
     const externalExactWorkerSids = !isSessionRunId(runId)
       ? collectExactWorkerSessionIdsFromGraphs(deps.siblingRunGraphs, runId)
       : undefined
+    const cachedTargetGraph = deps.siblingRunGraphs?.get(runId)
     const canReuseGraph =
       !q.force &&
       !isSessionRunId(runId) &&
       validConfs.length === 0 &&
-      Boolean(deps.siblingRunGraphs?.get(runId)?.eventGraph)
+      Boolean(cachedTargetGraph?.eventGraph) &&
+      !(cachedTargetGraph && isGraphActiveRun(cachedTargetGraph)) &&
+      !(cachedTargetGraph && graphHasExternallyClaimedAgyCoordinator(cachedTargetGraph, externalExactWorkerSids))
     const graph = canReuseGraph
-      ? deps.siblingRunGraphs!.get(runId)!
+      ? cachedTargetGraph!
       : await deps.getRunGraph(
           runId,
           confFilter,
@@ -355,30 +395,80 @@ export async function executeRetroQuery(
     let retroFiles = matchedFiles
     let allocationSummary = undefined
     if (!isSessionRunId(runId) && matchedFiles.length > 0) {
-      const collectGraphSessionIds = (g: RunGraphResponse): Set<string> => {
+      const collectGraphSessionIds = (
+        g: RunGraphResponse,
+        externalWorkerSids?: ReadonlySet<string>
+      ): Set<string> => {
         const sids = new Set<string>()
+        let ownDispatches: Set<string> | null = null
+        if (externalWorkerSids && externalWorkerSids.size > 0) {
+          ownDispatches = new Set<string>()
+          const walkOwn = (n: TreeNodeDto) => {
+            if (n.kind === 'dispatch' && n.sessionId) ownDispatches!.add(n.sessionId)
+            for (const ch of n.children) walkOwn(ch)
+          }
+          walkOwn(g.tree)
+        }
+        const isExtClaimedAgy = (
+          sid: string | null | undefined,
+          provider: string | null | undefined
+        ): boolean =>
+          Boolean(
+            sid &&
+              ownDispatches &&
+              provider === 'agy' &&
+              externalWorkerSids!.has(sid) &&
+              !ownDispatches.has(sid)
+          )
         const w = (n: TreeNodeDto) => {
-          if (n.sessionId) sids.add(n.sessionId)
+          if (
+            n.sessionId &&
+            !(n.kind === 'run' && isExtClaimedAgy(n.sessionId, n.provider ?? g.run.provider))
+          ) {
+            sids.add(n.sessionId)
+          }
           for (const ch of n.children) w(ch)
         }
         w(g.tree)
         for (const cl of getGraphCoordinatorLinks(g.run)) {
-          if (cl.sessionId) sids.add(cl.sessionId)
+          if (cl.sessionId && !isExtClaimedAgy(cl.sessionId, cl.provider ?? g.run.provider)) {
+            sids.add(cl.sessionId)
+          }
         }
         return sids
       }
 
+      const combinedGraphs = new Map<string, RunGraphResponse>()
+      if (deps.siblingRunGraphs) {
+        for (const [rid, rg] of deps.siblingRunGraphs.entries()) {
+          combinedGraphs.set(rid, rg)
+        }
+      }
+      combinedGraphs.set(graph.run.runId, graph)
+
+      let queryNowMs = graph.generatedAt
+      if (deps.siblingRunGraphs) {
+        for (const [otherId, otherGraph] of deps.siblingRunGraphs.entries()) {
+          if (otherId === graph.run.runId || isSessionRunId(otherId)) continue
+          if (isGraphActiveRun(otherGraph) && otherGraph.generatedAt > queryNowMs) {
+            queryNowMs = otherGraph.generatedAt
+          }
+        }
+      }
+
+      const targetWindowEnd = resolveAllocWindowEnd(graph, queryNowMs)
       const targetWindow: RunAllocationWindow = {
         runId: graph.run.runId,
         startedAt: graph.run.startedAt,
-        endedAt: graph.run.endedAt,
+        endedAt: targetWindowEnd,
         sessionIds: matchedSids,
       }
       const allocWindows: RunAllocationWindow[] = [targetWindow]
       if (deps.siblingRunGraphs) {
         for (const [otherId, otherGraph] of deps.siblingRunGraphs.entries()) {
           if (otherId === graph.run.runId || isSessionRunId(otherId)) continue
-          const otherSids = collectGraphSessionIds(otherGraph)
+          const otherExternalWorkerSids = collectExactWorkerSessionIdsFromGraphs(combinedGraphs, otherId)
+          const otherSids = collectGraphSessionIds(otherGraph, otherExternalWorkerSids)
           let overlapsSession = false
           for (const sid of matchedSids) {
             if (otherSids.has(sid)) {
@@ -390,7 +480,7 @@ export async function executeRetroQuery(
           allocWindows.push({
             runId: otherId,
             startedAt: otherGraph.run.startedAt,
-            endedAt: otherGraph.run.endedAt,
+            endedAt: resolveAllocWindowEnd(otherGraph, queryNowMs),
             sessionIds: otherSids,
           })
         }
@@ -399,12 +489,12 @@ export async function executeRetroQuery(
       const hasMultiRunShare = allocWindows.length > 1
       const hasOutOfWindowReqs =
         graph.run.startedAt !== null &&
-        graph.run.endedAt !== null &&
+        targetWindowEnd !== null &&
         matchedFiles.some((f) =>
           f.requests.some(
             (r) =>
               r.timestamp < graph.run.startedAt! ||
-              (graph.run.endedAt !== null && r.timestamp > graph.run.endedAt!)
+              r.timestamp > targetWindowEnd
           )
         )
 

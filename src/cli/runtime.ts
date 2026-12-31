@@ -526,12 +526,13 @@ export class InsighterService {
     }
   }
 
-  private async resolveSessionLinksForQueries(force = false) {
+  private async resolveSessionLinksForQueries(force = false, nowMs?: number) {
     const resolved = await this.linkResolver.resolve({
       files: this.getEffectiveFiles(),
       bindings: this.tracker.snapshot(),
       pricing: { index: this.pricingCatalog.index, overrides: this.pricingOverrides },
       force,
+      ...(nowMs !== undefined ? { nowMs } : {}),
     })
     if (this.globalStorageEnabled && this.cli.snapshotCacheVersion !== this.lastSavedSnapshotVer) {
       this.lastSavedSnapshotVer = this.cli.snapshotCacheVersion
@@ -985,6 +986,7 @@ export class InsighterService {
     force?: boolean
     includeGraph?: boolean
     days?: number
+    nowMs?: number
     externalWorkerClaimedSessionIds?: ReadonlySet<string>
   }): Promise<RunGraphResponse | { generatedAt: number; run: RunGraphResponse['run']; summary: RunGraphResponse['summary']; gates: GateDto[]; warnings: string[] }> {
     if (!input.runId || typeof input.runId !== 'string') {
@@ -1021,10 +1023,22 @@ export class InsighterService {
       return sessionGraph
     }
     const snap = await this.cli.getRunSnapshot(input.runId, Boolean(input.force))
-    const externalWorkerClaimedSessionIds =
-      input.externalWorkerClaimedSessionIds ??
-      collectExactWorkerSessionIdsFromGraphs(this.linkResolver.getCachedGraphs(), input.runId)
-    const graph = buildRunGraph(snap, files, this.tracker.snapshot(), conf, Date.now(), {
+    const evalNowMs = input.nowMs ?? Date.now()
+    let externalWorkerClaimedSessionIds = input.externalWorkerClaimedSessionIds
+    if (!externalWorkerClaimedSessionIds) {
+      if (!this.linkResolver.getCachedGraphs()) {
+        try {
+          await this.resolveSessionLinksForQueries(Boolean(input.force), evalNowMs)
+        } catch {
+          // Fail-open if bounded listRuns / sibling snapshot resolution fails
+        }
+      }
+      externalWorkerClaimedSessionIds = collectExactWorkerSessionIdsFromGraphs(
+        this.linkResolver.getCachedGraphs(),
+        input.runId
+      )
+    }
+    const graph = buildRunGraph(snap, files, this.tracker.snapshot(), conf, evalNowMs, {
       pricing: { index: this.pricingCatalog.index, overrides: this.pricingOverrides },
       ...(externalWorkerClaimedSessionIds.size > 0 ? { externalWorkerClaimedSessionIds } : {}),
     })
@@ -1121,9 +1135,10 @@ export class InsighterService {
     if (subjectType === 'scope' && q.scope !== 'all') {
       await this.ensureWorktreeHierarchy(false)
     }
+    const queryNowMs = Date.now()
     const resolvedLinks =
       subjectType === 'scope' || subjectType === 'session' || Boolean(q.runId)
-        ? await this.resolveSessionLinksForQueries(subjectType === 'scope' ? Boolean(q.force) : false)
+        ? await this.resolveSessionLinksForQueries(subjectType === 'scope' ? Boolean(q.force) : false, queryNowMs)
         : null
     return executeRetroQuery(q, {
       allFiles: this.getEffectiveFiles(),
@@ -1147,6 +1162,7 @@ export class InsighterService {
           force,
           includeGraph: true,
           days: q.days,
+          nowMs: queryNowMs,
           externalWorkerClaimedSessionIds: opts?.externalWorkerClaimedSessionIds,
         }) as Promise<RunGraphResponse>,
     })

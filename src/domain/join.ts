@@ -1633,6 +1633,46 @@ export function collectExactWorkerSessionIdsFromGraphs(
   return out
 }
 
+export function graphHasExternallyClaimedAgyCoordinator(
+  graph: RunGraphResponse,
+  externalWorkerSids?: ReadonlySet<string>
+): boolean {
+  if (!externalWorkerSids || externalWorkerSids.size === 0 || isSessionRunId(graph.run.runId)) {
+    return false
+  }
+  const ownDispatchSids = new Set<string>()
+  const collectDispatches = (node: TreeNodeDto): void => {
+    if (node.kind === 'dispatch' && node.sessionId) ownDispatchSids.add(node.sessionId)
+    for (const ch of node.children) collectDispatches(ch)
+  }
+  collectDispatches(graph.tree)
+
+  const isClaimedAgyCoord = (
+    sid: string | null | undefined,
+    provider: string | null | undefined
+  ): boolean =>
+    Boolean(sid && provider === 'agy' && externalWorkerSids.has(sid) && !ownDispatchSids.has(sid))
+
+  if (isClaimedAgyCoord(graph.tree.sessionId, graph.tree.provider ?? graph.run.provider)) {
+    return true
+  }
+  if (
+    graph.run.coordinatorLink &&
+    isClaimedAgyCoord(
+      graph.run.coordinatorLink.sessionId,
+      graph.run.coordinatorLink.provider ?? graph.run.provider
+    )
+  ) {
+    return true
+  }
+  if (graph.run.coordinatorLinks) {
+    for (const cl of graph.run.coordinatorLinks) {
+      if (isClaimedAgyCoord(cl.sessionId, cl.provider ?? graph.run.provider)) return true
+    }
+  }
+  return false
+}
+
 export interface BuildRunGraphOptions {
   pricing?: PricingEvalContext
   lookup?: SessionLookup
@@ -2578,16 +2618,36 @@ export function buildRunGraph(
     if (b.sessionId) workerHookClaimedSids.add(b.sessionId)
   }
   const externalWorkerClaimedSids = opts?.externalWorkerClaimedSessionIds
-  const runHasOpenWork = snapshot.tasks.some(
-    (t) => !/completed|succeeded|failed|cancelled|done|aborted|stopped/i.test(t.status ?? '')
-  )
+  const TERMINAL_WORK_STATUS_RE =
+    /completed|succeeded|failed|cancelled|canceled|done|aborted|stopped|closed/i
+  const isTaskOpenWork = (t: RunSnapshot['tasks'][number]): boolean => {
+    if (parseTimestampMs(t.completed_at) !== null) return false
+    const status = typeof t.status === 'string' ? t.status.trim() : ''
+    if (status.length > 0) return !TERMINAL_WORK_STATUS_RE.test(status)
+    const specs = dispatchesByTaskId.get(t.id)
+    if (specs && specs.length > 0) {
+      return specs.some((s) => {
+        if (s.detail) {
+          if (parseTimestampMs(s.detail.completed_at) !== null) return false
+          const dStatus = typeof s.detail.status === 'string' ? s.detail.status.trim() : ''
+          return dStatus.length === 0 || !TERMINAL_WORK_STATUS_RE.test(dStatus)
+        }
+        if (s.endedAt !== null) return false
+        const wStatus = (s.worker?.dispatchStatus ?? s.worker?.workerState ?? '').trim()
+        return wStatus.length === 0 || !TERMINAL_WORK_STATUS_RE.test(wStatus)
+      })
+    }
+    return false
+  }
+  const runHasOpenWork = snapshot.tasks.some(isTaskOpenWork)
+  const isActiveRun = runWindowStart !== null && (runHasOpenWork || runWindowEnd === null)
   // Single consistent active Run end time shared across AGY eligibility, published runOut.endedAt (Retro/allocation), and #12 gate clipping.
   const effectiveRunWindowEnd: number | null =
     runWindowStart === null
       ? runWindowEnd
-      : runHasOpenWork || runWindowEnd === null
+      : isActiveRun
         ? Math.max(runWindowEnd ?? runWindowStart, nowMs)
-        : Math.max(runWindowStart, runWindowEnd)
+        : Math.max(runWindowStart, runWindowEnd!)
   const excludedAgyCoordSids = new Set<string>()
 
   function compareAgyCreatorFiles(a: ParsedSessionFile, b: ParsedSessionFile): number {
@@ -2750,14 +2810,14 @@ export function buildRunGraph(
     if (linkSource === 'env_or_meta') return 1
     return 0
   }
-  const addExactCoord = (entry: ResolvedExactCoord): boolean => {
+  const addExactCoord = (entry: ResolvedExactCoord): 'added' | 'merged' | 'rejected' => {
     const canonical = lookup.bySessionId.get(entry.file.session.sessionId) ?? entry.file
     const sid = canonical.session.sessionId
     if (canonical.provider === 'agy') {
       const verdict = classifyAgyCreatorCandidate(canonical, runWindowStart, effectiveRunWindowEnd)
       if (verdict === 'exclude') {
         excludedAgyCoordSids.add(sid)
-        return false
+        return 'rejected'
       }
     }
     const existing = exactCoordBySid.get(sid)
@@ -2770,12 +2830,12 @@ export function buildRunGraph(
         existing.handle = entry.handle
       }
       existing.candidateCount = Math.max(existing.candidateCount, entry.candidateCount)
-      return false
+      return 'merged'
     }
     const normalized: ResolvedExactCoord = { ...entry, file: canonical }
     exactCoordBySid.set(sid, normalized)
     exactCoords.push(normalized)
-    return true
+    return 'added'
   }
 
   let coordFile: ParsedSessionFile | null = null
@@ -2845,14 +2905,14 @@ export function buildRunGraph(
     if (paneSid) {
       const f = lookup.bySessionId.get(paneSid) ?? null
       if (f) {
-        const added = addExactCoord({
+        const outcome = addExactCoord({
           file: f,
           linkSource: 'hook_prompt',
           reason: 'coordinator_creator_pane_hook_binding',
           handle: null,
           candidateCount: 1,
         })
-        if (added && f.provider !== 'agy') continue
+        if (outcome !== 'rejected' && f.provider !== 'agy') continue
       }
     }
     const res = resolveCreatorSessions(cid, runWindowStart, effectiveRunWindowEnd)
@@ -3393,6 +3453,7 @@ export function buildRunGraph(
     objective: snapshot.run.objective || snapshot.run.id,
     startedAt: runWindowStart ?? runNode.startedAt,
     endedAt: effectiveRunWindowEnd ?? runNode.endedAt,
+    isActive: isActiveRun,
     coordinatorHandle: snapshot.run.coordinator_handle ?? null,
     coordinatorLink,
     ...(coordinatorLinks ? { coordinatorLinks } : {}),
