@@ -437,8 +437,15 @@ test('parsers extract turn timing (LLM/tool/in-turn wait), exclude inter-turn id
     )
     const aParsed = await parseAgyFile(agyFile, statOf(agyFile))
     assert.equal(aParsed.turns?.length, 2)
-    assert.equal(aParsed.turns?.[0].llmMs, 5000)
-    assert.equal(aParsed.turns?.[0].inTurnWaitMs, 35000)
+    assert.equal(aParsed.turns?.[0].llmMs, 10000)
+    assert.equal(aParsed.turns?.[0].inTurnWaitMs, 0)
+    assert.equal(aParsed.turns?.[0].humanGateMs, 30000)
+    assert.deepEqual(aParsed.turns?.[0].humanGateIntervals, [
+      {
+        startMs: Date.parse('2026-12-24T01:00:05Z'),
+        endMs: Date.parse('2026-12-24T01:00:35Z'),
+      },
+    ])
     assert.equal(aParsed.turns?.[1].llmMs, 14000)
     assert.equal(aParsed.turns?.[1].toolMs, 4000)
   } finally {

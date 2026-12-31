@@ -9,7 +9,7 @@ export type LinkConfidence = 'exact' | 'inferred' | 'unlinked';
 export type DurationKind = 'reported' | 'step_delta' | 'wall_clock';
 export type SessionStatus = 'active' | 'waiting' | 'completed' | 'error';
 
-export const PARSER_SCHEMA_VERSION = 7;
+export const PARSER_SCHEMA_VERSION = 8;
 export const MAX_SESSION_EVENTS_PER_SESSION = 40;
 
 export type SessionEventKind =
@@ -152,6 +152,8 @@ export interface TurnTimingRecord {
   llmMs: number;
   toolMs: number;
   inTurnWaitMs: number;
+  humanGateMs?: number;
+  humanGateIntervals?: Array<{ startMs: number; endMs: number }>;
   models: string[];
 }
 
@@ -280,11 +282,13 @@ export interface AgyOpenTurnCarry {
   startedAt: number;
   lastStepTs: number;
   phaseStartTs: number;
-  pendingPhase: 'llm' | 'tool' | 'wait' | null;
+  pendingPhase: 'llm' | 'tool' | 'wait' | 'human_gate' | null;
   parkAfterToolResult?: boolean;
   llmMs: number;
   toolMs: number;
   inTurnWaitMs: number;
+  humanGateMs?: number;
+  humanGateIntervals?: Array<{ startMs: number; endMs: number }>;
   models: string[];
 }
 
@@ -293,6 +297,7 @@ export interface AgyCarryState {
   seq: number;
   lastStepStatus?: string | null;
   openTurn?: AgyOpenTurnCarry | null;
+  emittedOpenTurnSnapshot?: boolean;
   hasUserInput?: boolean;
   pendingSubagentRoles?: string[];
   abortedCount?: number;
@@ -305,6 +310,7 @@ export interface AgyCarryState {
   events?: SessionEventRecord[];
   isParked?: boolean;
   pendingMcpQueue?: Array<{ server: string; tool: string } | null>;
+  pendingToolQueue?: Array<{ isAskQuestion: boolean; startedAt: number; callId?: string }>;
 }
 
 export interface ParsedSessionFile {

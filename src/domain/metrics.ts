@@ -636,10 +636,11 @@ export function computeOverview(
 
       let sTurnTotal = 0
       for (const t of effectiveTurns) {
-        const tTotal = Math.max(0, t.endedAt - t.startedAt, t.llmMs + t.toolMs + t.inTurnWaitMs)
+        const tHumanGate = Math.max(0, t.humanGateMs ?? 0)
+        const tTotal = Math.max(0, t.endedAt - t.startedAt, t.llmMs + t.toolMs + t.inTurnWaitMs + tHumanGate)
         const tLlm = Math.max(0, t.llmMs)
         const tTool = Math.max(0, t.toolMs)
-        const tWait = Math.max(0, tTotal - tLlm - tTool)
+        const tWait = Math.max(0, tTotal - tLlm - tTool - tHumanGate)
         const tActive = tLlm + tTool
         turnCount++
         turnTotalMs += tTotal
