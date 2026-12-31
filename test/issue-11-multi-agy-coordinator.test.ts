@@ -401,10 +401,28 @@ test('P08: strictly excludes out-of-window, boundary-touching, other-Run, worker
     sessionId: 'agy_explicit_this_and_other',
     orcaSessionId: agyHash,
     coordinatedRunIds: [runId, 'run_other'],
-    // Even if timestamps are outside window, explicit coordinatedRunIds including runId qualifies
+    // In-window multi-Run coordinatedRunIds root qualifies
+    startMs: winStart + 70_000,
+    endMs: winStart + 100_000,
+    requests: [makeReq({ id: 'r_exp', sessionId: 'agy_explicit_this_and_other', ts: winStart + 80_000, inputTokens: 1_000, outputTokens: 200 })],
+  })
+  const explicitOutOfWinCoord = makeSessionFile({
+    sessionId: 'agy_explicit_out_of_win',
+    orcaSessionId: agyHash,
+    coordinatedRunIds: [runId, 'run_other'],
+    // Strict P08 (R2): out-of-window AGY root is excluded even with synthetic coordinatedRunIds
     startMs: winEnd + 20_000,
     endMs: winEnd + 30_000,
-    requests: [makeReq({ id: 'r_exp', sessionId: 'agy_explicit_this_and_other', ts: winEnd + 25_000, inputTokens: 1_000, outputTokens: 200 })],
+    requests: [makeReq({ id: 'r_exp_oow', sessionId: 'agy_explicit_out_of_win', ts: winEnd + 25_000, inputTokens: 1_000, outputTokens: 200 })],
+  })
+  const explicitChildSubagent = makeSessionFile({
+    sessionId: 'agy_explicit_child_sub',
+    orcaSessionId: agyHash,
+    parentSessionId: 'agy_valid_in_win',
+    coordinatedRunIds: [runId],
+    startMs: winStart + 18_000,
+    endMs: winStart + 35_000,
+    requests: [makeReq({ id: 'r_exp_sub', sessionId: 'agy_explicit_child_sub', ts: winStart + 22_000, inputTokens: 400, outputTokens: 100 })],
   })
 
   // Excluded: historical before winStart & boundary fEnd === winStart (with fStart < winStart)
@@ -519,6 +537,8 @@ test('P08: strictly excludes out-of-window, boundary-touching, other-Run, worker
     inRunWorkerClaimed,
     crossRunHookClaimed,
     samePaneSubagent,
+    explicitOutOfWinCoord,
+    explicitChildSubagent,
     explicitMultiRunCoord,
     validCoord,
   ]
@@ -529,13 +549,16 @@ test('P08: strictly excludes out-of-window, boundary-touching, other-Run, worker
     ['agy_valid_in_win', 'agy_explicit_this_and_other']
   )
 
-  // AGY subagent excluded from coordinatorLinks[] and attached ONCE under parent root coordinator
+  // AGY subagents excluded from coordinatorLinks[] and attached ONCE under parent root coordinator
   const coordSubNodes = graph.tree.children.filter((c) => c.kind === 'subagent')
-  assert.equal(coordSubNodes.length, 1)
-  assert.equal(coordSubNodes[0].sessionId, 'agy_coord_subagent')
-  assert.equal(graph.summary.subagentCount, 1)
-  // Tokens: validCoord (2500) + explicitMultiRunCoord (1200) + samePaneSubagent (1000) + inRunWorkerClaimed (3300) = 8000
-  assert.equal(graph.summary.tokens, 2_500 + 1_200 + 1_000 + 3_300)
+  assert.equal(coordSubNodes.length, 2)
+  assert.deepEqual(
+    coordSubNodes.map((n) => n.sessionId).sort(),
+    ['agy_coord_subagent', 'agy_explicit_child_sub']
+  )
+  assert.equal(graph.summary.subagentCount, 2)
+  // Tokens: validCoord (2500) + explicitMultiRunCoord (1200) + samePaneSubagent (1000) + explicitChildSubagent (500) + inRunWorkerClaimed (3300) = 8500 (never explicitOutOfWinCoord 1200!)
+  assert.equal(graph.summary.tokens, 2_500 + 1_200 + 1_000 + 500 + 3_300)
 
   // Stale live paneSid pointing to other-Run session is also excluded
   const staleOtherRunBindings = makeBindings({
@@ -549,7 +572,7 @@ test('P08: strictly excludes out-of-window, boundary-touching, other-Run, worker
   )
 })
 
-test('P08: pane with ONLY excluded sessions returns missing (never falls back to bystander), plus zero-length instant, open Run, and untimed Run boundaries', () => {
+test('P08: pane with ONLY excluded sessions returns missing (never falls back to bystander), plus zero-length instant, open Run, and untimed Run boundaries', async () => {
   const t0 = 1_700_820_000_000
   const winStart = t0
   const winEnd = t0 + 100_000
@@ -559,30 +582,146 @@ test('P08: pane with ONLY excluded sessions returns missing (never falls back to
   const paneKey = `structured-agent-session-${creatorOrcaId}:main`
 
   // 1. Pane containing ONLY excluded sessions -> status === 'missing', coordinatorLinks === undefined
+  //    Even when an unrelated different-hash AGY worker in the same workspace + creatorAgent metadata exist (R4)!
   const onlyExcludedSnap = makeBaseRunSnapshot({
     runId: 'run_p08_all_excluded',
     creatorOrcaId,
     creatorPaneKey: paneKey,
     startMs: winStart,
     endMs: winEnd,
-    includeCreatorAgent: true, // Even with creatorAgent metadata present, rejected AGY bystanders must NOT leak via heuristic!
+    includeCreatorAgent: true,
+  })
+  const bystanderWorker = makeSessionFile({
+    sessionId: 'bystander_other_hash_worker',
+    orcaSessionId: `sha256_32:${sha32('orca_unrelated_worker_pane')}`,
+    startMs: winStart + 10_000,
+    endMs: winStart + 20_000,
+    requests: [makeReq({ id: 'r_bystander_w', sessionId: 'bystander_other_hash_worker', ts: winStart + 15_000, inputTokens: 1_000, outputTokens: 200 })],
+  })
+  const bystanderUnbound = makeSessionFile({
+    sessionId: 'bystander_other_hash_free',
+    orcaSessionId: `sha256_32:${sha32('orca_unrelated_free_pane')}`,
+    startMs: winStart + 25_000,
+    endMs: winStart + 35_000,
+    requests: [makeReq({ id: 'r_bystander_f', sessionId: 'bystander_other_hash_free', ts: winStart + 30_000, inputTokens: 1_000, outputTokens: 200 })],
   })
   const excludedOnlyFiles = [
     makeSessionFile({ sessionId: 'excl_hist', orcaSessionId: agyHash, startMs: winStart - 30_000, endMs: winStart }),
     makeSessionFile({ sessionId: 'excl_post', orcaSessionId: agyHash, startMs: winEnd, endMs: winEnd + 30_000 }),
     makeSessionFile({ sessionId: 'excl_other_run', orcaSessionId: agyHash, coordinatedRunIds: ['run_someone_else'], startMs: winStart + 10_000, endMs: winStart + 50_000 }),
     makeSessionFile({ sessionId: 'excl_sub', orcaSessionId: agyHash, parentSessionId: 'excl_hist', startMs: winStart + 10_000, endMs: winStart + 50_000 }),
+    bystanderWorker,
+    bystanderUnbound,
   ]
-  const gExcluded = buildRunGraph(
-    onlyExcludedSnap,
-    excludedOnlyFiles,
-    makeBindings({ paneToSession: new Map([[paneKey, 'excl_post']]) }),
-    'all',
-    nowMs
-  )
+  const excludedBindings = makeBindings({
+    paneToSession: new Map([[paneKey, 'excl_post']]),
+    dispatchToSession: new Map([
+      [
+        'ctx_other_run_persisted_worker',
+        {
+          dispatchId: 'ctx_other_run_persisted_worker',
+          sessionId: 'bystander_other_hash_worker',
+          terminalId: null,
+          boundAt: winStart + 10_000,
+          source: 'hook_prompt',
+        },
+      ],
+    ]),
+  })
+  const gExcluded = buildRunGraph(onlyExcludedSnap, excludedOnlyFiles, excludedBindings, 'all', nowMs)
   assert.equal(gExcluded.run.coordinatorLink?.status, 'missing')
   assert.equal(gExcluded.run.coordinatorLink?.sessionId, null)
   assert.equal(gExcluded.run.coordinatorLinks, undefined)
+
+  // R4: verify zero target Run link history on bystanders and zero Retro usage
+  const resolvedExcluded = resolveSessionLinks({
+    snapshots: [onlyExcludedSnap],
+    files: excludedOnlyFiles,
+    bindings: excludedBindings,
+    orcaSourceStatus: 'available',
+    checkedScope: 'all_runs',
+    nowMs,
+  })
+  for (const sid of ['bystander_other_hash_worker', 'bystander_other_hash_free']) {
+    const link = resolvedExcluded.links.get(sid)
+    assert.notEqual(link?.runId, 'run_p08_all_excluded')
+    assert.ok(!(link?.runLinks ?? []).some((rl) => rl.runId === 'run_p08_all_excluded'))
+  }
+  const retroExcluded = await executeRetroQuery(
+    { subjectType: 'run', runId: 'run_p08_all_excluded', locale: 'en' },
+    {
+      allFiles: excludedOnlyFiles,
+      pricing: {},
+      sessionLinks: resolvedExcluded.links,
+      siblingRunGraphs: resolvedExcluded.graphsByRunId,
+      trackerSnapshot: excludedBindings,
+      worktreeSpace: new WorktreeSpaceCollector(async () => ({ ok: false, stdout: '', stderr: '' })),
+      defaultWorkspacePath: '/workspace/multi-agy',
+      defaultHistoryDays: 14,
+      indexedDays: 14,
+      defaultLocale: 'en',
+      getRunGraph: async () => gExcluded,
+      resolveScopeMeta: () => ({
+        scope: 'all',
+        selectedProjectId: null,
+        selectedWorkspacePath: null,
+        childWorktrees: [],
+        projectRootPaths: [],
+        excludeRootPaths: [],
+      }),
+      sampleContexts: async () => [],
+      shortWorkspaceLabel: (p) => p,
+    }
+  )
+  assert.equal(retroExcluded.facts.totalTokens, 0)
+  assert.equal(retroExcluded.facts.requestCount, 0)
+
+  // R4 single-bystander counterexample: [0,60] with single rejected hash root [70,80] + single different-hash workspace worker with persisted dispatch binding -> must be missing (never inferred!)
+  const singleBystanderSnap = makeBaseRunSnapshot({
+    runId: 'run_p08_r4_single_bystander',
+    creatorOrcaId,
+    creatorPaneKey: paneKey,
+    startMs: winStart,
+    endMs: winEnd,
+    includeCreatorAgent: true,
+  })
+  const singleBystanderFiles = [
+    makeSessionFile({ sessionId: 'excl_post_single', orcaSessionId: agyHash, startMs: winEnd + 10_000, endMs: winEnd + 20_000 }),
+    bystanderWorker,
+  ]
+  const gSingleBystander = buildRunGraph(singleBystanderSnap, singleBystanderFiles, excludedBindings, 'all', nowMs)
+  assert.equal(gSingleBystander.run.coordinatorLink?.status, 'missing')
+  assert.equal(gSingleBystander.run.coordinatorLink?.sessionId, null)
+  assert.equal(gSingleBystander.run.coordinatorLinks, undefined)
+
+  // R4: without byAgyHash evidence, historical metadata fallback STILL skips workerHookClaimedSids and externalWorkerClaimedSessionIds
+  const noHashCreatorSnap = makeBaseRunSnapshot({
+    runId: 'run_p08_no_hash_fallback',
+    creatorOrcaId: 'orca_no_hash_creator',
+    startMs: winStart,
+    endMs: winEnd,
+    includeCreatorAgent: true,
+  })
+  const gNoHashHookExcl = buildRunGraph(
+    noHashCreatorSnap,
+    [bystanderWorker],
+    excludedBindings,
+    'all',
+    nowMs
+  )
+  assert.equal(gNoHashHookExcl.run.coordinatorLink?.status, 'missing')
+  const gNoHashExtExcl = buildRunGraph(
+    noHashCreatorSnap,
+    [bystanderUnbound],
+    makeBindings(),
+    'all',
+    nowMs,
+    { externalWorkerClaimedSessionIds: new Set(['bystander_other_hash_free']) }
+  )
+  assert.equal(gNoHashExtExcl.run.coordinatorLink?.status, 'missing')
+  const gNoHashLegit = buildRunGraph(noHashCreatorSnap, [bystanderUnbound], makeBindings(), 'all', nowMs)
+  assert.equal(gNoHashLegit.run.coordinatorLink?.status, 'inferred')
+  assert.equal(gNoHashLegit.run.coordinatorLink?.sessionId, 'bystander_other_hash_free')
 
   // 2. Zero-length instant sessions at winStart and winEnd are included; outside by 1ms are excluded
   const instantAtStart = makeSessionFile({
@@ -1070,4 +1209,522 @@ test('P09: multi-agy_sha256 coordinatorLinks produce zero double-counting across
   assert.equal(directReport.facts.totalTokens, 15_000)
   assert.equal(directReport.facts.requestCount, 3)
   assert.equal(directReport.facts.estimatedCostUsd, retroA.facts.estimatedCostUsd)
+})
+
+// ============================================================================
+// R1–R3 Production-Entrypoint Regressions (from W2 #11 R1 review)
+// ============================================================================
+
+test('R1: active Run uses one consistent active end time across AGY matching, Retro allocation, and #12 humanGateMs (updated_at = 0 and +10s)', async () => {
+  const t0 = 1_700_860_000_000
+  const nowMs = t0 + 120_000
+  const ws = '/workspace/r1-active'
+  const creatorOrcaId = 'orca_agy_pane_r1_active'
+  const agyHash = `sha256_32:${sha32(creatorOrcaId)}`
+
+  const root1 = makeSessionFile({
+    sessionId: 'agy_r1_root_1',
+    orcaSessionId: agyHash,
+    cwd: ws,
+    startMs: t0 + 1_000,
+    endMs: t0 + 4_000,
+    requests: [makeReq({ id: 'r_r1_1', sessionId: 'agy_r1_root_1', ts: t0 + 1_000, inputTokens: 1_000, outputTokens: 200 })],
+  })
+  const root2 = makeSessionFile({
+    sessionId: 'agy_r1_root_2',
+    orcaSessionId: agyHash,
+    cwd: ws,
+    startMs: t0 + 20_000,
+    endMs: t0 + 40_000,
+    requests: [makeReq({ id: 'r_r1_2', sessionId: 'agy_r1_root_2', ts: t0 + 20_000, inputTokens: 1_000, outputTokens: 200 })],
+    turns: [
+      {
+        startedAt: t0 + 20_000,
+        endedAt: t0 + 40_000,
+        llmMs: 5_000,
+        toolMs: 5_000,
+        inTurnWaitMs: 0,
+        humanGateMs: 10_000,
+        humanGateIntervals: [{ startMs: t0 + 25_000, endMs: t0 + 35_000 }],
+        models: ['gemini-2.5-pro'],
+      },
+    ],
+  })
+  const files = [root2, root1]
+  const bindings = makeBindings()
+
+  for (const updatedOffsetMs of [0, 10_000, null] as Array<number | null>) {
+    const runId = `run_r1_active_${updatedOffsetMs ?? 'null'}`
+    const snap: RunSnapshot = {
+      run: {
+        id: runId,
+        objective: `Active Run offset ${updatedOffsetMs ?? 'null'}`,
+        created_at: t0,
+        updated_at: updatedOffsetMs === null ? null : t0 + updatedOffsetMs,
+      },
+      tasks: [
+        {
+          id: `t_${runId}`,
+          run_id: runId,
+          task_title: 'Running task',
+          status: 'running',
+          created_at: t0,
+          completed_at: null,
+        },
+      ],
+      workers: [],
+      dispatchesByTask: new Map([
+        [
+          `t_${runId}`,
+          {
+            id: `ctx_${runId}`,
+            task_id: `t_${runId}`,
+            run_id: runId,
+            creator_orca_session_id: creatorOrcaId,
+            dispatched_at: t0,
+            completed_at: null,
+          },
+        ],
+      ]),
+      workerDetailsByDispatch: new Map(),
+      gates: [],
+      warnings: [],
+    }
+
+    const graph = buildRunGraph(snap, files, bindings, 'all', nowMs)
+    assert.equal(graph.run.endedAt, nowMs, `updatedOffsetMs=${updatedOffsetMs}: published endedAt must extend to nowMs`)
+    assert.deepEqual(
+      graph.run.coordinatorLinks?.map((c) => c.sessionId),
+      ['agy_r1_root_1', 'agy_r1_root_2'],
+      `updatedOffsetMs=${updatedOffsetMs}: both active roots must match`
+    )
+    assert.equal(graph.summary.tokens, 2_400)
+    assert.equal(graph.summary.waitBreakdown?.humanGateMs, 10_000)
+
+    const resolved = resolveSessionLinks({
+      snapshots: [snap],
+      files,
+      bindings,
+      orcaSourceStatus: 'available',
+      checkedScope: 'all_runs',
+      nowMs,
+    })
+    const retro = await executeRetroQuery(
+      { subjectType: 'run', runId, locale: 'en' },
+      {
+        allFiles: files,
+        pricing: {},
+        sessionLinks: resolved.links,
+        siblingRunGraphs: resolved.graphsByRunId,
+        trackerSnapshot: bindings,
+        worktreeSpace: new WorktreeSpaceCollector(async () => ({ ok: false, stdout: '', stderr: '' })),
+        defaultWorkspacePath: ws,
+        defaultHistoryDays: 14,
+        indexedDays: 14,
+        defaultLocale: 'en',
+        getRunGraph: async () => graph,
+        resolveScopeMeta: () => ({
+          scope: 'all',
+          selectedProjectId: null,
+          selectedWorkspacePath: null,
+          childWorktrees: [],
+          projectRootPaths: [],
+          excludeRootPaths: [],
+        }),
+        sampleContexts: async () => [],
+        shortWorkspaceLabel: (p) => p,
+      }
+    )
+    assert.deepEqual(
+      retro.subject.coordinatorLinks?.map((c) => c.sessionId),
+      ['agy_r1_root_1', 'agy_r1_root_2']
+    )
+    assert.equal(retro.facts.requestCount, 2, `updatedOffsetMs=${updatedOffsetMs}: retro must retain both requests`)
+    assert.equal(retro.facts.totalTokens, 2_400, `updatedOffsetMs=${updatedOffsetMs}: retro must retain 2400 tokens`)
+    assert.equal(retro.facts.allocation?.otherActivityTokens ?? 0, 0)
+    assert.equal(retro.facts.waitBreakdown?.humanGateMs, 10_000)
+  }
+
+  // Completed instantaneous [t0, t0] Run MUST preserve endedAt === t0 and NEVER extend with nowMs
+  const instantCompletedSnap: RunSnapshot = {
+    run: { id: 'run_r1_instant_done', objective: 'Instant done', created_at: t0, updated_at: t0 },
+    tasks: [
+      { id: 't_inst', run_id: 'run_r1_instant_done', task_title: 'Done', status: 'completed', created_at: t0, completed_at: t0 },
+    ],
+    workers: [],
+    dispatchesByTask: new Map([
+      ['t_inst', { id: 'ctx_inst', task_id: 't_inst', run_id: 'run_r1_instant_done', creator_orca_session_id: creatorOrcaId, dispatched_at: t0, completed_at: t0 }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+  const gInstantDone = buildRunGraph(instantCompletedSnap, files, bindings, 'all', nowMs)
+  assert.equal(gInstantDone.run.endedAt, t0)
+  assert.equal(gInstantDone.run.coordinatorLinks, undefined)
+  assert.equal(gInstantDone.run.coordinatorLink?.status, 'missing')
+})
+
+test('R2: real RuntimeTracker.recordStatusChanged, worker.coordinatedFrom, and byCoordinatedRunId obey AGY exclusions and chronological order', () => {
+  const t0 = 1_700_870_000_000
+  const runId = 'run_r2_runtime'
+  const creatorOrcaId = 'orca_agy_pane_r2'
+  const agyHash = `sha256_32:${sha32(creatorOrcaId)}`
+  const paneKey = `structured-agent-session-${creatorOrcaId}:main`
+
+  const first = makeSessionFile({
+    sessionId: 'agy_r2_first',
+    orcaSessionId: agyHash,
+    startMs: t0 + 1_000,
+    endMs: t0 + 4_000,
+    requests: [makeReq({ id: 'r_r2_1', sessionId: 'agy_r2_first', ts: t0 + 2_000, inputTokens: 1_000, outputTokens: 200 })],
+  })
+  const second = makeSessionFile({
+    sessionId: 'agy_r2_second',
+    orcaSessionId: agyHash,
+    startMs: t0 + 20_000,
+    endMs: t0 + 40_000,
+    requests: [makeReq({ id: 'r_r2_2', sessionId: 'agy_r2_second', ts: t0 + 25_000, inputTokens: 1_000, outputTokens: 200 })],
+  })
+  const stale = makeSessionFile({
+    sessionId: 'agy_r2_stale',
+    orcaSessionId: agyHash,
+    startMs: t0 + 70_000,
+    endMs: t0 + 80_000,
+    requests: [makeReq({ id: 'r_r2_stale', sessionId: 'agy_r2_stale', ts: t0 + 75_000, inputTokens: 1_000, outputTokens: 200 })],
+  })
+  const child = makeSessionFile({
+    sessionId: 'agy_r2_child',
+    orcaSessionId: agyHash,
+    parentSessionId: 'agy_r2_first',
+    startMs: t0 + 2_000,
+    endMs: t0 + 3_500,
+    requests: [makeReq({ id: 'r_r2_child', sessionId: 'agy_r2_child', ts: t0 + 2_500, inputTokens: 500, outputTokens: 100 })],
+  })
+  const files = [stale, second, child, first]
+
+  const makeSnapWithHandle = (opts: { coordHandle?: string | null; workerCoordFrom?: string | null }): RunSnapshot => {
+    const snap = makeBaseRunSnapshot({
+      runId,
+      creatorOrcaId,
+      creatorPaneKey: paneKey,
+      startMs: t0,
+      endMs: t0 + 60_000,
+    })
+    if (opts.coordHandle) snap.run.coordinator_handle = opts.coordHandle
+    if (opts.workerCoordFrom) snap.workers[0].coordinatedFrom = opts.workerCoordFrom
+    return snap
+  }
+
+  // 1. Real recordStatusChanged binding terminal 'term' + creator pane to stale [70,80] root -> excluded!
+  const trackerStale = new RuntimeTracker()
+  trackerStale.recordStatusChanged({
+    terminalId: 'term',
+    paneKey,
+    state: 'done',
+    receivedAt: t0 + 70_000,
+    sessionId: 'agy_r2_stale',
+  })
+  const gStale = buildRunGraph(makeSnapWithHandle({ coordHandle: 'term' }), files, trackerStale.snapshot(), 'all', t0 + 120_000)
+  assert.deepEqual(
+    gStale.run.coordinatorLinks?.map((c) => c.sessionId),
+    ['agy_r2_first', 'agy_r2_second']
+  )
+  assert.equal(gStale.summary.tokens, 2_400 + 600)
+
+  // 2. Real recordStatusChanged binding terminal 'term' + creator pane to 'second' -> chronological [first, second], preserving hook_prompt on second!
+  const trackerSecond = new RuntimeTracker()
+  trackerSecond.recordStatusChanged({
+    terminalId: 'term',
+    paneKey,
+    state: 'working',
+    receivedAt: t0 + 25_000,
+    sessionId: 'agy_r2_second',
+  })
+  const gSecond = buildRunGraph(makeSnapWithHandle({ coordHandle: 'term' }), files, trackerSecond.snapshot(), 'all', t0 + 120_000)
+  assert.deepEqual(
+    gSecond.run.coordinatorLinks?.map((c) => c.sessionId),
+    ['agy_r2_first', 'agy_r2_second']
+  )
+  assert.equal(gSecond.run.coordinatorLink?.sessionId, 'agy_r2_first')
+  assert.equal(gSecond.run.coordinatorLinks?.[1].linkSource, 'hook_prompt')
+  assert.equal(gSecond.run.coordinatorLinks?.[1].handle, 'term')
+
+  // 3. Real recordStatusChanged binding terminal 'term' + creator pane to child subagent -> child excluded from coordinatorLinks!
+  const trackerChild = new RuntimeTracker()
+  trackerChild.recordStatusChanged({
+    terminalId: 'term',
+    paneKey,
+    state: 'working',
+    receivedAt: t0 + 2_500,
+    sessionId: 'agy_r2_child',
+  })
+  const gChild = buildRunGraph(makeSnapWithHandle({ coordHandle: 'term' }), files, trackerChild.snapshot(), 'all', t0 + 120_000)
+  assert.deepEqual(
+    gChild.run.coordinatorLinks?.map((c) => c.sessionId),
+    ['agy_r2_first', 'agy_r2_second']
+  )
+  assert.equal(gChild.summary.subagentCount, 1)
+
+  // 4. Setting only worker.coordinatedFrom = 'term' bound to stale -> never appends stale!
+  const gCoordFrom = buildRunGraph(
+    makeSnapWithHandle({ coordHandle: null, workerCoordFrom: 'term' }),
+    files,
+    trackerStale.snapshot(),
+    'all',
+    t0 + 120_000
+  )
+  assert.deepEqual(
+    gCoordFrom.run.coordinatorLinks?.map((c) => c.sessionId),
+    ['agy_r2_first', 'agy_r2_second']
+  )
+  assert.equal(gCoordFrom.summary.tokens, 2_400 + 600)
+
+  // 4b. Setting worker.coordinatedFrom = 'term' bound to 'second' preserves chronological [first, second] and upgrades evidence on second
+  const gCoordFromSecond = buildRunGraph(
+    makeSnapWithHandle({ coordHandle: null, workerCoordFrom: 'term' }),
+    files,
+    trackerSecond.snapshot(),
+    'all',
+    t0 + 120_000
+  )
+  assert.deepEqual(
+    gCoordFromSecond.run.coordinatorLinks?.map((c) => c.sessionId),
+    ['agy_r2_first', 'agy_r2_second']
+  )
+  assert.equal(gCoordFromSecond.run.coordinatorLinks?.[1].linkSource, 'hook_prompt')
+  assert.equal(gCoordFromSecond.run.coordinatorLinks?.[1].handle, 'term')
+
+  // 5. Synthetic out-of-window AGY root with coordinatedRunIds: [runId] -> excluded from both hash and command paths!
+  const oowExplicit = makeSessionFile({
+    sessionId: 'agy_r2_oow_explicit',
+    orcaSessionId: agyHash,
+    coordinatedRunIds: [runId],
+    startMs: t0 + 70_000,
+    endMs: t0 + 80_000,
+    requests: [makeReq({ id: 'r_r2_oow_exp', sessionId: 'agy_r2_oow_explicit', ts: t0 + 75_000, inputTokens: 1_000, outputTokens: 200 })],
+  })
+  const gOowExp = buildRunGraph(
+    makeSnapWithHandle({ coordHandle: null }),
+    [...files, oowExplicit],
+    makeBindings(),
+    'all',
+    t0 + 120_000
+  )
+  assert.deepEqual(
+    gOowExp.run.coordinatorLinks?.map((c) => c.sessionId),
+    ['agy_r2_first', 'agy_r2_second']
+  )
+  assert.equal(gOowExp.summary.tokens, 2_400 + 600)
+})
+
+test('R3: cold sibling AGY dispatch claim excludes worker from other Run coordinatorLinks and Retro in both snapshot orders', async () => {
+  const t0 = 1_700_880_000_000
+  const nowMs = t0 + 120_000
+  const ws = '/workspace/r3-cold-sibling'
+  const sharedOrcaId = 'orca_agy_shared_C'
+  const sharedHash = `sha256_32:${sha32(sharedOrcaId)}`
+  const runA = 'run_r3_A'
+  const runB = 'run_r3_B'
+
+  const first = makeSessionFile({
+    sessionId: 'agy_r3_first',
+    orcaSessionId: sharedHash,
+    cwd: ws,
+    startMs: t0 + 1_000,
+    endMs: t0 + 4_000,
+    requests: [makeReq({ id: 'r_r3_first', sessionId: 'agy_r3_first', ts: t0 + 2_000, inputTokens: 1_000, outputTokens: 200 })],
+  })
+  const second = makeSessionFile({
+    sessionId: 'agy_r3_second',
+    orcaSessionId: sharedHash,
+    cwd: ws,
+    startMs: t0 + 20_000,
+    endMs: t0 + 40_000,
+    requests: [makeReq({ id: 'r_r3_second', sessionId: 'agy_r3_second', ts: t0 + 25_000, inputTokens: 1_000, outputTokens: 200 })],
+  })
+  const files = [second, first]
+  const emptyBindings = makeBindings()
+
+  // Run A [0, 60]: creator = C, no matching worker file
+  const snapA = makeBaseRunSnapshot({
+    runId: runA,
+    creatorOrcaId: sharedOrcaId,
+    workerOrcaId: 'orca_worker_other_A',
+    startMs: t0,
+    endMs: t0 + 60_000,
+    ws,
+  })
+  // Run B [10, 50]: another creator, AGY dispatch at +15 with assignee_orca_session_id = C
+  const snapB: RunSnapshot = {
+    run: { id: runB, objective: 'Run B cold AGY worker', created_at: t0 + 10_000, updated_at: t0 + 50_000 },
+    tasks: [
+      { id: 't_r3_b', run_id: runB, task_title: '[Implementer] Cold AGY worker', status: 'completed', created_at: t0 + 15_000, completed_at: t0 + 45_000 },
+    ],
+    workers: [
+      {
+        dispatchId: 'ctx_r3_b',
+        taskId: 't_r3_b',
+        runId: runB,
+        projection: { provider: { id: 'agy', model: 'gemini-2.5-pro' }, workspace: { id: `repo::${ws}` } },
+      },
+    ],
+    dispatchesByTask: new Map([
+      [
+        't_r3_b',
+        {
+          id: 'ctx_r3_b',
+          task_id: 't_r3_b',
+          run_id: runB,
+          creator_orca_session_id: 'orca_other_creator_B',
+          assignee_orca_session_id: sharedOrcaId,
+          dispatched_at: t0 + 15_000,
+          completed_at: t0 + 45_000,
+        },
+      ],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+  const snapsById = new Map([
+    [runA, snapA],
+    [runB, snapB],
+  ])
+
+  for (const order of [
+    [snapA, snapB],
+    [snapB, snapA],
+  ]) {
+    const resolved = resolveSessionLinks({
+      snapshots: order,
+      files,
+      bindings: emptyBindings,
+      orcaSourceStatus: 'available',
+      checkedScope: 'all_runs',
+      nowMs,
+    })
+
+    const gA = resolved.graphsByRunId.get(runA)!
+    const gB = resolved.graphsByRunId.get(runB)!
+    assert.deepEqual(
+      gA.run.coordinatorLinks?.map((c) => c.sessionId),
+      ['agy_r3_first']
+    )
+    const dispB = gB.tree.children[0]?.children[0]
+    assert.equal(dispB?.confidence, 'exact')
+    assert.equal(dispB?.sessionId, 'agy_r3_second')
+
+    assert.equal(resolved.links.get('agy_r3_first')?.runId, runA)
+    assert.equal(resolved.links.get('agy_r3_first')?.agentRole, 'coordinator')
+    assert.equal(resolved.links.get('agy_r3_second')?.runId, runB)
+    assert.notEqual(resolved.links.get('agy_r3_second')?.agentRole, 'coordinator')
+
+    // Execute Retro for BOTH Run A and Run B (rebuilding target graph with opts passed by retro-runner, simulating CLI/worker!)
+    const retroDeps = {
+      allFiles: files,
+      pricing: {},
+      sessionLinks: resolved.links,
+      siblingRunGraphs: resolved.graphsByRunId,
+      trackerSnapshot: emptyBindings,
+      worktreeSpace: new WorktreeSpaceCollector(async () => ({ ok: false, stdout: '', stderr: '' })),
+      defaultWorkspacePath: ws,
+      defaultHistoryDays: 14,
+      indexedDays: 14,
+      defaultLocale: 'en' as const,
+      getRunGraph: async (
+        id: string,
+        confFilter: ('exact' | 'inferred' | 'unlinked')[],
+        _force: boolean,
+        opts?: { externalWorkerClaimedSessionIds?: ReadonlySet<string> }
+      ) =>
+        buildRunGraph(snapsById.get(id)!, files, emptyBindings, confFilter, nowMs, {
+          ...(opts?.externalWorkerClaimedSessionIds
+            ? { externalWorkerClaimedSessionIds: opts.externalWorkerClaimedSessionIds }
+            : {}),
+        }),
+      resolveScopeMeta: () => ({
+        scope: 'all' as const,
+        selectedProjectId: null,
+        selectedWorkspacePath: null,
+        childWorktrees: [],
+        projectRootPaths: [],
+        excludeRootPaths: [],
+      }),
+      sampleContexts: async () => [],
+      shortWorkspaceLabel: (p: string) => p,
+    }
+
+    const retroA = await executeRetroQuery({ subjectType: 'run', runId: runA, locale: 'en' }, retroDeps)
+    assert.deepEqual(
+      retroA.subject.coordinatorLinks?.map((c) => c.sessionId),
+      ['agy_r3_first']
+    )
+    assert.equal(retroA.facts.requestCount, 1)
+    assert.equal(retroA.facts.totalTokens, 1_200)
+    assert.equal(retroA.facts.allocation?.unallocatedTokens ?? 0, 0)
+
+    const retroB = await executeRetroQuery({ subjectType: 'run', runId: runB, locale: 'en' }, retroDeps)
+    assert.equal(retroB.facts.requestCount, 1)
+    assert.equal(retroB.facts.totalTokens, 1_200)
+    assert.equal(retroB.facts.allocation?.unallocatedTokens ?? 0, 0)
+
+    // Defense-in-depth: even if a legacy 3-arg getRunGraph rebuilds Run A without forwarding opts, retro-runner still honors sibling exact worker ownership
+    const retroALegacy = await executeRetroQuery(
+      { subjectType: 'run', runId: runA, locale: 'en' },
+      {
+        ...retroDeps,
+        getRunGraph: async (id, confFilter) => buildRunGraph(snapsById.get(id)!, files, emptyBindings, confFilter, nowMs),
+      }
+    )
+    assert.equal(retroALegacy.facts.requestCount, 1)
+    assert.equal(retroALegacy.facts.totalTokens, 1_200)
+    assert.equal(retroALegacy.facts.allocation?.unallocatedTokens ?? 0, 0)
+  }
+
+  // Cold endpoint-only variant: Run B worker carries resource.endpointIncarnation without assignee_orca_session_id
+  const snapBEndpoint: RunSnapshot = {
+    run: { id: 'run_r3_B_ep', objective: 'Run B cold endpoint worker', created_at: t0 + 10_000, updated_at: t0 + 50_000 },
+    tasks: [
+      { id: 't_r3_bep', run_id: 'run_r3_B_ep', task_title: '[Implementer] Cold endpoint worker', status: 'completed', created_at: t0 + 15_000, completed_at: t0 + 45_000 },
+    ],
+    workers: [
+      {
+        dispatchId: 'ctx_r3_bep',
+        taskId: 't_r3_bep',
+        runId: 'run_r3_B_ep',
+        resource: { endpointIncarnation: `structured:${sharedOrcaId}` },
+        projection: { provider: { id: 'agy', model: 'gemini-2.5-pro' }, workspace: { id: `repo::${ws}` } },
+      },
+    ],
+    dispatchesByTask: new Map([
+      [
+        't_r3_bep',
+        {
+          id: 'ctx_r3_bep',
+          task_id: 't_r3_bep',
+          run_id: 'run_r3_B_ep',
+          creator_orca_session_id: 'orca_other_creator_B',
+          dispatched_at: t0 + 15_000,
+          completed_at: t0 + 45_000,
+        },
+      ],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+  }
+  const resolvedEndpoint = resolveSessionLinks({
+    snapshots: [snapBEndpoint, snapA],
+    files,
+    bindings: emptyBindings,
+    orcaSourceStatus: 'available',
+    checkedScope: 'all_runs',
+    nowMs,
+  })
+  assert.deepEqual(
+    resolvedEndpoint.graphsByRunId.get(runA)?.run.coordinatorLinks?.map((c) => c.sessionId),
+    ['agy_r3_first']
+  )
+  assert.equal(resolvedEndpoint.graphsByRunId.get('run_r3_B_ep')?.tree.children[0]?.children[0]?.sessionId, 'agy_r3_second')
 })

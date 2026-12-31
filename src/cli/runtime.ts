@@ -15,6 +15,7 @@ import {
 import {
   buildRunGraph,
   buildSessionSubagentGraph,
+  collectExactWorkerSessionIdsFromGraphs,
   extractSessionIdFromRunId,
   isSessionRunId,
 } from '../domain/join'
@@ -984,6 +985,7 @@ export class InsighterService {
     force?: boolean
     includeGraph?: boolean
     days?: number
+    externalWorkerClaimedSessionIds?: ReadonlySet<string>
   }): Promise<RunGraphResponse | { generatedAt: number; run: RunGraphResponse['run']; summary: RunGraphResponse['summary']; gates: GateDto[]; warnings: string[] }> {
     if (!input.runId || typeof input.runId !== 'string') {
       throw new Error('runId is required')
@@ -1019,8 +1021,12 @@ export class InsighterService {
       return sessionGraph
     }
     const snap = await this.cli.getRunSnapshot(input.runId, Boolean(input.force))
+    const externalWorkerClaimedSessionIds =
+      input.externalWorkerClaimedSessionIds ??
+      collectExactWorkerSessionIdsFromGraphs(this.linkResolver.getCachedGraphs(), input.runId)
     const graph = buildRunGraph(snap, files, this.tracker.snapshot(), conf, Date.now(), {
       pricing: { index: this.pricingCatalog.index, overrides: this.pricingOverrides },
+      ...(externalWorkerClaimedSessionIds.size > 0 ? { externalWorkerClaimedSessionIds } : {}),
     })
     if (input.includeGraph === false) {
       return {
@@ -1134,13 +1140,14 @@ export class InsighterService {
       resolveScopeMeta: (rq) => this.resolveScopeMeta(rq),
       shortWorkspaceLabel: (p) => shortPathName(p),
       sampleContexts: (files, maxCount) => this.sampleContextsForRetro(files, maxCount),
-      getRunGraph: (runId, confFilter, force) =>
+      getRunGraph: (runId, confFilter, force, opts) =>
         this.getRunGraph({
           runId,
           confidences: confFilter,
           force,
           includeGraph: true,
           days: q.days,
+          externalWorkerClaimedSessionIds: opts?.externalWorkerClaimedSessionIds,
         }) as Promise<RunGraphResponse>,
     })
   }

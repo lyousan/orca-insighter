@@ -1480,10 +1480,164 @@ export function mergeRunSummaries(
     .map((entry) => entry.run)
 }
 
+export function collectExactWorkerSessionIdsFromSnapshots(
+  snapshots: readonly RunSnapshot[],
+  lookup: SessionLookup,
+  bindings: RuntimeBindingsSnapshot
+): Map<string, Set<string>> {
+  const byRunId = new Map<string, Set<string>>()
+  const sortedSnapshots = [...snapshots]
+    .filter((s) => Boolean(s.run.id) && s.run.id !== 'run_unbound')
+    .sort((a, b) => a.run.id.localeCompare(b.run.id))
+
+  for (const snapshot of sortedSnapshots) {
+    const runWorkerSids = new Set<string>()
+    const workersByTask = new Map<string, RawWorker[]>()
+    const workerByDispatch = new Map<string, RawWorker>()
+    for (const w of snapshot.workers) {
+      workerByDispatch.set(w.dispatchId, w)
+      let arr = workersByTask.get(w.taskId)
+      if (!arr) {
+        arr = []
+        workersByTask.set(w.taskId, arr)
+      }
+      arr.push(w)
+    }
+
+    const seenDispatchIds = new Set<string>()
+    const resolveExactWorkerSid = (params: {
+      dispatchId: string
+      worker: RawWorker | null
+      detail: import('../worker/collectors/orca-cli').RawDispatchDetail | null
+      workerDetail: import('../worker/collectors/orca-cli').RawWorkerDetail | null
+      startedAt: number | null
+      endedAt: number | null
+    }): string | null => {
+      if (
+        detectPreflightFailure({
+          worker: params.worker,
+          detail: params.detail,
+          workerDetail: params.workerDetail,
+          hasExactSession: true,
+        }).isPreflight
+      ) {
+        return null
+      }
+      const exactBinding = bindings.dispatchToSession.get(params.dispatchId)
+      if (exactBinding?.sessionId) return exactBinding.sessionId
+
+      const terminalHandle = params.worker?.agentTerminalHandle ?? null
+      const paneKey = params.detail?.assignee_pane_key ?? null
+      const termSid =
+        (terminalHandle ? bindings.terminalToSession.get(terminalHandle) : undefined) ??
+        (paneKey ? bindings.paneToSession.get(paneKey) : undefined)
+      if (termSid) return termSid
+
+      const assigneeOrcaSessionId =
+        params.detail?.assignee_orca_session_id ??
+        (params.worker ? extractOrcaSessionIdFromWorker(params.worker) : null)
+      if (assigneeOrcaSessionId) {
+        const agyCands = lookup.byAgyHash.get(sha256Prefix32(assigneeOrcaSessionId))
+        if (agyCands && agyCands.length > 0) {
+          return pickPrimaryAgyFile(agyCands, { startedAt: params.startedAt, endedAt: params.endedAt }).session.sessionId
+        }
+        const direct = lookup.bySessionId.get(assigneeOrcaSessionId) ?? lookup.byOrcaSessionId.get(assigneeOrcaSessionId)
+        if (direct) return direct.session.sessionId
+      }
+      return null
+    }
+
+    for (const task of snapshot.tasks) {
+      const dDetail = snapshot.dispatchesByTask.get(task.id) ?? null
+      const tWorkers = workersByTask.get(task.id) ?? []
+      const taskCreatedMs = parseTimestampMs(task.created_at)
+      const taskCompletedMs = parseTimestampMs(task.completed_at)
+      const rawEntries: Array<{
+        dispatchId: string
+        worker: RawWorker | null
+        detail: import('../worker/collectors/orca-cli').RawDispatchDetail | null
+      }> = []
+      if (dDetail) {
+        rawEntries.push({
+          dispatchId: dDetail.id,
+          worker: workerByDispatch.get(dDetail.id) ?? tWorkers[0] ?? null,
+          detail: dDetail,
+        })
+        for (const w of tWorkers) {
+          if (w.dispatchId !== dDetail.id) {
+            rawEntries.push({ dispatchId: w.dispatchId, worker: w, detail: null })
+          }
+        }
+      } else {
+        for (const w of tWorkers) {
+          rawEntries.push({ dispatchId: w.dispatchId, worker: w, detail: null })
+        }
+      }
+      for (const entry of rawEntries) {
+        if (seenDispatchIds.has(entry.dispatchId)) continue
+        seenDispatchIds.add(entry.dispatchId)
+        const wd = snapshot.workerDetailsByDispatch.get(entry.dispatchId) ?? null
+        const dStart = parseTimestampMs(entry.detail?.dispatched_at ?? entry.detail?.created_at) ?? taskCreatedMs
+        const dEnd = parseTimestampMs(entry.detail?.completed_at) ?? taskCompletedMs ?? null
+        const sid = resolveExactWorkerSid({
+          dispatchId: entry.dispatchId,
+          worker: entry.worker,
+          detail: entry.detail,
+          workerDetail: wd,
+          startedAt: dStart,
+          endedAt: dEnd,
+        })
+        if (sid) runWorkerSids.add(sid)
+      }
+    }
+
+    const runStart = parseTimestampMs(snapshot.run.created_at)
+    const runEnd = parseTimestampMs(snapshot.run.updated_at)
+    for (const w of snapshot.workers) {
+      if (seenDispatchIds.has(w.dispatchId)) continue
+      seenDispatchIds.add(w.dispatchId)
+      const sid = resolveExactWorkerSid({
+        dispatchId: w.dispatchId,
+        worker: w,
+        detail: null,
+        workerDetail: snapshot.workerDetailsByDispatch.get(w.dispatchId) ?? null,
+        startedAt: runStart,
+        endedAt: runEnd,
+      })
+      if (sid) runWorkerSids.add(sid)
+    }
+
+    byRunId.set(snapshot.run.id, runWorkerSids)
+  }
+
+  return byRunId
+}
+
+export function collectExactWorkerSessionIdsFromGraphs(
+  graphs: ReadonlyMap<string, RunGraphResponse> | undefined,
+  excludeRunId?: string | null
+): Set<string> {
+  const out = new Set<string>()
+  if (!graphs || graphs.size === 0) return out
+  const walk = (node: TreeNodeDto): void => {
+    if (node.kind === 'dispatch' && node.confidence === 'exact' && node.sessionId) {
+      out.add(node.sessionId)
+    }
+    for (const ch of node.children) walk(ch)
+  }
+  for (const [rid, graph] of graphs.entries()) {
+    if (!rid || rid === 'run_unbound' || isSessionRunId(rid)) continue
+    if (excludeRunId && rid === excludeRunId) continue
+    walk(graph.tree)
+  }
+  return out
+}
+
 export interface BuildRunGraphOptions {
   pricing?: PricingEvalContext
   lookup?: SessionLookup
   skipEventGraph?: boolean
+  externalWorkerClaimedSessionIds?: ReadonlySet<string>
 }
 
 export function buildRunGraph(
@@ -1914,7 +2068,7 @@ export function buildRunGraph(
       spec.dispatchId,
       spec.worker?.agentTerminalHandle ?? null,
       spec.detail?.assignee_pane_key ?? null,
-      spec.detail?.assignee_orca_session_id ?? null,
+      spec.detail?.assignee_orca_session_id ?? (spec.worker ? extractOrcaSessionIdFromWorker(spec.worker) : null),
       spec.wsPath,
       spec.providerHint,
       spec.startedAt,
@@ -2423,18 +2577,18 @@ export function buildRunGraph(
   for (const b of bindings.dispatchToSession.values()) {
     if (b.sessionId) workerHookClaimedSids.add(b.sessionId)
   }
+  const externalWorkerClaimedSids = opts?.externalWorkerClaimedSessionIds
   const runHasOpenWork = snapshot.tasks.some(
     (t) => !/completed|succeeded|failed|cancelled|done|aborted|stopped/i.test(t.status ?? '')
   )
+  // Single consistent active Run end time shared across AGY eligibility, published runOut.endedAt (Retro/allocation), and #12 gate clipping.
+  const effectiveRunWindowEnd: number | null =
+    runWindowStart === null
+      ? runWindowEnd
+      : runHasOpenWork || runWindowEnd === null
+        ? Math.max(runWindowEnd ?? runWindowStart, nowMs)
+        : Math.max(runWindowStart, runWindowEnd)
   const excludedAgyCoordSids = new Set<string>()
-
-  function computeEffectiveAgyWinEnd(winStart: number | null, winEnd: number | null): number | null {
-    if (winStart === null) return winEnd
-    if (winEnd === null || (runHasOpenWork && winEnd === winStart)) {
-      return Math.max(winEnd ?? winStart, nowMs)
-    }
-    return Math.max(winStart, winEnd)
-  }
 
   function compareAgyCreatorFiles(a: ParsedSessionFile, b: ParsedSessionFile): number {
     const ab = fileTimeBounds(a)
@@ -2453,10 +2607,16 @@ export function buildRunGraph(
   ): 'exclude' | 'include' | 'untimed_eligible' {
     const sid = f.session.sessionId
     if (f.session.parentSessionId || lookup.parentIdBySessionId.has(sid)) return 'exclude'
-    if (claimedSessions.has(sid) || workerHookClaimedSids.has(sid)) return 'exclude'
+    if (
+      claimedSessions.has(sid) ||
+      workerHookClaimedSids.has(sid) ||
+      Boolean(externalWorkerClaimedSids?.has(sid))
+    ) {
+      return 'exclude'
+    }
     const coordIds = (f.session.coordinatedRunIds ?? []).filter((id) => Boolean(id) && id !== 'run_unbound')
-    if (coordIds.length > 0) {
-      return coordIds.includes(snapshot.run.id) ? 'include' : 'exclude'
+    if (coordIds.length > 0 && !coordIds.includes(snapshot.run.id)) {
+      return 'exclude'
     }
     const bounds = fileTimeBounds(f)
     const fStart = bounds.start ?? f.mtimeMs
@@ -2481,7 +2641,7 @@ export function buildRunGraph(
   function resolveCreatorSessions(
     creatorId: string,
     winStart: number | null,
-    winEnd: number | null
+    effectiveWinEnd: number | null
   ): {
     files: ParsedSessionFile[]
     linkSource: DispatchNode['linkSource']
@@ -2491,7 +2651,6 @@ export function buildRunGraph(
     const hash = sha256Prefix32(creatorId)
     const agyCands = lookup.byAgyHash.get(hash)
     if (agyCands && agyCands.length > 0) {
-      const effectiveWinEnd = computeEffectiveAgyWinEnd(winStart, winEnd)
       const dedupedBySid = new Map<string, ParsedSessionFile>()
       for (const raw of agyCands) {
         const sid = raw.session.sessionId
@@ -2584,15 +2743,38 @@ export function buildRunGraph(
     candidateCount: number
   }
   const exactCoords: ResolvedExactCoord[] = []
-  const seenCoordPaths = new Set<string>()
-  const seenCoordSids = new Set<string>()
+  const exactCoordBySid = new Map<string, ResolvedExactCoord>()
+  const exactCoordStrength = (linkSource: DispatchNode['linkSource']): number => {
+    if (linkSource === 'hook_prompt') return 3
+    if (linkSource === 'agy_sha256') return 2
+    if (linkSource === 'env_or_meta') return 1
+    return 0
+  }
   const addExactCoord = (entry: ResolvedExactCoord): boolean => {
-    if (seenCoordPaths.has(entry.file.filePath) || seenCoordSids.has(entry.file.session.sessionId)) {
+    const canonical = lookup.bySessionId.get(entry.file.session.sessionId) ?? entry.file
+    const sid = canonical.session.sessionId
+    if (canonical.provider === 'agy') {
+      const verdict = classifyAgyCreatorCandidate(canonical, runWindowStart, effectiveRunWindowEnd)
+      if (verdict === 'exclude') {
+        excludedAgyCoordSids.add(sid)
+        return false
+      }
+    }
+    const existing = exactCoordBySid.get(sid)
+    if (existing) {
+      if (exactCoordStrength(entry.linkSource) > exactCoordStrength(existing.linkSource)) {
+        existing.linkSource = entry.linkSource
+        existing.reason = entry.reason
+      }
+      if (!existing.handle && entry.handle) {
+        existing.handle = entry.handle
+      }
+      existing.candidateCount = Math.max(existing.candidateCount, entry.candidateCount)
       return false
     }
-    seenCoordPaths.add(entry.file.filePath)
-    seenCoordSids.add(entry.file.session.sessionId)
-    exactCoords.push(entry)
+    const normalized: ResolvedExactCoord = { ...entry, file: canonical }
+    exactCoordBySid.set(sid, normalized)
+    exactCoords.push(normalized)
     return true
   }
 
@@ -2625,6 +2807,7 @@ export function buildRunGraph(
       }
     }
   }
+  let hadAgyCreatorHashEvidence = false
   for (const cid of sortedCreators) {
     const cAgent = snapshot.creatorsByOrcaSessionId?.get(cid) ?? null
     const paneSid = findPaneSessionForOrcaId(
@@ -2634,50 +2817,45 @@ export function buildRunGraph(
     )
     const agyHashCands = lookup.byAgyHash.get(sha256Prefix32(cid))
     if (agyHashCands && agyHashCands.length > 0) {
-      const res = resolveCreatorSessions(cid, runWindowStart, runWindowEnd)
-      const filesToAdd = [...res.files]
-      if (paneSid) {
-        const agyHashSids = new Set(agyHashCands.map((f) => f.session.sessionId))
-        if (!agyHashSids.has(paneSid)) {
-          const paneFile = lookup.bySessionId.get(paneSid) ?? null
-          if (paneFile) {
-            const effectiveWinEnd = computeEffectiveAgyWinEnd(runWindowStart, runWindowEnd)
-            const verdict = classifyAgyCreatorCandidate(paneFile, runWindowStart, effectiveWinEnd)
-            if (verdict !== 'exclude') {
-              filesToAdd.push(paneFile)
-              filesToAdd.sort(compareAgyCreatorFiles)
-            } else {
-              excludedAgyCoordSids.add(paneFile.session.sessionId)
-            }
-          }
-        }
-      }
-      for (const f of filesToAdd) {
-        const isPaneHook = Boolean(paneSid && f.session.sessionId === paneSid)
+      hadAgyCreatorHashEvidence = true
+      const res = resolveCreatorSessions(cid, runWindowStart, effectiveRunWindowEnd)
+      for (const f of res.files) {
         addExactCoord({
           file: f,
-          linkSource: isPaneHook ? 'hook_prompt' : res.linkSource,
-          reason: isPaneHook ? 'coordinator_creator_pane_hook_binding' : res.reason,
+          linkSource: res.linkSource,
+          reason: res.reason,
           handle: null,
-          candidateCount: filesToAdd.length,
+          candidateCount: res.candidateCount,
         })
+      }
+      if (paneSid) {
+        const paneFile = lookup.bySessionId.get(paneSid) ?? null
+        if (paneFile) {
+          addExactCoord({
+            file: paneFile,
+            linkSource: 'hook_prompt',
+            reason: 'coordinator_creator_pane_hook_binding',
+            handle: null,
+            candidateCount: 1,
+          })
+        }
       }
       continue
     }
     if (paneSid) {
       const f = lookup.bySessionId.get(paneSid) ?? null
       if (f) {
-        addExactCoord({
+        const added = addExactCoord({
           file: f,
           linkSource: 'hook_prompt',
           reason: 'coordinator_creator_pane_hook_binding',
           handle: null,
           candidateCount: 1,
         })
-        continue
+        if (added && f.provider !== 'agy') continue
       }
     }
-    const res = resolveCreatorSessions(cid, runWindowStart, runWindowEnd)
+    const res = resolveCreatorSessions(cid, runWindowStart, effectiveRunWindowEnd)
     for (const f of res.files) {
       addExactCoord({
         file: f,
@@ -2704,7 +2882,7 @@ export function buildRunGraph(
     }
   }
   // Deduplicate transcript command candidates by sessionId (preferring canonical file) WITHOUT dropping
-  // dispatch-shared or external-parent sessions; billing anti-double-count is enforced separately below.
+  // dispatch-shared or external-parent sessions for non-AGY relays; AGY candidates obey strict eligibility in addExactCoord.
   const cmdCandBySid = new Map<string, ParsedSessionFile>()
   for (const rawCand of lookup.byCoordinatedRunId.get(snapshot.run.id) ?? []) {
     const sid = rawCand.session.sessionId
@@ -2727,7 +2905,7 @@ export function buildRunGraph(
         const overlaps =
           runWindowStart !== null
             ? sEnd >= runWindowStart - WINDOW_PAD_MS &&
-              sStart <= (runWindowEnd ?? runWindowStart + 3_600_000) + WINDOW_PAD_MS
+              sStart <= (effectiveRunWindowEnd ?? runWindowStart + 3_600_000) + WINDOW_PAD_MS
               ? 1
               : 0
             : 0
@@ -2754,6 +2932,21 @@ export function buildRunGraph(
       })
     }
   }
+  // Sort surviving AGY roots chronologically before finalizing primary and coordinatorLinks order.
+  const agyCoordIndices: number[] = []
+  const agyCoordEntries: ResolvedExactCoord[] = []
+  for (let i = 0; i < exactCoords.length; i++) {
+    if (exactCoords[i].file.provider === 'agy') {
+      agyCoordIndices.push(i)
+      agyCoordEntries.push(exactCoords[i])
+    }
+  }
+  if (agyCoordEntries.length > 1) {
+    agyCoordEntries.sort((a, b) => compareAgyCreatorFiles(a.file, b.file))
+    for (let k = 0; k < agyCoordIndices.length; k++) {
+      exactCoords[agyCoordIndices[k]] = agyCoordEntries[k]
+    }
+  }
   if (exactCoords.length > 0) {
     const primary = exactCoords[0]
     coordFile = primary.file
@@ -2763,11 +2956,19 @@ export function buildRunGraph(
     coordReason = primary.reason
     coordCandidateCount = Math.max(primary.candidateCount, exactCoords.length)
   }
-  if (!coordFile && creatorAgent && creatorWs) {
+  if (!coordFile && !hadAgyCreatorHashEvidence && creatorAgent && creatorWs) {
     const metaCands: Array<{ file: ParsedSessionFile; titleMatch: number; updatedDist: number; startDist: number }> = []
     for (const f of lookup.bySessionId.values()) {
-      if (claimedSessions.has(f.session.sessionId) || excludedAgyCoordSids.has(f.session.sessionId)) continue
-      if (f.session.parentSessionId) continue
+      const sid = f.session.sessionId
+      if (
+        claimedSessions.has(sid) ||
+        workerHookClaimedSids.has(sid) ||
+        Boolean(externalWorkerClaimedSids?.has(sid)) ||
+        excludedAgyCoordSids.has(sid)
+      ) {
+        continue
+      }
+      if (f.session.parentSessionId || lookup.parentIdBySessionId.has(sid)) continue
       if (creatorProv && f.provider !== creatorProv) continue
       const cwd = normalizeWorktreePath(f.session.cwd)
       if (!cwd || !(cwd === creatorWs || cwd.startsWith(creatorWs + '/'))) continue
@@ -2775,7 +2976,7 @@ export function buildRunGraph(
       const fStart = bounds.start ?? f.mtimeMs
       const fEnd = bounds.end ?? f.mtimeMs
       const wStart = runWindowStart
-      const wEnd = runWindowEnd ?? (wStart !== null ? wStart + 3_600_000 : null)
+      const wEnd = effectiveRunWindowEnd ?? (wStart !== null ? wStart + 3_600_000 : null)
       const overlapsRun =
         wStart !== null && wEnd !== null
           ? fEnd >= wStart - WINDOW_PAD_MS && fStart <= wEnd + WINDOW_PAD_MS
@@ -3191,7 +3392,7 @@ export function buildRunGraph(
     source: 'orca',
     objective: snapshot.run.objective || snapshot.run.id,
     startedAt: runWindowStart ?? runNode.startedAt,
-    endedAt: runWindowEnd ?? runNode.endedAt,
+    endedAt: effectiveRunWindowEnd ?? runNode.endedAt,
     coordinatorHandle: snapshot.run.coordinator_handle ?? null,
     coordinatorLink,
     ...(coordinatorLinks ? { coordinatorLinks } : {}),
@@ -3225,10 +3426,11 @@ export function buildRunGraph(
     runWindowStart !== null && snapRunStart !== null
       ? Math.min(runWindowStart, snapRunStart)
       : runWindowStart ?? snapRunStart
+  const baseCoordWindowEnd = effectiveRunWindowEnd ?? runWindowEnd
   const coordWindowEnd =
-    runWindowEnd !== null && snapRunEnd !== null
-      ? Math.max(runWindowEnd, snapRunEnd)
-      : runWindowEnd ?? snapRunEnd
+    baseCoordWindowEnd !== null && snapRunEnd !== null
+      ? Math.max(baseCoordWindowEnd, snapRunEnd)
+      : baseCoordWindowEnd ?? snapRunEnd
 
   let residualHumanGateMs = 0
   for (const sid of runHumanGateSessionIds) {

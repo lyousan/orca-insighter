@@ -11,7 +11,14 @@ import type {
 } from '../protocol'
 import type { RunSnapshot } from '../worker/collectors/orca-cli'
 import type { RuntimeBindingsSnapshot } from '../worker/store/runtime-tracker'
-import { buildRunGraph, buildSessionLookup, getGraphCoordinatorLinks, isSessionRunId, resolveNormalizedParentId } from './join'
+import {
+  buildRunGraph,
+  buildSessionLookup,
+  collectExactWorkerSessionIdsFromSnapshots,
+  getGraphCoordinatorLinks,
+  isSessionRunId,
+  resolveNormalizedParentId,
+} from './join'
 import { normalizeWorktreePath, type PricingEvalContext } from './metrics'
 import type { DispatchNode, LinkConfidence, ParsedSessionFile } from './model'
 import type { SessionLinkMeta } from './requests'
@@ -208,12 +215,44 @@ export function resolveSessionLinks(input: ResolveSessionLinksInput): ResolvedSe
 
   // Build session lookup once across all runs to avoid O(R * N) rebuilds
   const sharedLookup = buildSessionLookup(input.files)
+  const exactWorkerSidsByRun = collectExactWorkerSessionIdsFromSnapshots(
+    sortedSnapshots,
+    sharedLookup,
+    input.bindings
+  )
+  if (input.prebuiltGraphs) {
+    for (const [rid, graph] of input.prebuiltGraphs.entries()) {
+      if (!rid || rid === 'run_unbound' || isSessionRunId(rid)) continue
+      const existing = exactWorkerSidsByRun.get(rid) ?? new Set<string>()
+      const walkExact = (node: TreeNodeDto): void => {
+        if (node.kind === 'dispatch' && node.confidence === 'exact' && node.sessionId) {
+          existing.add(node.sessionId)
+        }
+        for (const ch of node.children) walkExact(ch)
+      }
+      walkExact(graph.tree)
+      exactWorkerSidsByRun.set(rid, existing)
+    }
+  }
+  const collectExternalWorkerSids = (runId: string): Set<string> | undefined => {
+    let out: Set<string> | undefined
+    for (const [otherRunId, sids] of exactWorkerSidsByRun.entries()) {
+      if (otherRunId === runId || sids.size === 0) continue
+      if (!out) out = new Set<string>()
+      for (const sid of sids) out.add(sid)
+    }
+    return out
+  }
   const buildOpts = { lookup: sharedLookup, pricing: input.pricing, skipEventGraph: true }
 
   for (const snap of sortedSnapshots) {
+    const externalWorkerClaimedSessionIds = collectExternalWorkerSids(snap.run.id)
     const graph =
       input.prebuiltGraphs?.get(snap.run.id) ??
-      buildRunGraph(snap, input.files, input.bindings, 'all', nowMs, buildOpts)
+      buildRunGraph(snap, input.files, input.bindings, 'all', nowMs, {
+        ...buildOpts,
+        ...(externalWorkerClaimedSessionIds ? { externalWorkerClaimedSessionIds } : {}),
+      })
     graphsByRunId.set(snap.run.id, graph)
     collectNodesFromTree(graph.run.runId, graph.tree, null, entriesBySession)
     collectCoordinatorLinksFromGraph(graph, entriesBySession)

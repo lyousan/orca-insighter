@@ -12,6 +12,7 @@ import {
 } from '../domain/allocation'
 import {
   buildSessionSubagentGraph,
+  collectExactWorkerSessionIdsFromGraphs,
   getGraphCoordinatorLinks,
   isSessionRunId,
 } from '../domain/join'
@@ -69,7 +70,12 @@ export interface RetroRunnerDeps {
   defaultHistoryDays: number
   indexedDays: number
   defaultLocale: 'zh' | 'en'
-  getRunGraph: (runId: string, confFilter: LinkConfidence[], force: boolean) => Promise<RunGraphResponse>
+  getRunGraph: (
+    runId: string,
+    confFilter: LinkConfidence[],
+    force: boolean,
+    opts?: { externalWorkerClaimedSessionIds?: ReadonlySet<string> }
+  ) => Promise<RunGraphResponse>
   resolveScopeMeta: (q: RetroQuery) => RetroScopeMeta
   sampleContexts: (files: readonly ParsedSessionFile[], maxCount: number) => Promise<SessionContextBreakdownResponse[]>
   shortWorkspaceLabel: (p: string) => string
@@ -247,6 +253,9 @@ export async function executeRetroQuery(
       throw makeError('runId is required for subjectType="run"', 'invalid_params')
     }
     const confFilter: LinkConfidence[] = validConfs.length > 0 ? validConfs : ['exact', 'inferred']
+    const externalExactWorkerSids = !isSessionRunId(runId)
+      ? collectExactWorkerSessionIdsFromGraphs(deps.siblingRunGraphs, runId)
+      : undefined
     const canReuseGraph =
       !q.force &&
       !isSessionRunId(runId) &&
@@ -254,11 +263,30 @@ export async function executeRetroQuery(
       Boolean(deps.siblingRunGraphs?.get(runId)?.eventGraph)
     const graph = canReuseGraph
       ? deps.siblingRunGraphs!.get(runId)!
-      : await deps.getRunGraph(runId, confFilter, Boolean(q.force))
+      : await deps.getRunGraph(
+          runId,
+          confFilter,
+          Boolean(q.force),
+          externalExactWorkerSids && externalExactWorkerSids.size > 0
+            ? { externalWorkerClaimedSessionIds: externalExactWorkerSids }
+            : undefined
+        )
     const matchedSids = new Set<string>()
+    const ownDispatchSids = new Set<string>()
     const metaBySid = new Map<string, SemanticMeta>()
     const wsSet = new Set<string>()
     const nodeWorkspaceBySid = new Map<string, string>()
+    const collectOwnDispatches = (node: TreeNodeDto) => {
+      if (node.kind === 'dispatch' && node.sessionId) ownDispatchSids.add(node.sessionId)
+      for (const ch of node.children) collectOwnDispatches(ch)
+    }
+    collectOwnDispatches(graph.tree)
+    const isExternallyClaimedAgyCoord = (sid: string, provider: string | null | undefined): boolean =>
+      Boolean(
+        provider === 'agy' &&
+          externalExactWorkerSids?.has(sid) &&
+          !ownDispatchSids.has(sid)
+      )
     const walk = (node: TreeNodeDto) => {
       if (node.workspacePath) {
         const nw = normalizeWorktreePath(node.workspacePath)
@@ -269,7 +297,7 @@ export async function executeRetroQuery(
           }
         }
       }
-      if (node.sessionId) {
+      if (node.sessionId && !(node.kind === 'run' && isExternallyClaimedAgyCoord(node.sessionId, node.provider))) {
         matchedSids.add(node.sessionId)
         if (node.meta && !metaBySid.has(node.sessionId)) metaBySid.set(node.sessionId, node.meta)
       }
@@ -281,6 +309,7 @@ export async function executeRetroQuery(
     const rawCoordMeta = graph.tree.meta ?? graph.run.meta
     for (const cl of coordLinks) {
       if (!cl.sessionId || !confSet.has(cl.confidence)) continue
+      if (isExternallyClaimedAgyCoord(cl.sessionId, cl.provider)) continue
       matchedSids.add(cl.sessionId)
       const existing = metaBySid.get(cl.sessionId)
       if (!existing || (existing.source !== 'meta_comment' && existing.role !== 'coordinator')) {

@@ -10,6 +10,7 @@ import { capEventGraphForResponse } from '../domain/event-graph'
 import {
   buildRunGraph,
   buildSessionSubagentGraph,
+  collectExactWorkerSessionIdsFromGraphs,
   extractSessionIdFromRunId,
   isSessionRunId,
 } from '../domain/join'
@@ -1852,9 +1853,14 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         return capGraphIpc(sessionGraph)
       }
       const snap = await cli.getRunSnapshot(input.runId, Boolean(input.force))
+      const externalWorkerClaimedSessionIds = collectExactWorkerSessionIdsFromGraphs(
+        linkResolver.getCachedGraphs(),
+        input.runId
+      )
       return capGraphIpc(
         buildRunGraph(snap, getEffectiveFiles(), tracker.snapshot(), conf, Date.now(), {
           pricing: getPricingEvalContext(),
+          ...(externalWorkerClaimedSessionIds.size > 0 ? { externalWorkerClaimedSessionIds } : {}),
         })
       )
     }),
@@ -1888,7 +1894,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         defaultLocale: effectiveLang(),
         resolveScopeMeta: (rq) => resolveScopeMeta(rq),
         shortWorkspaceLabel: (p) => shortPathName(p),
-        getRunGraph: async (runId, confFilter, force) => {
+        getRunGraph: async (runId, confFilter, force, opts) => {
           if (isSessionRunId(runId)) {
             const sid = extractSessionIdFromRunId(runId)!
             const graph = buildSessionSubagentGraph(sid, allFiles, trackerSnapshot, confFilter)
@@ -1900,8 +1906,15 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
             return graph
           }
           const snap = await cli.getRunSnapshot(runId, force)
+          const externalWorkerClaimedSessionIds =
+            opts?.externalWorkerClaimedSessionIds ??
+            collectExactWorkerSessionIdsFromGraphs(
+              resolvedLinks?.graphsByRunId ?? linkResolver.getCachedGraphs(),
+              runId
+            )
           return buildRunGraph(snap, allFiles, trackerSnapshot, confFilter, Date.now(), {
             pricing: getPricingEvalContext(),
+            ...(externalWorkerClaimedSessionIds.size > 0 ? { externalWorkerClaimedSessionIds } : {}),
           })
         },
         sampleContexts: (files, maxCount) =>
