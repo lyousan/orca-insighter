@@ -10,6 +10,7 @@ import { capEventGraphForResponse } from '../domain/event-graph'
 import {
   buildRunGraph,
   buildSessionSubagentGraph,
+  collectExactWorkerSessionIdsFromGraphs,
   extractSessionIdFromRunId,
   isSessionRunId,
 } from '../domain/join'
@@ -1061,13 +1062,14 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     globalArchive.saveRunSnapshots(cli.exportCompletedSnapshots())
   }
 
-  async function resolveWorkerSessionLinks(force = false) {
+  async function resolveWorkerSessionLinks(force = false, nowMs?: number) {
     const prevLinkRev = linkResolver.revision
     const resolved = await linkResolver.resolve({
       files: getEffectiveFiles(),
       bindings: tracker.snapshot(),
       pricing: getPricingEvalContext(),
       force,
+      ...(nowMs !== undefined ? { nowMs } : {}),
     })
     if (linkResolver.revision !== prevLinkRev) {
       linkRev++
@@ -1852,9 +1854,21 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         return capGraphIpc(sessionGraph)
       }
       const snap = await cli.getRunSnapshot(input.runId, Boolean(input.force))
+      if (!linkResolver.getCachedGraphs()) {
+        try {
+          await resolveWorkerSessionLinks(Boolean(input.force))
+        } catch {
+          // Fail-open if bounded listRuns / sibling snapshot resolution fails
+        }
+      }
+      const externalWorkerClaimedSessionIds = collectExactWorkerSessionIdsFromGraphs(
+        linkResolver.getCachedGraphs(),
+        input.runId
+      )
       return capGraphIpc(
         buildRunGraph(snap, getEffectiveFiles(), tracker.snapshot(), conf, Date.now(), {
           pricing: getPricingEvalContext(),
+          ...(externalWorkerClaimedSessionIds.size > 0 ? { externalWorkerClaimedSessionIds } : {}),
         })
       )
     }),
@@ -1870,9 +1884,10 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       }
       const allFiles = getEffectiveFiles()
       const trackerSnapshot = tracker.snapshot()
+      const queryNowMs = Date.now()
       const resolvedLinks =
         subjectType === 'scope' || subjectType === 'session' || Boolean(q.runId)
-          ? await resolveWorkerSessionLinks(subjectType === 'scope' ? Boolean(q.force) : false)
+          ? await resolveWorkerSessionLinks(subjectType === 'scope' ? Boolean(q.force) : false, queryNowMs)
           : null
       return executeRetroQuery(q, {
         allFiles,
@@ -1888,7 +1903,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         defaultLocale: effectiveLang(),
         resolveScopeMeta: (rq) => resolveScopeMeta(rq),
         shortWorkspaceLabel: (p) => shortPathName(p),
-        getRunGraph: async (runId, confFilter, force) => {
+        getRunGraph: async (runId, confFilter, force, opts) => {
           if (isSessionRunId(runId)) {
             const sid = extractSessionIdFromRunId(runId)!
             const graph = buildSessionSubagentGraph(sid, allFiles, trackerSnapshot, confFilter)
@@ -1900,8 +1915,15 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
             return graph
           }
           const snap = await cli.getRunSnapshot(runId, force)
-          return buildRunGraph(snap, allFiles, trackerSnapshot, confFilter, Date.now(), {
+          const externalWorkerClaimedSessionIds =
+            opts?.externalWorkerClaimedSessionIds ??
+            collectExactWorkerSessionIdsFromGraphs(
+              resolvedLinks?.graphsByRunId ?? linkResolver.getCachedGraphs(),
+              runId
+            )
+          return buildRunGraph(snap, allFiles, trackerSnapshot, confFilter, queryNowMs, {
             pricing: getPricingEvalContext(),
+            ...(externalWorkerClaimedSessionIds.size > 0 ? { externalWorkerClaimedSessionIds } : {}),
           })
         },
         sampleContexts: (files, maxCount) =>

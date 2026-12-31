@@ -11,7 +11,15 @@ import type {
 } from '../protocol'
 import type { RunSnapshot } from '../worker/collectors/orca-cli'
 import type { RuntimeBindingsSnapshot } from '../worker/store/runtime-tracker'
-import { buildRunGraph, buildSessionLookup, getGraphCoordinatorLinks, isSessionRunId, resolveNormalizedParentId } from './join'
+import {
+  buildRunGraph,
+  buildSessionLookup,
+  collectExactWorkerSessionIdsFromSnapshots,
+  getGraphCoordinatorLinks,
+  graphHasExternallyClaimedAgyCoordinator,
+  isSessionRunId,
+  resolveNormalizedParentId,
+} from './join'
 import { normalizeWorktreePath, type PricingEvalContext } from './metrics'
 import type { DispatchNode, LinkConfidence, ParsedSessionFile } from './model'
 import type { SessionLinkMeta } from './requests'
@@ -97,7 +105,11 @@ function collectNodesFromTree(
   runId: string,
   node: TreeNodeDto,
   parentTaskId: string | null,
-  out: Map<string, Map<string, SessionLinkHistoryEntry>>
+  out: Map<string, Map<string, SessionLinkHistoryEntry>>,
+  opts?: {
+    runProvider?: string | null
+    skipExternallyClaimedAgyCoordSids?: ReadonlySet<string>
+  }
 ): void {
   const curTaskId = node.kind === 'task' ? node.id.replace(/^task:/, '') : parentTaskId
   if (
@@ -105,43 +117,50 @@ function collectNodesFromTree(
     node.sessionId
   ) {
     const sid = node.sessionId
-    const dispatchId = node.kind === 'dispatch' ? node.id.replace(/^disp:/, '') : null
-    const key = `${runId}::${node.id}`
-    let byKey = out.get(sid)
-    if (!byKey) {
-      byKey = new Map<string, SessionLinkHistoryEntry>()
-      out.set(sid, byKey)
+    const skipRunNode =
+      node.kind === 'run' &&
+      (node.provider ?? opts?.runProvider) === 'agy' &&
+      Boolean(opts?.skipExternallyClaimedAgyCoordSids?.has(sid))
+    if (!skipRunNode) {
+      const dispatchId = node.kind === 'dispatch' ? node.id.replace(/^disp:/, '') : null
+      const key = `${runId}::${node.id}`
+      let byKey = out.get(sid)
+      if (!byKey) {
+        byKey = new Map<string, SessionLinkHistoryEntry>()
+        out.set(sid, byKey)
+      }
+      const chainDepth = typeof node.chainDepth === 'number' ? node.chainDepth : node.reworkCount
+      byKey.set(key, {
+        runId,
+        taskId: node.kind === 'run' ? null : curTaskId,
+        dispatchId,
+        nodeId: node.id,
+        nodeKind: node.kind,
+        confidence: node.confidence,
+        linkSource: normalizeLinkSource(node.linkSource),
+        reason: node.linkEvidence?.identityEvidence.reason ?? node.linkSource,
+        missingReason: node.linkEvidence?.identityEvidence.missingReason ?? null,
+        candidateCount: node.linkEvidence?.identityEvidence.candidateCount ?? (node.sessionId ? 1 : 0),
+        isFollowUp: Boolean(node.isFollowUp),
+        isRetry: Boolean(node.isRetry),
+        followUpOf: node.followUpOf,
+        retryOf: node.retryOf,
+        chainDepth,
+        startedAt: node.startedAt,
+        endedAt: node.endedAt,
+        agentRole: node.meta?.role ?? null,
+      })
     }
-    const chainDepth = typeof node.chainDepth === 'number' ? node.chainDepth : node.reworkCount
-    byKey.set(key, {
-      runId,
-      taskId: node.kind === 'run' ? null : curTaskId,
-      dispatchId,
-      nodeId: node.id,
-      nodeKind: node.kind,
-      confidence: node.confidence,
-      linkSource: normalizeLinkSource(node.linkSource),
-      reason: node.linkEvidence?.identityEvidence.reason ?? node.linkSource,
-      missingReason: node.linkEvidence?.identityEvidence.missingReason ?? null,
-      candidateCount: node.linkEvidence?.identityEvidence.candidateCount ?? (node.sessionId ? 1 : 0),
-      isFollowUp: Boolean(node.isFollowUp),
-      isRetry: Boolean(node.isRetry),
-      followUpOf: node.followUpOf,
-      retryOf: node.retryOf,
-      chainDepth,
-      startedAt: node.startedAt,
-      endedAt: node.endedAt,
-      agentRole: node.meta?.role ?? null,
-    })
   }
   for (const ch of node.children) {
-    collectNodesFromTree(runId, ch, curTaskId, out)
+    collectNodesFromTree(runId, ch, curTaskId, out, opts)
   }
 }
 
 function collectCoordinatorLinksFromGraph(
   graph: RunGraphResponse,
-  out: Map<string, Map<string, SessionLinkHistoryEntry>>
+  out: Map<string, Map<string, SessionLinkHistoryEntry>>,
+  skipExternallyClaimedAgyCoordSids?: ReadonlySet<string>
 ): void {
   const runId = graph.run.runId
   if (isSessionRunId(runId)) return
@@ -154,6 +173,12 @@ function collectCoordinatorLinksFromGraph(
       : 'coordinator'
   for (const cl of links) {
     if (!cl.sessionId) continue
+    if (
+      (cl.provider ?? graph.run.provider) === 'agy' &&
+      skipExternallyClaimedAgyCoordSids?.has(cl.sessionId)
+    ) {
+      continue
+    }
     const key = `${runId}::${tree.id}`
     let byKey = out.get(cl.sessionId)
     if (!byKey) {
@@ -208,12 +233,48 @@ export function resolveSessionLinks(input: ResolveSessionLinksInput): ResolvedSe
 
   // Build session lookup once across all runs to avoid O(R * N) rebuilds
   const sharedLookup = buildSessionLookup(input.files)
+  const exactWorkerSidsByRun = collectExactWorkerSessionIdsFromSnapshots(
+    sortedSnapshots,
+    sharedLookup,
+    input.bindings
+  )
+  if (input.prebuiltGraphs) {
+    for (const [rid, graph] of input.prebuiltGraphs.entries()) {
+      if (!rid || rid === 'run_unbound' || isSessionRunId(rid)) continue
+      const existing = exactWorkerSidsByRun.get(rid) ?? new Set<string>()
+      const walkExact = (node: TreeNodeDto): void => {
+        if (node.kind === 'dispatch' && node.confidence === 'exact' && node.sessionId) {
+          existing.add(node.sessionId)
+        }
+        for (const ch of node.children) walkExact(ch)
+      }
+      walkExact(graph.tree)
+      exactWorkerSidsByRun.set(rid, existing)
+    }
+  }
+  const collectExternalWorkerSids = (runId: string): Set<string> | undefined => {
+    let out: Set<string> | undefined
+    for (const [otherRunId, sids] of exactWorkerSidsByRun.entries()) {
+      if (otherRunId === runId || sids.size === 0) continue
+      if (!out) out = new Set<string>()
+      for (const sid of sids) out.add(sid)
+    }
+    return out
+  }
   const buildOpts = { lookup: sharedLookup, pricing: input.pricing, skipEventGraph: true }
 
   for (const snap of sortedSnapshots) {
-    const graph =
-      input.prebuiltGraphs?.get(snap.run.id) ??
-      buildRunGraph(snap, input.files, input.bindings, 'all', nowMs, buildOpts)
+    const externalWorkerClaimedSessionIds = collectExternalWorkerSids(snap.run.id)
+    const prebuilt = input.prebuiltGraphs?.get(snap.run.id)
+    const canReusePrebuilt =
+      Boolean(prebuilt) &&
+      !graphHasExternallyClaimedAgyCoordinator(prebuilt!, externalWorkerClaimedSessionIds)
+    const graph = canReusePrebuilt
+      ? prebuilt!
+      : buildRunGraph(snap, input.files, input.bindings, 'all', nowMs, {
+          ...buildOpts,
+          ...(externalWorkerClaimedSessionIds ? { externalWorkerClaimedSessionIds } : {}),
+        })
     graphsByRunId.set(snap.run.id, graph)
     collectNodesFromTree(graph.run.runId, graph.tree, null, entriesBySession)
     collectCoordinatorLinksFromGraph(graph, entriesBySession)
@@ -237,9 +298,28 @@ export function resolveSessionLinks(input: ResolveSessionLinksInput): ResolvedSe
       .sort()
     for (const runId of extraRunIds) {
       const graph = input.prebuiltGraphs.get(runId)!
+      const externalWorkerClaimedSessionIds = collectExternalWorkerSids(runId)
+      let skipAgyCoordSids: Set<string> | undefined
+      if (externalWorkerClaimedSessionIds && externalWorkerClaimedSessionIds.size > 0) {
+        const ownDispatchSids = new Set<string>()
+        const walkOwn = (n: TreeNodeDto): void => {
+          if (n.kind === 'dispatch' && n.sessionId) ownDispatchSids.add(n.sessionId)
+          for (const ch of n.children) walkOwn(ch)
+        }
+        walkOwn(graph.tree)
+        for (const sid of externalWorkerClaimedSessionIds) {
+          if (!ownDispatchSids.has(sid)) {
+            if (!skipAgyCoordSids) skipAgyCoordSids = new Set<string>()
+            skipAgyCoordSids.add(sid)
+          }
+        }
+      }
       graphsByRunId.set(runId, graph)
-      collectNodesFromTree(graph.run.runId, graph.tree, null, entriesBySession)
-      collectCoordinatorLinksFromGraph(graph, entriesBySession)
+      collectNodesFromTree(graph.run.runId, graph.tree, null, entriesBySession, {
+        runProvider: graph.run.provider ?? null,
+        skipExternallyClaimedAgyCoordSids: skipAgyCoordSids,
+      })
+      collectCoordinatorLinksFromGraph(graph, entriesBySession, skipAgyCoordSids)
     }
   }
 
