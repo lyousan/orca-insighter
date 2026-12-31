@@ -1,0 +1,30 @@
+{
+  "jsk-recovery": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "if [ -f ./skills/jsk-workflow-orca/scripts/hook.mjs ]; then node ./skills/jsk-workflow-orca/scripts/hook.mjs; else printf '{}\\n'; fi",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "if [ -f ./skills/jsk-workflow-orca/scripts/hook.mjs ]; then node ./skills/jsk-workflow-orca/scripts/hook.mjs; else printf '{}\\n'; fi",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command|edit_file|write_file|mcp_agy-fast_fast_run_checks|mcp_agy-fast_fast_apply_edits",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -f ./skills/jsk-workflow-orca/scripts/hook.mjs ]; then node ./skills/jsk-workflow-orca/scripts/hook.mjs; else printf '{}\\n'; fi",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

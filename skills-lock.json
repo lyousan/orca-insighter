@@ -1,0 +1,33 @@
+{
+  "skills": {
+    "jsk-pr": {
+      "commit": "0ee3065bc3bec2d0671f215332e0a575b18a424c",
+      "computedHash": "cdf39d5ab59ba61066833db05b80d528c5063ecd2c40486a2ec25679c02e9703",
+      "skillPath": "skills/jsk-pr/SKILL.md",
+      "source": "lyousan/agent-kit",
+      "sourceType": "github"
+    },
+    "jsk-spec": {
+      "commit": "0ee3065bc3bec2d0671f215332e0a575b18a424c",
+      "computedHash": "805cebabda33aeb1d412bc1ff01b74e84b443a1ed9db3a67f6338bb7b7bdae5e",
+      "skillPath": "skills/jsk-spec/SKILL.md",
+      "source": "lyousan/agent-kit",
+      "sourceType": "github"
+    },
+    "jsk-tidy-workspace": {
+      "commit": "0ee3065bc3bec2d0671f215332e0a575b18a424c",
+      "computedHash": "9972f6626dabf732dcc78816184e68662e41719549cbf47f6fc4cf09ebb6682e",
+      "skillPath": "skills/jsk-tidy-workspace/SKILL.md",
+      "source": "lyousan/agent-kit",
+      "sourceType": "github"
+    },
+    "jsk-workflow-orca": {
+      "commit": "0ee3065bc3bec2d0671f215332e0a575b18a424c",
+      "computedHash": "4be7100a65f70bdf830bf9005ab90422b7fe0b4a1d7e91e084ab344b404710ab",
+      "skillPath": "skills/jsk-workflow-orca/SKILL.md",
+      "source": "lyousan/agent-kit",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
