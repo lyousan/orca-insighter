@@ -45,7 +45,7 @@ import type {
 } from '../protocol'
 import { buildSingleRunCoverage } from './link-resolver'
 import { discoverExternalRepoPaths } from './collectors/external-repos'
-import type { WorktreeSpaceCollector } from './collectors/worktree-space'
+import type { ShellRunner, WorktreeSpaceCollector } from './collectors/worktree-space'
 import type { RuntimeBindingsSnapshot } from './store/runtime-tracker'
 
 export interface RetroScopeMeta {
@@ -125,7 +125,8 @@ function defaultMakeError(message: string, code: 'invalid_params' | 'not_found')
   return err
 }
 
-const MAX_EXTRA_REPO_PATHS = 6
+export const MAX_EXTRA_REPO_PATHS = 6
+export const MAX_AUTO_DISCOVERED_REPOS = 4
 
 export function normalizeExtraRepoPaths(raw?: readonly string[]): string[] {
   if (!Array.isArray(raw) || raw.length === 0) return []
@@ -167,6 +168,63 @@ export function mergeWorkspacePathsWithExtra(
     out.push(norm)
   }
   return out
+}
+
+export interface ResolveBoundedWorkspacePathsInput {
+  baseWorkspacePaths: readonly string[]
+  explicitExtraRepoPaths?: readonly string[]
+  sessionFiles: readonly ParsedSessionFile[]
+  maxBasePaths: number
+  sinceMs?: number | null
+  untilMs?: number | null
+  gitRunner?: ShellRunner
+}
+
+export interface ResolveBoundedWorkspacePathsResult {
+  workspacePaths: string[]
+  explicitExtraRepos: string[]
+  discoveredRepos: string[]
+  combinedExtraRepos: string[]
+  hasAdditionalRepos: boolean
+}
+
+export async function resolveBoundedWorkspacePaths(
+  input: ResolveBoundedWorkspacePathsInput
+): Promise<ResolveBoundedWorkspacePathsResult> {
+  const explicitExtraRepos = normalizeExtraRepoPaths(input.explicitExtraRepoPaths)
+  const remainingAutoSlots = Math.min(
+    MAX_AUTO_DISCOVERED_REPOS,
+    Math.max(0, MAX_EXTRA_REPO_PATHS - explicitExtraRepos.length)
+  )
+  const discoveredRepos =
+    remainingAutoSlots > 0
+      ? await discoverExternalRepoPaths({
+          baseWorkspacePaths: input.baseWorkspacePaths,
+          sessionFiles: input.sessionFiles,
+          maxDiscovered: remainingAutoSlots,
+          maxBasePaths: input.maxBasePaths,
+          excludePaths: explicitExtraRepos,
+          sinceMs: input.sinceMs,
+          untilMs: input.untilMs,
+          gitRunner: input.gitRunner,
+        })
+      : []
+  const combinedExtraRepos = mergeWorkspacePathsWithExtra(
+    explicitExtraRepos,
+    discoveredRepos
+  ).slice(0, MAX_EXTRA_REPO_PATHS)
+  const workspacePaths = mergeWorkspacePathsWithExtra(
+    input.baseWorkspacePaths,
+    combinedExtraRepos,
+    input.maxBasePaths
+  )
+  return {
+    workspacePaths,
+    explicitExtraRepos,
+    discoveredRepos,
+    combinedExtraRepos,
+    hasAdditionalRepos: explicitExtraRepos.length > 0 || discoveredRepos.length > 0,
+  }
 }
 
 export async function executeRetroQuery(
@@ -324,15 +382,17 @@ export async function executeRetroQuery(
     }
 
     const baseWsPaths = [...wsSet]
-    const discoveredRepos = await discoverExternalRepoPaths({
-      baseWorkspacePaths: baseWsPaths,
-      sessionFiles: matchedFiles,
-      excludePaths: extraRepos,
-    })
-    const combinedExtraRepos = mergeWorkspacePathsWithExtra(extraRepos, discoveredRepos)
-    const hasAdditionalRepos = extraRepos.length > 0 || discoveredRepos.length > 0
-    const wsPaths = mergeWorkspacePathsWithExtra(baseWsPaths, combinedExtraRepos, 6)
     const endTs = graph.run.endedAt
+    const resolvedWs = await resolveBoundedWorkspacePaths({
+      baseWorkspacePaths: baseWsPaths,
+      explicitExtraRepoPaths: extraRepos,
+      sessionFiles: matchedFiles,
+      maxBasePaths: 6,
+      sinceMs: graph.run.startedAt,
+      untilMs: endTs,
+    })
+    const hasAdditionalRepos = resolvedWs.hasAdditionalRepos
+    const wsPaths = resolvedWs.workspacePaths
     const codeOutput = await worktreeSpace.measureWindowChanges(wsPaths, {
       sinceMs: graph.run.startedAt,
       untilMs: endTs,
@@ -405,14 +465,16 @@ export async function executeRetroQuery(
       }
     }
     const baseWsPaths = [...wsSet]
-    const discoveredRepos = await discoverExternalRepoPaths({
+    const resolvedWs = await resolveBoundedWorkspacePaths({
       baseWorkspacePaths: baseWsPaths,
+      explicitExtraRepoPaths: extraRepos,
       sessionFiles: matchedFiles,
-      excludePaths: extraRepos,
+      maxBasePaths: 6,
+      sinceMs: minStart,
+      untilMs: maxEnd,
     })
-    const combinedExtraRepos = mergeWorkspacePathsWithExtra(extraRepos, discoveredRepos)
-    const hasAdditionalRepos = extraRepos.length > 0 || discoveredRepos.length > 0
-    const wsPaths = mergeWorkspacePathsWithExtra(baseWsPaths, combinedExtraRepos, 6)
+    const hasAdditionalRepos = resolvedWs.hasAdditionalRepos
+    const wsPaths = resolvedWs.workspacePaths
     const codeOutput = await worktreeSpace.measureWindowChanges(wsPaths, {
       sinceMs: minStart,
       untilMs: maxEnd,
@@ -506,14 +568,16 @@ export async function executeRetroQuery(
       : scopeMeta.scope === 'project' && scopeMeta.projectRootPaths.length > 0
         ? scopeMeta.projectRootPaths.slice(0, 6)
         : [...wsSet].slice(0, 6)
-  const discoveredRepos = await discoverExternalRepoPaths({
+  const resolvedWs = await resolveBoundedWorkspacePaths({
     baseWorkspacePaths: baseWsPaths,
+    explicitExtraRepoPaths: extraRepos,
     sessionFiles: filteredFiles,
-    excludePaths: extraRepos,
+    maxBasePaths: 6,
+    sinceMs: win.sinceMs,
+    untilMs: win.untilMs,
   })
-  const combinedExtraRepos = mergeWorkspacePathsWithExtra(extraRepos, discoveredRepos)
-  const hasAdditionalRepos = extraRepos.length > 0 || discoveredRepos.length > 0
-  const wsPaths = mergeWorkspacePathsWithExtra(baseWsPaths, combinedExtraRepos, 6)
+  const hasAdditionalRepos = resolvedWs.hasAdditionalRepos
+  const wsPaths = resolvedWs.workspacePaths
   const codeOutput = await worktreeSpace.measureWindowChanges(wsPaths, {
     sinceMs: win.sinceMs,
     untilMs: win.untilMs,

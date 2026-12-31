@@ -9,13 +9,24 @@ import { InsighterService } from '../src/cli/runtime'
 import { buildRunGraph } from '../src/domain/join'
 import type { ParsedSessionFile, RequestRecord } from '../src/domain/model'
 import { createMcpDispatcher } from '../src/mcp/server'
-import { discoverExternalRepoPaths } from '../src/worker/collectors/external-repos'
+import {
+  countDistinctLocalGitRepos,
+  discoverExternalRepoPaths,
+} from '../src/worker/collectors/external-repos'
 import { OrcaCliCollector, type RunSnapshot } from '../src/worker/collectors/orca-cli'
 import {
+  buildChangeBreakdown,
+  buildChangeTree,
+  buildReadOnlyGitEnv,
   parseGitWorktreeListPorcelain,
+  READ_ONLY_GIT_ENV_OVERRIDES,
+  type ShellRunner,
   WorktreeSpaceCollector,
 } from '../src/worker/collectors/worktree-space'
-import { executeRetroQuery } from '../src/worker/retro-runner'
+import {
+  executeRetroQuery,
+  resolveBoundedWorkspacePaths,
+} from '../src/worker/retro-runner'
 import { RuntimeTracker } from '../src/worker/store/runtime-tracker'
 
 function git(cwd: string, args: string[], env?: Record<string, string>): string {
@@ -653,4 +664,678 @@ test('P03: explicit extraRepoPaths keeps priority, deduplicates with auto-discov
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
+})
+
+test('R1: commit deduplication is scoped by commonDir (independent clones keep commits, linked worktrees deduplicate)', async () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-issue10-r1-')))
+  try {
+    const nowMs = Date.now()
+    const oldIso = new Date(nowMs - 3_600_000).toISOString()
+    const winStartMs = nowMs - 120_000
+    const commitIso = new Date(nowMs - 60_000).toISOString()
+    const winEndMs = nowMs - 10_000
+
+    const cloneA = path.join(tmp, 'clone-a')
+    const cloneB = path.join(tmp, 'clone-b')
+
+    initGitRepo(cloneA, { 'a.ts': 'line1\nline2\n' }, oldIso)
+    const shaA = commitFiles(
+      cloneA,
+      { 'a.ts': 'line1\nadd1\nadd2\nadd3\n' }, // +3 / -1
+      'feat: shared sha commit',
+      commitIso
+    )
+
+    // Independent clone of cloneA has the exact same commit SHA but a different .git commonDir
+    git(tmp, ['clone', cloneA, cloneB])
+    const shaB = git(cloneB, ['rev-parse', 'HEAD'])
+    assert.equal(shaB, shaA)
+
+    const collector = new WorktreeSpaceCollector()
+    const twoClones = await collector.measureWindowChanges([cloneA, cloneB], {
+      sinceMs: winStartMs,
+      untilMs: winEndMs,
+      includeUncommitted: false,
+      attributionHint: 'worktree_window',
+      force: true,
+    })
+
+    assert.equal(twoClones.workspacesChecked, 2)
+    assert.equal(twoClones.commitsCount, 2)
+    assert.equal(twoClones.filesChanged, 2)
+    assert.equal(twoClones.insertions, 6)
+    assert.equal(twoClones.deletions, 2)
+    assert.equal(twoClones.deduplicatedCommits, 0)
+
+    // Add a linked worktree to cloneA: same commonDir as cloneA deduplicates, cloneB still counts separately
+    const cloneALinkedWt = path.join(tmp, 'clone-a-wt')
+    git(cloneA, ['worktree', 'add', '-b', 'feat/wt', cloneALinkedWt])
+
+    const withLinked = await collector.measureWindowChanges([cloneA, cloneB], {
+      sinceMs: winStartMs,
+      untilMs: winEndMs,
+      includeUncommitted: false,
+      attributionHint: 'worktree_window',
+      force: true,
+    })
+
+    assert.equal(withLinked.workspacesChecked, 3)
+    assert.equal(withLinked.commitsCount, 2)
+    assert.equal(withLinked.filesChanged, 2)
+    assert.equal(withLinked.insertions, 6)
+    assert.equal(withLinked.deletions, 2)
+    assert.equal(withLinked.deduplicatedCommits, 1)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('R2: subdirectory input resolves to repo topLevel without double counting or mis-rooting untracked files', async () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-issue10-r2-')))
+  try {
+    const nowMs = Date.now()
+    const oldIso = new Date(nowMs - 3_600_000).toISOString()
+    const winStartMs = nowMs - 120_000
+    const commitIso = new Date(nowMs - 60_000).toISOString()
+    const winEndMs = nowMs - 10_000
+
+    const repo = path.join(tmp, 'repo')
+    initGitRepo(repo, { 'src/app.ts': 'export const a = 1\nexport const old = 0\n' }, oldIso)
+    commitFiles(
+      repo,
+      { 'src/app.ts': 'export const a = 1\nexport const b = 2\nexport const c = 3\n' }, // +2 / -1
+      'feat: update app',
+      commitIso
+    )
+    // Untracked file under src/ (relative to repo root: src/new-file.ts)
+    fs.writeFileSync(
+      path.join(repo, 'src/new-file.ts'),
+      'export const u1 = 1\nexport const u2 = 2\nexport const u3 = 3\n',
+      'utf8'
+    )
+
+    const collector = new WorktreeSpaceCollector()
+    const fromRoot = await collector.measureWindowChanges([repo], {
+      sinceMs: winStartMs,
+      untilMs: winEndMs,
+      includeUncommitted: true,
+      attributionHint: 'worktree_window',
+      force: true,
+    })
+    const fromSubdir = await collector.measureWindowChanges([path.join(repo, 'src')], {
+      sinceMs: winStartMs,
+      untilMs: winEndMs,
+      includeUncommitted: true,
+      attributionHint: 'worktree_window',
+      force: true,
+    })
+
+    assert.equal(fromSubdir.workspacesChecked, 1)
+    assert.equal(fromSubdir.workspacesChecked, fromRoot.workspacesChecked)
+    assert.equal(fromSubdir.commitsCount, 1)
+    assert.equal(fromSubdir.filesChanged, 2)
+    assert.equal(fromSubdir.insertions, 5) // +2 committed + 3 untracked
+    assert.equal(fromSubdir.deletions, 1)
+    assert.equal(fromSubdir.untrackedFiles, 1)
+    assert.equal(fromSubdir.uncommitted?.insertions, 3)
+    assert.equal(fromSubdir.insertions, fromRoot.insertions)
+    assert.equal(fromSubdir.deletions, fromRoot.deletions)
+    assert.equal(fromSubdir.untrackedFiles, fromRoot.untrackedFiles)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('R3: same-repo same-path committed/tracked-diff + untracked lines accumulate without dropping untracked lines', async () => {
+  // Direct unit check on buildChangeBreakdown and buildChangeTree consistency
+  const breakdown = buildChangeBreakdown(
+    new Map([['src/dual.ts', { insertions: 3, deletions: 1 }]]),
+    ['src/dual.ts'],
+    new Map([['src/dual.ts', 4]])
+  )
+  const srcCat = breakdown.find((c) => c.key === 'source')
+  assert.ok(srcCat)
+  assert.equal(srcCat.files, 1)
+  assert.equal(srcCat.insertions, 7)
+  assert.equal(srcCat.deletions, 1)
+
+  const tree = buildChangeTree(
+    new Map([['src/dual.ts', { insertions: 3, deletions: 1 }]]),
+    ['src/dual.ts'],
+    ['src/dual.ts'],
+    new Map([['src/dual.ts', 4]])
+  )
+  assert.equal(tree.length, 1)
+  assert.equal(tree[0].files, 1)
+  assert.equal(tree[0].insertions, 7)
+  assert.equal(tree[0].deletions, 1)
+
+  // Integration check with two linked worktrees of the same repo
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-issue10-r3-')))
+  try {
+    const nowMs = Date.now()
+    const oldIso = new Date(nowMs - 3_600_000).toISOString()
+    const winStartMs = nowMs - 120_000
+    const commitIso = new Date(nowMs - 60_000).toISOString()
+    const winEndMs = nowMs - 10_000
+
+    const mainRepo = path.join(tmp, 'repo-main')
+    const linkedWt = path.join(tmp, 'repo-wt')
+
+    initGitRepo(mainRepo, { 'src/keep.ts': 'export const keep = 1\n' }, oldIso)
+    // Branch off BEFORE src/dual.ts exists in git history
+    git(mainRepo, ['worktree', 'add', '-b', 'feat/old-base', linkedWt])
+
+    // Commit src/dual.ts (+3 lines) on mainRepo inside window
+    commitFiles(
+      mainRepo,
+      { 'src/dual.ts': 'a\nb\nc\n' },
+      'feat: add dual.ts',
+      commitIso
+    )
+    // Create untracked src/dual.ts (+4 lines) in linkedWt
+    fs.mkdirSync(path.join(linkedWt, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(linkedWt, 'src/dual.ts'), 'u1\nu2\nu3\nu4\n', 'utf8')
+
+    const collector = new WorktreeSpaceCollector()
+    const committedPlusUntracked = await collector.measureWindowChanges([mainRepo], {
+      sinceMs: winStartMs,
+      untilMs: winEndMs,
+      includeUncommitted: true,
+      attributionHint: 'worktree_window',
+      force: true,
+    })
+
+    assert.equal(committedPlusUntracked.filesChanged, 1)
+    assert.equal(committedPlusUntracked.committed?.insertions, 3)
+    assert.equal(committedPlusUntracked.uncommitted?.insertions, 4)
+    assert.equal(committedPlusUntracked.untrackedFiles, 1)
+    assert.equal(committedPlusUntracked.insertions, 7) // 3 committed + 4 untracked
+
+    // Also add tracked uncommitted edit (+2 / -1) on mainRepo's src/dual.ts while linkedWt keeps untracked src/dual.ts (+4)
+    fs.writeFileSync(path.join(mainRepo, 'src/dual.ts'), 'a\nb\nchanged1\nchanged2\n', 'utf8')
+
+    const trackedDiffPlusUntracked = await collector.measureWindowChanges([mainRepo], {
+      sinceMs: winStartMs,
+      untilMs: winEndMs,
+      includeUncommitted: true,
+      attributionHint: 'worktree_window',
+      force: true,
+    })
+
+    assert.equal(trackedDiffPlusUntracked.filesChanged, 1)
+    assert.equal(trackedDiffPlusUntracked.committed?.insertions, 3)
+    assert.equal(trackedDiffPlusUntracked.uncommitted?.filesChanged, 1)
+    assert.equal(trackedDiffPlusUntracked.uncommitted?.insertions, 6) // +2 tracked diff + 4 untracked
+    assert.equal(trackedDiffPlusUntracked.uncommitted?.deletions, 1)
+    assert.equal(trackedDiffPlusUntracked.insertions, 9) // 3 committed + 2 tracked diff + 4 untracked
+    assert.equal(trackedDiffPlusUntracked.deletions, 1)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('R4: getRunDetail and MCP insight_run attach codeOutput when graph.tree already spans >= 2 distinct real Git repos', async () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-issue10-r4-')))
+  try {
+    const nowMs = Date.now()
+    const oldIso = new Date(nowMs - 3_600_000).toISOString()
+    const winStartMs = nowMs - 120_000
+    const commitIso = new Date(nowMs - 60_000).toISOString()
+    const winEndMs = nowMs - 10_000
+    const startIso = new Date(winStartMs).toISOString()
+    const endIso = new Date(winEndMs).toISOString()
+
+    const repoA = path.join(tmp, 'repo-a')
+    const repoB = path.join(tmp, 'repo-b')
+    initGitRepo(repoA, { 'src/a.ts': 'export const a = 1\n' }, oldIso)
+    commitFiles(repoA, { 'src/a.ts': 'export const a = 1\nexport const a2 = 2\n' }, 'feat: repo A change', commitIso)
+
+    initGitRepo(repoB, { 'src/b.ts': 'export const b = 1\nexport const old = 0\n' }, oldIso)
+    commitFiles(repoB, { 'src/b.ts': 'export const b = 1\nexport const b2 = 2\nexport const b3 = 3\n' }, 'feat: repo B change', commitIso)
+
+    // Verify countDistinctLocalGitRepos behavior (0 git calls for mock/single paths, 1 for linked worktree, 2 for distinct repos)
+    let runnerCalls = 0
+    const countingRunner: ShellRunner = async (cmd, args, timeoutMs) => {
+      runnerCalls++
+      return await (await import('../src/worker/collectors/worktree-space')).defaultShellRunner()(cmd, args, timeoutMs)
+    }
+    assert.equal(await countDistinctLocalGitRepos(['/nonexistent/mock-a'], { gitRunner: countingRunner }), 0)
+    assert.equal(await countDistinctLocalGitRepos(['/nonexistent/mock-a', '/nonexistent/mock-b'], { gitRunner: countingRunner }), 0)
+    assert.equal(runnerCalls, 0)
+    assert.equal(await countDistinctLocalGitRepos([repoA, repoB]), 2)
+
+    const repoALinked = path.join(tmp, 'repo-a-linked')
+    git(repoA, ['worktree', 'add', '-b', 'feat/same', repoALinked])
+    assert.equal(await countDistinctLocalGitRepos([repoA, repoALinked]), 1)
+
+    const mockCli = new OrcaCliCollector(async (args) => {
+      if (args[1] === 'run-show') {
+        return { ok: true, result: { run: { id: 'run_r4', objective: 'Multi-repo graph', created_at: startIso, updated_at: endIso } } }
+      }
+      if (args[1] === 'task-list') {
+        return {
+          ok: true,
+          result: {
+            tasks: [
+              { id: 't_a', run_id: 'run_r4', task_title: 'Repo A', status: 'completed', created_at: startIso, completed_at: endIso },
+              { id: 't_b', run_id: 'run_r4', task_title: 'Repo B', status: 'completed', created_at: startIso, completed_at: endIso },
+            ],
+          },
+        }
+      }
+      if (args[1] === 'worker-list') {
+        return {
+          ok: true,
+          result: {
+            workers: [
+              { dispatchId: 'ctx_a', taskId: 't_a', runId: 'run_r4', projection: { workspace: { id: `p::${repoA}` }, provider: { id: 'codex' } } },
+              { dispatchId: 'ctx_b', taskId: 't_b', runId: 'run_r4', projection: { workspace: { id: `p::${repoB}` }, provider: { id: 'codex' } } },
+            ],
+            page: { hasMore: false, nextCursor: null },
+          },
+        }
+      }
+      if (args[1] === 'dispatch-show') {
+        const id = args[args.length - 1]
+        const taskId = id === 'ctx_b' ? 't_b' : 't_a'
+        return { ok: true, result: { dispatch: { id, task_id: taskId, run_id: 'run_r4', dispatched_at: startIso, completed_at: endIso } } }
+      }
+      if (args[1] === 'gate-list') return { ok: true, result: { gates: [] } }
+      return { ok: true, result: {} }
+    })
+
+    const svc = new InsighterService({
+      roots: { codexDir: path.join(tmp, 'codex'), piDir: path.join(tmp, 'pi'), agyOrcaDir: path.join(tmp, 'agy'), agyGeminiDir: path.join(tmp, 'gem') },
+      cli: mockCli,
+      worktreeSpace: new WorktreeSpaceCollector(),
+      defaultWorkspacePath: repoA,
+      globalDataDir: null,
+    })
+
+    // No extraRepoPaths passed, no manifests/transcripts linking repoA -> repoB
+    const detail = await svc.getRunDetail({ runId: 'run_r4', force: true })
+    assert.ok(detail.codeOutput, 'Expected codeOutput when graph.tree spans >= 2 distinct real Git repos')
+    assert.equal(detail.codeOutput.commitsCount, 2)
+    assert.equal(detail.codeOutput.filesChanged, 2)
+    assert.equal(detail.codeOutput.insertions, 3) // +1 repoA, +2 repoB
+    assert.equal(detail.codeOutput.deletions, 1) // -1 repoB
+
+    const mcp = createMcpDispatcher(svc)
+    const resp = await mcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'insight_run', arguments: { runId: 'run_r4', force: true } },
+    })
+    const r = resp?.result as { content?: Array<{ text?: string }>; isError?: boolean }
+    assert.equal(r?.isError, false)
+    const mcpData = JSON.parse(r.content![0].text!)
+    assert.ok(mcpData.codeOutput)
+    assert.equal(mcpData.codeOutput.commitsCount, 2)
+    assert.equal(mcpData.codeOutput.insertions, 3)
+    assert.equal(mcpData.codeOutput.deletions, 1)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('R5: structured JSONL extraction ignores chat prose/outputs, captures real AGY/Codex/Pi tool calls, and respects [sinceMs, untilMs]', async () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-issue10-r5-')))
+  try {
+    const nowMs = Date.now()
+    const oldIso = new Date(nowMs - 3_600_000).toISOString()
+    const winStartMs = nowMs - 120_000
+    const winEndMs = nowMs - 60_000
+    const beforeWinIso = new Date(winStartMs - 30_000).toISOString()
+    const inWinIso = new Date(winStartMs + 30_000).toISOString()
+    const afterWinIso = new Date(winEndMs + 30_000).toISOString()
+
+    const mainRepo = path.join(tmp, 'main')
+    const proseRepo = path.join(tmp, 'prose-only-repo')
+    const agyRepo = path.join(tmp, 'agy-tool-repo')
+    const codexRepo = path.join(tmp, 'codex-tool-repo')
+    const piRepo = path.join(tmp, 'pi-tool-repo')
+    const outOfWindowBeforeRepo = path.join(tmp, 'out-of-window-before')
+    const outOfWindowAfterRepo = path.join(tmp, 'out-of-window-after')
+
+    for (const r of [mainRepo, proseRepo, agyRepo, codexRepo, piRepo, outOfWindowBeforeRepo, outOfWindowAfterRepo]) {
+      initGitRepo(r, { 'README.md': 'ok\n' }, oldIso)
+    }
+
+    // 1. Prose-only messages across AGY, Codex, and Pi must NOT discover proseRepo
+    const proseTranscript = path.join(tmp, 'prose.jsonl')
+    fs.writeFileSync(
+      proseTranscript,
+      [
+        // AGY USER_INPUT, SYSTEM_MESSAGE, GENERIC, PLANNER_RESPONSE content (no tool_calls)
+        JSON.stringify({ type: 'USER_INPUT', created_at: inWinIso, content: `Do not run git -C "${proseRepo}" status or cd ${proseRepo}` }),
+        JSON.stringify({ type: 'SYSTEM_MESSAGE', created_at: inWinIso, content: `{"path":"${proseRepo}/README.md"}` }),
+        JSON.stringify({ type: 'GENERIC', created_at: inWinIso, output: `git -C "${proseRepo}" log` }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: inWinIso, content: `Never touch git -C "${proseRepo}"` }),
+        // Codex message, function_call_output, reasoning
+        JSON.stringify({ type: 'response_item', timestamp: inWinIso, payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `Do not run git -C "${proseRepo}" status` }] } }),
+        JSON.stringify({ type: 'response_item', timestamp: inWinIso, payload: { type: 'function_call_output', output: `git -C "${proseRepo}" status` } }),
+        JSON.stringify({ type: 'response_item', timestamp: inWinIso, payload: { type: 'reasoning', summary: [`cd "${proseRepo}"`] } }),
+        // Pi user, toolResult, assistant text block
+        JSON.stringify({ type: 'message', timestamp: inWinIso, message: { role: 'user', content: [{ type: 'text', text: `Do not run git -C "${proseRepo}" status` }] } }),
+        JSON.stringify({ type: 'message', timestamp: inWinIso, message: { role: 'toolResult', content: [{ type: 'text', text: `{"workdir":"${proseRepo}"}` }] } }),
+        JSON.stringify({ type: 'message', timestamp: inWinIso, message: { role: 'assistant', content: [{ type: 'text', text: `Avoid git -C "${proseRepo}" status` }] } }),
+      ].join('\n') + '\n',
+      'utf8'
+    )
+
+    const proseDiscovered = await discoverExternalRepoPaths({
+      baseWorkspacePaths: [mainRepo],
+      sessionFiles: [makeSessionFile('sess_prose', mainRepo, proseTranscript, winStartMs, winEndMs)],
+      sinceMs: winStartMs,
+      untilMs: winEndMs,
+    })
+    assert.deepEqual(proseDiscovered, [])
+
+    // 2. Real structured tool calls (AGY, Codex, Pi) + shared coordinator out-of-window calls
+    const agyTranscript = path.join(tmp, 'agy.jsonl')
+    fs.writeFileSync(
+      agyTranscript,
+      [
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          created_at: beforeWinIso,
+          tool_calls: [{ name: 'run_command', args: { CommandLine: `git -C "${outOfWindowBeforeRepo}" status` } }],
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          created_at: inWinIso,
+          tool_calls: [{ name: 'run_command', args: { CommandLine: `git -C "${agyRepo}" status` } }],
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          created_at: afterWinIso,
+          tool_calls: [{ name: 'read_file', args: { Path: path.join(outOfWindowAfterRepo, 'README.md') } }],
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    )
+
+    const codexTranscript = path.join(tmp, 'codex.jsonl')
+    fs.writeFileSync(
+      codexTranscript,
+      [
+        JSON.stringify({
+          type: 'response_item',
+          timestamp: inWinIso,
+          payload: {
+            type: 'custom_tool_call',
+            name: 'inspect',
+            arguments: JSON.stringify({ workdir: codexRepo }),
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    )
+
+    const piTranscript = path.join(tmp, 'pi.jsonl')
+    fs.writeFileSync(
+      piTranscript,
+      [
+        JSON.stringify({
+          type: 'message',
+          timestamp: inWinIso,
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'toolCall', name: 'bash', arguments: { command: `cd "${piRepo}" && git status` } },
+            ],
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    )
+
+    const structuredDiscovered = await discoverExternalRepoPaths({
+      baseWorkspacePaths: [mainRepo],
+      sessionFiles: [
+        makeSessionFile('sess_agy', mainRepo, agyTranscript, winStartMs - 60_000, winEndMs + 60_000),
+        makeSessionFile('sess_codex', mainRepo, codexTranscript, winStartMs, winEndMs),
+        makeSessionFile('sess_pi', mainRepo, piTranscript, winStartMs, winEndMs),
+      ],
+      sinceMs: winStartMs,
+      untilMs: winEndMs,
+    })
+    assert.deepEqual(structuredDiscovered, [agyRepo, codexRepo, piRepo])
+
+    // 3. Large >512KB JSONL triggers head+tail sampling and cleanly discards truncated boundary lines
+    const largeTranscript = path.join(tmp, 'large.jsonl')
+    const headLine = JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      created_at: inWinIso,
+      tool_calls: [{ name: 'read_file', args: { Path: path.join(agyRepo, 'README.md') } }],
+    })
+    const fillerLine = JSON.stringify({
+      type: 'GENERIC',
+      created_at: inWinIso,
+      output: 'x'.repeat(2048),
+    })
+    const tailLine = JSON.stringify({
+      type: 'message',
+      timestamp: inWinIso,
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', name: 'read', arguments: { path: path.join(piRepo, 'README.md') } }],
+      },
+    })
+    const largeLines = [headLine, ...Array.from({ length: 300 }, () => fillerLine), tailLine]
+    fs.writeFileSync(largeTranscript, largeLines.join('\n') + '\n', 'utf8')
+    const largeDiscovered = await discoverExternalRepoPaths({
+      baseWorkspacePaths: [mainRepo],
+      sessionFiles: [makeSessionFile('sess_large', mainRepo, largeTranscript, winStartMs, winEndMs)],
+      sinceMs: winStartMs,
+      untilMs: winEndMs,
+    })
+    assert.deepEqual(largeDiscovered, [agyRepo, piRepo])
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('R6: invalid .git directories/gitfiles are skipped without consuming discovery slots, and non-git paths spawn zero git calls', async () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-issue10-r6-')))
+  try {
+    const oldIso = new Date(Date.now() - 3_600_000).toISOString()
+    const mainRepo = path.join(tmp, 'main')
+    const bad1 = path.join(tmp, 'bad-empty-dir')
+    const bad2 = path.join(tmp, 'bad-corrupt-file')
+    const bad3 = path.join(tmp, 'bad-dangling-gitdir')
+    const bad4 = path.join(tmp, 'bad-empty-gitdir-target')
+    const plainDir = path.join(tmp, 'no-dot-git')
+    const validRepo = path.join(tmp, 'valid-fifth-repo')
+
+    // Create 4 invalid .git artifacts + 1 plain non-git dir + 1 valid repo
+    fs.mkdirSync(path.join(bad1, '.git'), { recursive: true })
+    fs.mkdirSync(bad2, { recursive: true })
+    fs.writeFileSync(path.join(bad2, '.git'), 'not a valid gitdir pointer\n', 'utf8')
+    fs.mkdirSync(bad3, { recursive: true })
+    fs.writeFileSync(path.join(bad3, '.git'), 'gitdir: ./missing-target\n', 'utf8')
+    fs.mkdirSync(path.join(bad4, 'empty-target'), { recursive: true })
+    fs.writeFileSync(path.join(bad4, '.git'), 'gitdir: ./empty-target\n', 'utf8')
+    fs.mkdirSync(plainDir, { recursive: true })
+
+    initGitRepo(validRepo, { 'src/ok.ts': 'export const ok = true\n' }, oldIso)
+    initGitRepo(
+      mainRepo,
+      {
+        'package.json': JSON.stringify({
+          name: 'main',
+          dependencies: {
+            b1: 'file:../bad-empty-dir',
+            b2: 'file:../bad-corrupt-file',
+            b3: 'file:../bad-dangling-gitdir',
+            b4: 'file:../bad-empty-gitdir-target',
+            plain: 'file:../no-dot-git',
+            good: 'file:../valid-fifth-repo',
+          },
+        }),
+      },
+      oldIso
+    )
+
+    const gitDirsProbed: string[] = []
+    const realRunner = (await import('../src/worker/collectors/worktree-space')).defaultShellRunner()
+    const spyRunner: ShellRunner = async (cmd, args, timeoutMs) => {
+      const idx = args.indexOf('-C')
+      if (idx >= 0 && args[idx + 1]) gitDirsProbed.push(args[idx + 1])
+      return await realRunner(cmd, args, timeoutMs)
+    }
+
+    const discovered = await discoverExternalRepoPaths({
+      baseWorkspacePaths: [mainRepo],
+      sessionFiles: [],
+      maxDiscovered: 4,
+      gitRunner: spyRunner,
+    })
+
+    // 4 invalid .git candidates did NOT consume slots; the 5th valid repo is returned
+    assert.deepEqual(discovered, [validRepo])
+    // Non-git path without .git marker never spawned git
+    assert.equal(gitDirsProbed.includes(plainDir), false)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('R7: bounded base probing (<= maxBasePaths) and 0..N explicit+auto extraRepoPaths cap at 6', async () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-issue10-r7-')))
+  try {
+    const oldIso = new Date(Date.now() - 3_600_000).toISOString()
+    const mainRepo = path.join(tmp, 'main')
+
+    const autoRepos = Array.from({ length: 5 }, (_, i) => path.join(tmp, `auto-${i + 1}`))
+    const explicitRepos = Array.from({ length: 6 }, (_, i) => path.join(tmp, `explicit-${i + 1}`))
+    for (const r of [...autoRepos, ...explicitRepos]) {
+      initGitRepo(r, { 'index.ts': 'export const x = 1\n' }, oldIso)
+    }
+
+    const deps: Record<string, string> = {}
+    autoRepos.forEach((r, i) => {
+      deps[`auto${i + 1}`] = `file:../${path.basename(r)}`
+    })
+    initGitRepo(mainRepo, { 'package.json': JSON.stringify({ name: 'main', dependencies: deps }) }, oldIso)
+
+    // Parameterized 0..N boundary table
+    const cases: Array<{
+      name: string
+      explicitCount: number
+      expectedAutoCount: number
+      expectedTotalExtra: number
+      expectZeroGitCalls?: boolean
+    }> = [
+      { name: '0 explicit + 5 candidates -> 4 auto', explicitCount: 0, expectedAutoCount: 4, expectedTotalExtra: 4 },
+      { name: '4 explicit + 5 candidates -> 4 + 2 = 6', explicitCount: 4, expectedAutoCount: 2, expectedTotalExtra: 6 },
+      { name: '6 explicit + 5 candidates -> 6 + 0 = 6 (discovery skipped)', explicitCount: 6, expectedAutoCount: 0, expectedTotalExtra: 6, expectZeroGitCalls: true },
+    ]
+
+    for (const c of cases) {
+      let gitSpawns = 0
+      const realRunner = (await import('../src/worker/collectors/worktree-space')).defaultShellRunner()
+      const countingRunner: ShellRunner = async (cmd, args, timeoutMs) => {
+        gitSpawns++
+        return await realRunner(cmd, args, timeoutMs)
+      }
+      const res = await resolveBoundedWorkspacePaths({
+        baseWorkspacePaths: [mainRepo],
+        explicitExtraRepoPaths: explicitRepos.slice(0, c.explicitCount),
+        sessionFiles: [],
+        maxBasePaths: 6,
+        gitRunner: countingRunner,
+      })
+      assert.equal(res.explicitExtraRepos.length, c.explicitCount, c.name)
+      assert.equal(res.discoveredRepos.length, c.expectedAutoCount, c.name)
+      assert.equal(res.combinedExtraRepos.length, c.expectedTotalExtra, c.name)
+      assert.equal(res.workspacePaths.length, 1 + c.expectedTotalExtra, c.name)
+      if (c.expectZeroGitCalls) {
+        assert.equal(gitSpawns, 0, c.name)
+      }
+    }
+
+    // 120 missing baseWorkspacePaths -> FS probes <= maxBasePaths (6)
+    const missingBases = Array.from({ length: 120 }, (_, i) => path.join(tmp, `missing-base-${i + 1}`))
+    const fsPromises = fs.promises
+    const origLstat = fsPromises.lstat
+    const origRealpath = fsPromises.realpath
+    let missingProbes = 0
+    fsPromises.lstat = (async (p: fs.PathLike, ...rest: unknown[]) => {
+      if (String(p).includes('missing-base-')) missingProbes++
+      return await (origLstat as (...a: unknown[]) => Promise<fs.Stats>).call(fsPromises, p, ...rest)
+    }) as typeof fsPromises.lstat
+    fsPromises.realpath = (async (p: fs.PathLike, ...rest: unknown[]) => {
+      if (String(p).includes('missing-base-')) missingProbes++
+      return await (origRealpath as (...a: unknown[]) => Promise<string>).call(fsPromises, p, ...rest)
+    }) as typeof fsPromises.realpath
+    try {
+      const discovered = await discoverExternalRepoPaths({
+        baseWorkspacePaths: missingBases,
+        sessionFiles: [],
+        maxBasePaths: 6,
+      })
+      assert.deepEqual(discovered, [])
+      assert.ok(missingProbes <= 6, `Expected <= 6 FS probes for 120 missing bases, got ${missingProbes}`)
+    } finally {
+      fsPromises.lstat = origLstat
+      fsPromises.realpath = origRealpath
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('R8: read-only local git env disables optional locks, lazy fetch, and terminal prompts and fails open per repo', async () => {
+  assert.equal(READ_ONLY_GIT_ENV_OVERRIDES.GIT_OPTIONAL_LOCKS, '0')
+  assert.equal(READ_ONLY_GIT_ENV_OVERRIDES.GIT_NO_LAZY_FETCH, '1')
+  assert.equal(READ_ONLY_GIT_ENV_OVERRIDES.GIT_TERMINAL_PROMPT, '0')
+
+  const built = buildReadOnlyGitEnv({
+    PATH: '/usr/bin',
+    GIT_OPTIONAL_LOCKS: '1',
+    GIT_NO_LAZY_FETCH: '0',
+    GIT_TERMINAL_PROMPT: '1',
+  })
+  assert.equal(built.PATH, '/usr/bin')
+  assert.equal(built.GIT_OPTIONAL_LOCKS, '0')
+  assert.equal(built.GIT_NO_LAZY_FETCH, '1')
+  assert.equal(built.GIT_TERMINAL_PROMPT, '0')
+
+  // Simulated partial-clone missing-object error under GIT_NO_LAZY_FETCH=1 fails open per repo
+  const collector = new WorktreeSpaceCollector(async (_cmd, args) => {
+    const idx = args.indexOf('-C')
+    const ws = idx >= 0 ? args[idx + 1] : ''
+    if (args.includes('rev-parse')) {
+      return { ok: true, stdout: `true\n${ws}/.git\n${ws}\n` }
+    }
+    if (args.includes('worktree')) {
+      return { ok: true, stdout: `worktree ${ws}\n` }
+    }
+    if (args.includes('log')) {
+      if (ws === '/repo/partial-missing-obj') {
+        return { ok: false, stdout: '', error: 'fatal: could not fetch promisor object (GIT_NO_LAZY_FETCH=1)' }
+      }
+      return { ok: true, stdout: 'COMMIT:healthy_sha\n4\t1\tsrc/ok.ts\n' }
+    }
+    return { ok: true, stdout: '' }
+  })
+
+  const measured = await collector.measureWindowChanges(
+    ['/repo/partial-missing-obj', '/repo/healthy'],
+    {
+      sinceMs: Date.now() - 60_000,
+      untilMs: Date.now(),
+      includeUncommitted: false,
+      attributionHint: 'worktree_window',
+      force: true,
+    }
+  )
+  assert.equal(measured.workspacesChecked, 2)
+  assert.equal(measured.commitsCount, 1)
+  assert.equal(measured.filesChanged, 1)
+  assert.equal(measured.insertions, 4)
+  assert.equal(measured.deletions, 1)
 })

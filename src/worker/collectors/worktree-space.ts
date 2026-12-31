@@ -19,8 +19,23 @@ import type {
 const execFileAsync = promisify(execFile)
 
 const DIFF_CACHE_TTL_MS = 30_000
-const GIT_TIMEOUT_MS = 3_000
+export const GIT_TIMEOUT_MS = 3_000
 const DU_TIMEOUT_MS = 15_000
+
+export const READ_ONLY_GIT_ENV_OVERRIDES = {
+  GIT_OPTIONAL_LOCKS: '0',
+  GIT_NO_LAZY_FETCH: '1',
+  GIT_TERMINAL_PROMPT: '0',
+} as const
+
+export function buildReadOnlyGitEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+  return {
+    ...baseEnv,
+    ...READ_ONLY_GIT_ENV_OVERRIDES,
+  }
+}
 const MAX_HISTORY_POINTS = 48
 const MAX_HISTORY_PATHS = 20
 const DEFAULT_POLL_INTERVAL_SEC = 60
@@ -106,6 +121,7 @@ export function defaultShellRunner(): ShellRunner {
         encoding: 'utf8',
         timeout: timeoutMs,
         maxBuffer: 4 * 1024 * 1024,
+        env: buildReadOnlyGitEnv(),
       })
       return { ok: true, stdout }
     } catch (err) {
@@ -206,9 +222,18 @@ export function buildChangeBreakdown(
   untrackedLineMap?: ReadonlyMap<string, number>
 ): ChangeCategoryStatsDto[] {
   const allPaths = new Set<string>()
-  for (const k of fileLineMap.keys()) {
+  const normLineMap = new Map<string, { insertions: number; deletions: number }>()
+  for (const [k, v] of fileLineMap.entries()) {
     const norm = normalizeGitDiffPath(k)
-    if (norm) allPaths.add(norm)
+    if (!norm) continue
+    allPaths.add(norm)
+    const prev = normLineMap.get(norm)
+    if (prev) {
+      prev.insertions += v.insertions
+      prev.deletions += v.deletions
+    } else {
+      normLineMap.set(norm, { insertions: v.insertions, deletions: v.deletions })
+    }
   }
   for (const p of extraPaths) {
     const norm = normalizeGitDiffPath(p)
@@ -220,7 +245,9 @@ export function buildChangeBreakdown(
   if (untrackedLineMap) {
     for (const [k, v] of untrackedLineMap.entries()) {
       const norm = normalizeGitDiffPath(k)
-      if (norm && Number.isFinite(v) && v >= 0) normUntrackedLines.set(norm, v)
+      if (norm && Number.isFinite(v) && v >= 0) {
+        normUntrackedLines.set(norm, (normUntrackedLines.get(norm) ?? 0) + v)
+      }
     }
   }
 
@@ -234,9 +261,9 @@ export function buildChangeBreakdown(
   let totalFiles = 0
   for (const p of allPaths) {
     const cat = classifyChangedFile(p)
-    const lines = fileLineMap.get(p)
-    const ins = lines ? lines.insertions : (normUntrackedLines.get(p) ?? 0)
-    const del = lines ? lines.deletions : 0
+    const lines = normLineMap.get(p)
+    const ins = (lines?.insertions ?? 0) + (normUntrackedLines.get(p) ?? 0)
+    const del = lines?.deletions ?? 0
     acc[cat].files++
     acc[cat].insertions += ins
     acc[cat].deletions += del
@@ -374,7 +401,9 @@ export function buildChangeTree(
   if (untrackedLineMap) {
     for (const [k, v] of untrackedLineMap.entries()) {
       const norm = normalizeGitDiffPath(k)
-      if (norm && Number.isFinite(v) && v >= 0) normUntrackedLines.set(norm, v)
+      if (norm && Number.isFinite(v) && v >= 0) {
+        normUntrackedLines.set(norm, (normUntrackedLines.get(norm) ?? 0) + v)
+      }
     }
   }
 
@@ -401,8 +430,8 @@ export function buildChangeTree(
   for (const p of allPaths) {
     const isTracked = trackedSet.has(p)
     const trackedLines = isTracked ? normLineMap.get(p) : undefined
-    const insertions = isTracked ? (trackedLines ? trackedLines.insertions : 0) : (normUntrackedLines.get(p) ?? 0)
-    const deletions = isTracked ? (trackedLines ? trackedLines.deletions : 0) : 0
+    const insertions = (trackedLines?.insertions ?? 0) + (normUntrackedLines.get(p) ?? 0)
+    const deletions = trackedLines?.deletions ?? 0
     const lines = insertions + deletions
     totalLines += lines
     fileStats.push({
@@ -1170,12 +1199,12 @@ export class WorktreeSpaceCollector {
       }
     }
 
-    // Phase 1: Single rev-parse per input path to validate git repo & extract common-dir
+    // Phase 1: Single rev-parse per input path to validate git repo, extract common-dir & top-level worktree root
     const checkedInputs = await Promise.all(
       uniquePaths.map(async (wsPath) => {
         const gitCheck = await this.runner(
           'git',
-          ['-C', wsPath, 'rev-parse', '--is-inside-work-tree', '--git-common-dir'],
+          ['-C', wsPath, 'rev-parse', '--is-inside-work-tree', '--git-common-dir', '--show-toplevel'],
           GIT_TIMEOUT_MS
         )
         if (!gitCheck.ok) return null
@@ -1188,12 +1217,16 @@ export class WorktreeSpaceCollector {
           lines.length >= 2 && lines[1]
             ? await realpathSafe(path.resolve(wsPath, lines[1]))
             : null
-        return { wsPath, commonDir }
+        const topLevel =
+          lines.length >= 3 && lines[2]
+            ? await realpathSafe(path.resolve(wsPath, lines[2]))
+            : wsPath
+        return { wsPath, commonDir, topLevel }
       })
     )
 
     const validInputs = checkedInputs.filter(
-      (item): item is { wsPath: string; commonDir: string | null } => item !== null
+      (item): item is { wsPath: string; commonDir: string | null; topLevel: string } => item !== null
     )
 
     if (validInputs.length === 0) {
@@ -1221,19 +1254,25 @@ export class WorktreeSpaceCollector {
     const listPromisesByKey = new Map<string, Promise<string[]>>()
     const expandedGroups = await Promise.all(
       validInputs.map(async (input) => {
-        const listKey = input.commonDir ?? input.wsPath
+        const listKey = input.commonDir ?? input.topLevel
         let listPromise = listPromisesByKey.get(listKey)
         if (!listPromise) {
-          listPromise = this.listActiveWorktreesForRepo(input.wsPath, input.commonDir, now, force)
+          listPromise = this.listActiveWorktreesForRepo(input.topLevel, input.commonDir, now, force)
           listPromisesByKey.set(listKey, listPromise)
         }
         const discoveredWorktrees = await listPromise
-        const wsCanonical = await realpathSafe(input.wsPath)
-        const candidates: Array<{ wtPath: string; canonicalPath: string; repoKey: string }> = [
+        const wsCanonical = await realpathSafe(input.topLevel)
+        const candidates: Array<{
+          wtPath: string
+          canonicalPath: string
+          repoKey: string
+          commonDir: string | null
+        }> = [
           {
-            wtPath: input.wsPath,
+            wtPath: input.topLevel,
             canonicalPath: wsCanonical,
-            repoKey: input.commonDir ?? normalizeCleanPath(input.wsPath),
+            repoKey: input.commonDir ?? normalizeCleanPath(input.topLevel),
+            commonDir: input.commonDir,
           },
         ]
         if (discoveredWorktrees.length > 0) {
@@ -1248,6 +1287,7 @@ export class WorktreeSpaceCollector {
               wtPath: rawWt,
               canonicalPath: wtCanonical,
               repoKey: input.commonDir ?? normalizeCleanPath(rawWt),
+              commonDir: input.commonDir,
             })
             addedLinked++
           }
@@ -1257,13 +1297,17 @@ export class WorktreeSpaceCollector {
     )
 
     // Phase 3: Deduplicate expanded physical worktrees across all inputs
-    const expandedTargets: Array<{ wtPath: string; repoKey: string }> = []
+    const expandedTargets: Array<{ wtPath: string; repoKey: string; commonDir: string | null }> = []
     const seenPhysicalWorktrees = new Set<string>()
     for (const group of expandedGroups) {
       for (const item of group) {
         if (seenPhysicalWorktrees.has(item.canonicalPath)) continue
         seenPhysicalWorktrees.add(item.canonicalPath)
-        expandedTargets.push({ wtPath: item.wtPath, repoKey: item.repoKey })
+        expandedTargets.push({
+          wtPath: item.wtPath,
+          repoKey: item.repoKey,
+          commonDir: item.commonDir,
+        })
       }
     }
 
@@ -1328,7 +1372,7 @@ export class WorktreeSpaceCollector {
 
     // Phase 5: Collect window commits & optional uncommitted changes across all expanded worktrees
     const wsResults = await Promise.all(
-      expandedTargets.map(async ({ wtPath, repoKey }) => {
+      expandedTargets.map(async ({ wtPath, repoKey, commonDir }) => {
         const wsPrefix = wsPrefixByRepoKey.get(repoKey) ?? ''
         const commitEntries: Array<{ sha: string; lines: Array<{ key: string; ins: number; del: number }> }> = []
         const uncommittedLines: Array<{ key: string; ins: number; del: number }> = []
@@ -1423,20 +1467,21 @@ export class WorktreeSpaceCollector {
             }
           }
         }
-        return { commitEntries, uncommittedLines, wsUntrackedCount, wsHasUncommitted, wsExtraPaths, wsUntrackedLines }
+        return { commonDir, commitEntries, uncommittedLines, wsUntrackedCount, wsHasUncommitted, wsExtraPaths, wsUntrackedLines }
       })
     )
 
     for (const r of wsResults) {
       validRepos++
-      // Deduplicate commits shared across multiple worktrees of the same Git repository by commit SHA (I-09)
+      // Deduplicate commits shared across multiple worktrees of the same Git repository by (commonDir, sha) (I-09 / R1)
       for (const c of r.commitEntries) {
         if (c.sha) {
-          if (seenCommitShas.has(c.sha)) {
+          const dedupKey = r.commonDir ? `${r.commonDir}::${c.sha}` : c.sha
+          if (seenCommitShas.has(dedupKey)) {
             deduplicatedCommits++
             continue
           }
-          seenCommitShas.add(c.sha)
+          seenCommitShas.add(dedupKey)
         }
         commitsCount++
         for (const l of c.lines) {

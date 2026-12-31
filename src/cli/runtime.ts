@@ -30,10 +30,9 @@ import { buildPricingStatusResponse, parsePricingOverrides, type PricingOverride
 import { queryRequests, querySessions, type SessionLinkMeta } from '../domain/requests'
 import {
   executeRetroQuery,
-  mergeWorkspacePathsWithExtra,
-  normalizeExtraRepoPaths,
+  resolveBoundedWorkspacePaths,
 } from '../worker/retro-runner'
-import { discoverExternalRepoPaths } from '../worker/collectors/external-repos'
+import { countDistinctLocalGitRepos } from '../worker/collectors/external-repos'
 import {
   buildFilteredRunsList,
   buildRunDetailResponse,
@@ -1055,7 +1054,6 @@ export class InsighterService {
       includeGraph: true,
       days: input.days,
     })) as RunGraphResponse
-    const extraRepos = normalizeExtraRepoPaths(input.extraRepoPaths)
     const baseWsPaths: string[] = []
     const matchedSids = new Set<string>()
     const walk = (node: TreeNodeDto) => {
@@ -1074,15 +1072,20 @@ export class InsighterService {
       matchedSids.size > 0
         ? this.getEffectiveFiles().filter((f) => matchedSids.has(f.session.sessionId))
         : []
-    const discoveredRepos = await discoverExternalRepoPaths({
+    const resolvedWs = await resolveBoundedWorkspacePaths({
       baseWorkspacePaths: baseWsPaths,
+      explicitExtraRepoPaths: input.extraRepoPaths,
       sessionFiles: matchedFiles,
-      excludePaths: extraRepos,
+      maxBasePaths: 8,
+      sinceMs: graph.run.startedAt,
+      untilMs: graph.run.endedAt,
     })
+    const distinctBaseGitRepos = resolvedWs.hasAdditionalRepos
+      ? 0
+      : await countDistinctLocalGitRepos(baseWsPaths, { maxPaths: 8 })
     let codeOutput: RunDetailResponse['codeOutput']
-    if (extraRepos.length > 0 || discoveredRepos.length > 0) {
-      const combinedExtraRepos = mergeWorkspacePathsWithExtra(extraRepos, discoveredRepos)
-      const mergedPaths = mergeWorkspacePathsWithExtra(baseWsPaths, combinedExtraRepos, 8)
+    if (resolvedWs.hasAdditionalRepos || distinctBaseGitRepos >= 2) {
+      const mergedPaths = resolvedWs.workspacePaths
       const nowMs = Date.now()
       const endTs = graph.run.endedAt
       const measured = await this.worktreeSpace.measureWindowChanges(mergedPaths, {
