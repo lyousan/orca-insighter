@@ -281,16 +281,6 @@ function extractToolSummary(toolCalls: unknown): string {
   return names.length > 0 ? `agy:${names.join(',')}` : 'agy:planner'
 }
 
-function hasAskQuestionCall(toolCalls: unknown): boolean {
-  if (!Array.isArray(toolCalls)) return false
-  for (const tc of toolCalls) {
-    if (tc && typeof tc === 'object' && (tc as Record<string, unknown>).name === 'ask_question') {
-      return true
-    }
-  }
-  return false
-}
-
 const AGY_PARK_ONLY_TOOLS = new Set(['swarm_wait', 'schedule', 'notify_user'])
 
 /**
@@ -320,7 +310,12 @@ function isSwarmWaitGenericResult(content: unknown): boolean {
   return typeof content === 'string' && content.includes('Waiting for a message')
 }
 
-const MAX_HUMAN_GATE_INTERVALS_PER_TURN = 32
+const MAX_HUMAN_GATE_INTERVALS_PER_TURN = 256
+const MAX_PENDING_TOOL_QUEUE = 32
+
+function hasPendingAsk(queue?: readonly { isAskQuestion: boolean }[]): boolean {
+  return Boolean(queue && queue.some((slot) => slot.isAskQuestion))
+}
 
 function cloneAgyOpenTurn(ot: AgyOpenTurnCarry | null | undefined): AgyOpenTurnCarry | null {
   if (!ot) return null
@@ -333,15 +328,43 @@ function cloneAgyOpenTurn(ot: AgyOpenTurnCarry | null | undefined): AgyOpenTurnC
   }
 }
 
-function recordAgyHumanGateDelta(open: AgyOpenTurnCarry, ts: number): void {
-  if (!Number.isFinite(ts) || !Number.isFinite(open.phaseStartTs)) return
-  if (ts <= open.phaseStartTs) return
-  const delta = ts - open.phaseStartTs
-  open.humanGateMs = (open.humanGateMs ?? 0) + delta
+function recordAgyHumanGateInterval(open: AgyOpenTurnCarry, startMs: number, endMs: number): void {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return
   if (!open.humanGateIntervals) open.humanGateIntervals = []
-  if (open.humanGateIntervals.length < MAX_HUMAN_GATE_INTERVALS_PER_TURN) {
-    open.humanGateIntervals.push({ startMs: open.phaseStartTs, endMs: ts })
+  const ivs = open.humanGateIntervals
+  const last = ivs.length > 0 ? ivs[ivs.length - 1] : null
+  if (last && last.endMs >= startMs && endMs >= last.startMs) {
+    const addedStart = startMs < last.startMs ? last.startMs - startMs : 0
+    const addedEnd = endMs > last.endMs ? endMs - last.endMs : 0
+    const added = addedStart + addedEnd
+    if (added > 0) {
+      open.humanGateMs = (open.humanGateMs ?? 0) + added
+      if (startMs < last.startMs) last.startMs = startMs
+      if (endMs > last.endMs) last.endMs = endMs
+    }
+    return
   }
+  open.humanGateMs = (open.humanGateMs ?? 0) + (endMs - startMs)
+  if (ivs.length < MAX_HUMAN_GATE_INTERVALS_PER_TURN) {
+    ivs.push({ startMs, endMs })
+  }
+}
+
+function closePendingAgyHumanGates(carry: AgyCarryState, ts: number): void {
+  if (!carry.openTurn) return
+  let closedFromQueue = false
+  if (carry.pendingToolQueue && carry.pendingToolQueue.length > 0) {
+    for (const slot of carry.pendingToolQueue) {
+      if (slot.isAskQuestion) {
+        recordAgyHumanGateInterval(carry.openTurn, slot.startedAt, ts)
+        closedFromQueue = true
+      }
+    }
+  }
+  if (!closedFromQueue && carry.openTurn.pendingPhase === 'human_gate') {
+    recordAgyHumanGateInterval(carry.openTurn, carry.openTurn.phaseStartTs, ts)
+  }
+  if (carry.pendingToolQueue) carry.pendingToolQueue.length = 0
 }
 
 function finalizeAgyOpenTurn(open: AgyOpenTurnCarry): TurnTimingRecord | null {
@@ -368,7 +391,7 @@ function finalizeAgyOpenTurn(open: AgyOpenTurnCarry): TurnTimingRecord | null {
 
 function attributeAgyPhaseDelta(open: AgyOpenTurnCarry, ts: number): void {
   if (open.pendingPhase === 'human_gate') {
-    recordAgyHumanGateDelta(open, ts)
+    recordAgyHumanGateInterval(open, open.phaseStartTs, ts)
     return
   }
   const d = Math.max(0, ts - open.phaseStartTs)
@@ -457,10 +480,15 @@ export async function parseAgyFile(
   }
 
   const requests: RequestRecord[] = canAppend ? [...prev!.requests] : []
+  const hadEmittedOpenTurnSnapshot = canAppend
+    ? prev!.agyCarry!.emittedOpenTurnSnapshot !== undefined
+      ? prev!.agyCarry!.emittedOpenTurnSnapshot === true
+      : Boolean(prev!.agyCarry!.openTurn && finalizeAgyOpenTurn(prev!.agyCarry!.openTurn) !== null)
+    : false
   const completedTurns: TurnTimingRecord[] = canAppend
     ? [...(prev!.turns ?? [])].slice(
         0,
-        prev!.agyCarry?.openTurn ? Math.max(0, (prev!.turns?.length ?? 0) - 1) : undefined
+        hadEmittedOpenTurnSnapshot ? Math.max(0, (prev!.turns?.length ?? 0) - 1) : undefined
       )
     : []
   const carry: AgyCarryState = canAppend
@@ -478,6 +506,9 @@ export async function parseAgyFile(
           : {}),
         ...(prev!.agyCarry!.pendingMcpQueue
           ? { pendingMcpQueue: prev!.agyCarry!.pendingMcpQueue.map((m) => (m ? { ...m } : null)) }
+          : {}),
+        ...(prev!.agyCarry!.pendingToolQueue
+          ? { pendingToolQueue: prev!.agyCarry!.pendingToolQueue.map((slot) => ({ ...slot })) }
           : {}),
       }
     : { lastTimestampMs: null, seq: 0, lastStepStatus: null, openTurn: null }
@@ -528,6 +559,7 @@ export async function parseAgyFile(
       if (o.type === 'USER_INPUT') {
         carry.hasUserInput = true
         carry.isParked = false
+        if (carry.pendingToolQueue) carry.pendingToolQueue.length = 0
         const rawUserText =
           typeof o.content === 'string' ? o.content : typeof o.user_input === 'string' ? o.user_input : ''
         if (!session.title) {
@@ -578,10 +610,10 @@ export async function parseAgyFile(
           }
         }
         if (ts !== null) {
-          if (carry.openTurn && carry.openTurn.pendingPhase === 'human_gate') {
-            attributeAgyPhaseDelta(carry.openTurn, ts)
+          if (carry.openTurn && (carry.openTurn.pendingPhase === 'human_gate' || hasPendingAsk(carry.pendingToolQueue))) {
+            closePendingAgyHumanGates(carry, ts)
             carry.openTurn.pendingPhase = 'llm'
-            carry.openTurn.phaseStartTs = ts
+            carry.openTurn.phaseStartTs = Math.max(carry.openTurn.phaseStartTs, ts)
             if (ts > carry.openTurn.lastStepTs) carry.openTurn.lastStepTs = ts
           } else if (
             carry.openTurn &&
@@ -590,6 +622,7 @@ export async function parseAgyFile(
             const fin = finalizeAgyOpenTurn(carry.openTurn)
             if (fin) completedTurns.push(fin)
             carry.openTurn = null
+            if (carry.pendingToolQueue) carry.pendingToolQueue.length = 0
           }
           if (!carry.openTurn) {
             carry.openTurn = {
@@ -628,21 +661,59 @@ export async function parseAgyFile(
             invocations.recordMcpError(pendingMcp.server, pendingMcp.tool, ts ?? carry.lastTimestampMs ?? stat.mtimeMs)
           }
         }
+        const genericCallId =
+          typeof o.call_id === 'string' && o.call_id
+            ? o.call_id
+            : typeof o.tool_call_id === 'string' && o.tool_call_id
+              ? o.tool_call_id
+              : undefined
+        let matchedToolSlot: { isAskQuestion: boolean; startedAt: number; callId?: string } | null = null
+        if (carry.pendingToolQueue && carry.pendingToolQueue.length > 0) {
+          let matchIdx = -1
+          if (genericCallId) {
+            matchIdx = carry.pendingToolQueue.findIndex((slot) => slot.callId === genericCallId)
+          }
+          if (matchIdx >= 0) {
+            matchedToolSlot = carry.pendingToolQueue.splice(matchIdx, 1)[0] ?? null
+          } else {
+            matchedToolSlot = carry.pendingToolQueue.shift() ?? null
+          }
+        }
         if (ts !== null && carry.openTurn) {
-          if (carry.openTurn.pendingPhase === 'human_gate') {
-            attributeAgyPhaseDelta(carry.openTurn, ts)
-            carry.openTurn.pendingPhase = 'llm'
-            carry.openTurn.phaseStartTs = ts
+          const stillHasAsk = hasPendingAsk(carry.pendingToolQueue)
+          const hasNormalTool = Boolean(carry.pendingToolQueue?.some((slot) => !slot.isAskQuestion))
+          if (carry.openTurn.pendingPhase === 'human_gate' || matchedToolSlot?.isAskQuestion) {
+            if (matchedToolSlot) {
+              if (matchedToolSlot.isAskQuestion) {
+                recordAgyHumanGateInterval(carry.openTurn, matchedToolSlot.startedAt, ts)
+                if (!stillHasAsk) {
+                  carry.openTurn.pendingPhase = hasNormalTool ? 'tool' : 'llm'
+                  carry.openTurn.phaseStartTs = Math.max(carry.openTurn.phaseStartTs, ts)
+                }
+              } else if (!stillHasAsk) {
+                recordAgyHumanGateInterval(carry.openTurn, carry.openTurn.phaseStartTs, ts)
+                carry.openTurn.pendingPhase = hasNormalTool ? 'tool' : 'llm'
+                carry.openTurn.phaseStartTs = Math.max(carry.openTurn.phaseStartTs, ts)
+              }
+            } else {
+              recordAgyHumanGateInterval(carry.openTurn, carry.openTurn.phaseStartTs, ts)
+              carry.openTurn.pendingPhase = 'llm'
+              carry.openTurn.phaseStartTs = Math.max(carry.openTurn.phaseStartTs, ts)
+            }
           } else if (carry.openTurn.pendingPhase === 'llm') {
             attributeAgyPhaseDelta(carry.openTurn, ts)
             carry.openTurn.pendingPhase = 'tool'
-            carry.openTurn.phaseStartTs = ts
+            carry.openTurn.phaseStartTs = Math.max(carry.openTurn.phaseStartTs, ts)
           }
           if (ts > carry.openTurn.lastStepTs) carry.openTurn.lastStepTs = ts
-          if (carry.openTurn.parkAfterToolResult || isSwarmWaitGenericResult(o.content)) {
+          if (
+            carry.openTurn.pendingPhase !== 'human_gate' &&
+            (carry.openTurn.parkAfterToolResult || isSwarmWaitGenericResult(o.content))
+          ) {
             const fin = finalizeAgyOpenTurn(carry.openTurn)
             if (fin) completedTurns.push(fin)
             carry.openTurn = null
+            if (carry.pendingToolQueue) carry.pendingToolQueue.length = 0
             if (!carry.isParked) {
               recordCarryEvent(carry, {
                 kind: 'park',
@@ -652,6 +723,14 @@ export async function parseAgyFile(
             }
             carry.isParked = true
           }
+        } else if (
+          ts === null &&
+          carry.openTurn &&
+          carry.openTurn.pendingPhase === 'human_gate' &&
+          !hasPendingAsk(carry.pendingToolQueue)
+        ) {
+          carry.openTurn.pendingPhase =
+            carry.pendingToolQueue && carry.pendingToolQueue.length > 0 ? 'tool' : 'llm'
         }
       }
       if (ts !== null) carry.lastTimestampMs = ts
@@ -663,6 +742,7 @@ export async function parseAgyFile(
 
     const reqTs = ts ?? carry.lastTimestampMs ?? stat.mtimeMs
     const hasTools = Array.isArray(o.tool_calls) && o.tool_calls.length > 0
+    const newToolSlots: Array<{ isAskQuestion: boolean; startedAt: number; callId?: string }> = []
     if (hasTools) {
       let sawInvokeSubagent = false
       let lastNonParkTool: string | null = null
@@ -672,6 +752,17 @@ export async function parseAgyFile(
         const rec = tc as Record<string, unknown>
         const tcName = typeof rec.name === 'string' ? rec.name : ''
         const args = rec.args && typeof rec.args === 'object' ? (rec.args as Record<string, unknown>) : null
+        const callId =
+          typeof rec.call_id === 'string' && rec.call_id
+            ? rec.call_id
+            : typeof rec.id === 'string' && rec.id
+              ? rec.id
+              : undefined
+        newToolSlots.push({
+          isAskQuestion: tcName === 'ask_question',
+          startedAt: reqTs,
+          ...(callId ? { callId } : {}),
+        })
         if (tcName) {
           lastAnyTool = tcName
           if (tcName !== 'swarm_wait') lastNonParkTool = tcName
@@ -753,7 +844,9 @@ export async function parseAgyFile(
     }
     const outTok = num(o.output_tokens)
 
-    const wasPendingHumanGate = carry.openTurn?.pendingPhase === 'human_gate'
+    const wasPendingHumanGate = Boolean(
+      carry.openTurn && (carry.openTurn.pendingPhase === 'human_gate' || hasPendingAsk(carry.pendingToolQueue))
+    )
     if (
       carry.openTurn &&
       !wasPendingHumanGate &&
@@ -762,6 +855,7 @@ export async function parseAgyFile(
       const fin = finalizeAgyOpenTurn(carry.openTurn)
       if (fin) completedTurns.push(fin)
       carry.openTurn = null
+      if (carry.pendingToolQueue) carry.pendingToolQueue.length = 0
     }
     const wasFreshTurn = !carry.openTurn
     if (!carry.openTurn) {
@@ -775,8 +869,13 @@ export async function parseAgyFile(
         inTurnWaitMs: 0,
         models: [],
       }
+      if (carry.pendingToolQueue) carry.pendingToolQueue.length = 0
+    } else if (wasPendingHumanGate) {
+      closePendingAgyHumanGates(carry, reqTs)
+      carry.openTurn.pendingPhase = null
     } else {
       attributeAgyPhaseDelta(carry.openTurn, reqTs)
+      if (carry.pendingToolQueue) carry.pendingToolQueue.length = 0
     }
     if (model && !carry.openTurn.models.includes(model)) carry.openTurn.models.push(model)
     if (reqTs > carry.openTurn.lastStepTs) carry.openTurn.lastStepTs = reqTs
@@ -791,8 +890,17 @@ export async function parseAgyFile(
     }
     carry.isParked = parksOnToolResult
     if (hasTools) {
-      carry.openTurn.pendingPhase = hasAskQuestionCall(o.tool_calls) ? 'human_gate' : 'llm'
-      carry.openTurn.phaseStartTs = reqTs
+      if (newToolSlots.length > 0) {
+        if (!carry.pendingToolQueue) carry.pendingToolQueue = []
+        for (const slot of newToolSlots) {
+          carry.pendingToolQueue.push(slot)
+          if (carry.pendingToolQueue.length > MAX_PENDING_TOOL_QUEUE) {
+            carry.pendingToolQueue.shift()
+          }
+        }
+      }
+      carry.openTurn.pendingPhase = hasPendingAsk(carry.pendingToolQueue) ? 'human_gate' : 'llm'
+      carry.openTurn.phaseStartTs = Math.max(carry.openTurn.phaseStartTs, reqTs)
       carry.openTurn.parkAfterToolResult = parksOnToolResult
     } else {
       if (carry.openTurn.lastStepTs === carry.openTurn.startedAt && carry.openTurn.llmMs === 0 && carry.openTurn.toolMs === 0) {
@@ -870,10 +978,15 @@ export async function parseAgyFile(
   session.hasOpenTurn = Boolean(carry.openTurn && !carry.openTurn.parkAfterToolResult)
 
   const outputTurns = [...completedTurns]
+  let emittedOpenTurnSnapshot = false
   if (carry.openTurn) {
     const snap = finalizeAgyOpenTurn(carry.openTurn)
-    if (snap) outputTurns.push(snap)
+    if (snap) {
+      outputTurns.push(snap)
+      emittedOpenTurnSnapshot = true
+    }
   }
+  carry.emittedOpenTurnSnapshot = emittedOpenTurnSnapshot
 
   const sessionEvents = finalizeSessionEvents(carry.events, carry.activeErrorStreak, requests)
 

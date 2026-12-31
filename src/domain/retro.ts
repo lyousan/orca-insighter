@@ -543,25 +543,52 @@ export function buildRetroReport(input: BuildRetroInput): RetroReportDto {
       sHumanGate += tHumanGate
 
       const tGateIvs: TimeInterval[] = []
+      const tGateClampedIvs: TimeInterval[] = []
       if (t.humanGateIntervals && t.humanGateIntervals.length > 0) {
         for (const iv of t.humanGateIntervals) {
           if (!Number.isFinite(iv.startMs) || !Number.isFinite(iv.endMs) || iv.endMs <= iv.startMs) continue
           tGateIvs.push({ startMs: iv.startMs, endMs: iv.endMs })
           retroHumanGateIntervals.push({ startMs: iv.startMs, endMs: iv.endMs })
+          if (t.endedAt > t.startedAt) {
+            const s = Math.max(t.startedAt, iv.startMs)
+            const e = Math.min(t.endedAt, iv.endMs)
+            if (e > s) tGateClampedIvs.push({ startMs: s, endMs: e })
+          }
         }
-      } else if (tHumanGate > 0) {
-        retroFallbackHumanGateMs += tHumanGate
+      }
+      const coveredGateMs = tGateIvs.length > 0 ? sumIntervalsMs(mergeIntervals(tGateIvs)) : 0
+      const residualGateMs = Math.max(0, tHumanGate - coveredGateMs)
+      if (residualGateMs > 0) {
+        retroFallbackHumanGateMs += residualGateMs
       }
 
       if (t.endedAt > t.startedAt) {
-        if (tGateIvs.length > 0) {
-          turnIntervals.push(...subtractIntervals([{ startMs: t.startedAt, endMs: t.endedAt }], tGateIvs))
-        } else if (tHumanGate > 0) {
-          const nonGateLen = Math.max(0, tRawSpan - tHumanGate)
-          if (nonGateLen > 0) turnIntervals.push({ startMs: t.startedAt, endMs: t.startedAt + nonGateLen })
-        } else {
-          turnIntervals.push({ startMs: t.startedAt, endMs: t.endedAt })
+        let nonGateSegs: TimeInterval[] =
+          tGateClampedIvs.length > 0
+            ? subtractIntervals([{ startMs: t.startedAt, endMs: t.endedAt }], tGateClampedIvs)
+            : [{ startMs: t.startedAt, endMs: t.endedAt }]
+        const clampedCoveredMs =
+          tGateClampedIvs.length > 0 ? sumIntervalsMs(mergeIntervals(tGateClampedIvs)) : 0
+        const clampedResidualGateMs = Math.max(0, tHumanGate - clampedCoveredMs)
+        if (clampedResidualGateMs > 0 && nonGateSegs.length > 0) {
+          let toTrim = clampedResidualGateMs
+          const trimmed: TimeInterval[] = []
+          for (let i = nonGateSegs.length - 1; i >= 0; i--) {
+            const seg = nonGateSegs[i]
+            const len = seg.endMs - seg.startMs
+            if (toTrim <= 0) {
+              trimmed.push(seg)
+            } else if (len <= toTrim) {
+              toTrim -= len
+            } else {
+              trimmed.push({ startMs: seg.startMs, endMs: seg.endMs - toTrim })
+              toTrim = 0
+            }
+          }
+          trimmed.reverse()
+          nonGateSegs = trimmed
         }
+        if (nonGateSegs.length > 0) turnIntervals.push(...nonGateSegs)
       }
       if (prevEnd !== null && t.startedAt > prevEnd) idleMs += t.startedAt - prevEnd
       prevEnd = prevEnd === null ? t.endedAt : Math.max(prevEnd, t.endedAt)

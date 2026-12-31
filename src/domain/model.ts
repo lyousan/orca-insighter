@@ -297,6 +297,7 @@ export interface AgyCarryState {
   seq: number;
   lastStepStatus?: string | null;
   openTurn?: AgyOpenTurnCarry | null;
+  emittedOpenTurnSnapshot?: boolean;
   hasUserInput?: boolean;
   pendingSubagentRoles?: string[];
   abortedCount?: number;
@@ -309,6 +310,7 @@ export interface AgyCarryState {
   events?: SessionEventRecord[];
   isParked?: boolean;
   pendingMcpQueue?: Array<{ server: string; tool: string } | null>;
+  pendingToolQueue?: Array<{ isAskQuestion: boolean; startedAt: number; callId?: string }>;
 }
 
 export interface ParsedSessionFile {
