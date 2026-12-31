@@ -14,10 +14,12 @@ import {
   discoverExternalRepoPaths,
 } from '../src/worker/collectors/external-repos'
 import { OrcaCliCollector, type RunSnapshot } from '../src/worker/collectors/orca-cli'
+import { parseCodexFile } from '../src/worker/collectors/parsers/codex'
 import {
   buildChangeBreakdown,
   buildChangeTree,
   buildReadOnlyGitEnv,
+  defaultShellRunner,
   parseGitWorktreeListPorcelain,
   READ_ONLY_GIT_ENV_OVERRIDES,
   type ShellRunner,
@@ -128,7 +130,7 @@ function makeSessionFile(
   }
 }
 
-test('P01: discovers external forks via Cargo.toml, package.json, go.mod and transcript paths with fail-open and bounds', async () => {
+test('P01: discovers external forks via Cargo.toml, package.json, and go.mod manifests with fail-open and bounds', async () => {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-issue10-p01-')))
   try {
     const nowMs = Date.now()
@@ -140,7 +142,6 @@ test('P01: discovers external forks via Cargo.toml, package.json, go.mod and tra
     const mainRepo = path.join(tmp, 'main-app')
     const cargoFork = path.join(tmp, 'cargo-fork')
     const memberFork = path.join(tmp, 'member-fork')
-    const transcriptFork = path.join(tmp, 'transcript-fork')
     const nonGitDir = path.join(tmp, 'plain-dir')
     fs.mkdirSync(nonGitDir, { recursive: true })
     fs.writeFileSync(path.join(nonGitDir, 'notes.txt'), 'not a repo\n', 'utf8')
@@ -159,14 +160,6 @@ test('P01: discovers external forks via Cargo.toml, package.json, go.mod and tra
       memberFork,
       { 'src/lib.rs': 'pub fn m() {}\npub fn m2() -> bool { true }\n' },
       'feat: member fork change',
-      commitIso
-    )
-
-    initGitRepo(transcriptFork, { 'src/index.ts': 'export const x = 1\n' }, oldIso)
-    commitFiles(
-      transcriptFork,
-      { 'src/index.ts': 'export const x = 1\nexport const y = 2\nexport const z = 3\n' },
-      'feat: transcript fork change',
       commitIso
     )
 
@@ -200,7 +193,6 @@ test('P01: discovers external forks via Cargo.toml, package.json, go.mod and tra
     const mainLinkedWt = path.join(tmp, 'main-linked-wt')
     git(mainRepo, ['worktree', 'add', '-b', 'feat/same-repo', mainLinkedWt])
 
-    // Session transcript referencing transcriptFork, mainLinkedWt, non-git dir, system & build dirs
     const codexDir = path.join(tmp, 'codex')
     fs.mkdirSync(codexDir, { recursive: true })
     const transcriptFile = path.join(codexDir, 'sess_p01.jsonl')
@@ -208,20 +200,6 @@ test('P01: discovers external forks via Cargo.toml, package.json, go.mod and tra
     const endIso = new Date(winEndMs).toISOString()
     const logLines = [
       JSON.stringify({ timestamp: startIso, type: 'session_meta', payload: { id: 'sess_p01', cwd: mainRepo } }),
-      JSON.stringify({
-        timestamp: startIso,
-        type: 'response_item',
-        payload: {
-          type: 'function_call',
-          name: 'exec_command',
-          arguments: JSON.stringify({
-            cmd: `git -C "${transcriptFork}" status && ls /usr/bin "${nonGitDir}" "${tmp}/nope"`,
-            workdir: path.join(transcriptFork, 'src'),
-            path: path.join(mainLinkedWt, 'crates/app/src/main.rs'),
-            ignoredBuild: path.join(transcriptFork, 'node_modules/pkg/index.js'),
-          }),
-        },
-      }),
       JSON.stringify({
         timestamp: endIso,
         type: 'event_msg',
@@ -239,24 +217,21 @@ test('P01: discovers external forks via Cargo.toml, package.json, go.mod and tra
 
     const sessFile = makeSessionFile('sess_p01', mainRepo, transcriptFile, winStartMs, winEndMs)
 
-    // Direct discovery check
+    // Direct discovery check (manifest-only)
     const discovered = await discoverExternalRepoPaths({
       baseWorkspacePaths: [mainRepo],
-      sessionFiles: [sessFile],
     })
-    assert.deepEqual(discovered, [cargoFork, memberFork, transcriptFork])
+    assert.deepEqual(discovered, [cargoFork, memberFork])
 
     // Check maxDiscovered cap
     const capped = await discoverExternalRepoPaths({
       baseWorkspacePaths: [mainRepo],
-      sessionFiles: [sessFile],
-      maxDiscovered: 2,
+      maxDiscovered: 1,
     })
-    assert.deepEqual(capped, [cargoFork, memberFork])
+    assert.deepEqual(capped, [cargoFork])
     assert.deepEqual(
       await discoverExternalRepoPaths({
         baseWorkspacePaths: [mainRepo],
-        sessionFiles: [sessFile],
         maxDiscovered: 0,
       }),
       []
@@ -323,11 +298,11 @@ test('P01: discovers external forks via Cargo.toml, package.json, go.mod and tra
       }
     )
 
-    assert.equal(retro.codeOutput.commitsCount, 3)
-    assert.equal(retro.codeOutput.filesChanged, 3)
-    assert.equal(retro.codeOutput.insertions, 5) // +2 cargoFork, +1 memberFork, +2 transcriptFork
+    assert.equal(retro.codeOutput.commitsCount, 2)
+    assert.equal(retro.codeOutput.filesChanged, 2)
+    assert.equal(retro.codeOutput.insertions, 3) // +2 cargoFork, +1 memberFork
     assert.equal(retro.codeOutput.attribution, 'worktree_window')
-    assert.deepEqual(retro.subject.workspacePaths, [mainRepo, cargoFork, memberFork, transcriptFork])
+    assert.deepEqual(retro.subject.workspacePaths, [mainRepo, cargoFork, memberFork])
 
     // Check InsighterService.getRunDetail without extraRepoPaths discovers external forks and attaches codeOutput
     const mockCli = new OrcaCliCollector(async (args) => {
@@ -363,9 +338,9 @@ test('P01: discovers external forks via Cargo.toml, package.json, go.mod and tra
 
     const detail = await svc.getRunDetail({ runId: 'run_p01', force: true })
     assert.ok(detail.codeOutput, 'Expected auto-discovered codeOutput on getRunDetail')
-    assert.equal(detail.codeOutput.commitsCount, 3)
-    assert.equal(detail.codeOutput.filesChanged, 3)
-    assert.equal(detail.codeOutput.insertions, 5)
+    assert.equal(detail.codeOutput.commitsCount, 2)
+    assert.equal(detail.codeOutput.filesChanged, 2)
+    assert.equal(detail.codeOutput.insertions, 3)
     assert.equal(detail.codeOutput.attribution, 'worktree_window')
 
     // Also test package.json file: and go.mod replace discovery + fail-open on missing/non-git
@@ -393,7 +368,6 @@ test('P01: discovers external forks via Cargo.toml, package.json, go.mod and tra
     )
     const polyDiscovered = await discoverExternalRepoPaths({
       baseWorkspacePaths: [polyMain, nonGitDir, path.join(tmp, 'nonexistent')],
-      sessionFiles: [makeSessionFile('sess_missing', nonGitDir, path.join(tmp, 'missing.jsonl'), winStartMs, winEndMs)],
     })
     assert.deepEqual(polyDiscovered, [npmFork, goFork])
   } finally {
@@ -980,159 +954,444 @@ test('R4: getRunDetail and MCP insight_run attach codeOutput when graph.tree alr
   }
 })
 
-test('R5: structured JSONL extraction ignores chat prose/outputs, captures real AGY/Codex/Pi tool calls, and respects [sinceMs, untilMs]', async () => {
+test('R5: 10-B removes raw transcript scraping and prevents out-of-window session.cwd leakage while keeping fallback', async () => {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-issue10-r5-')))
   try {
-    const nowMs = Date.now()
-    const oldIso = new Date(nowMs - 3_600_000).toISOString()
-    const winStartMs = nowMs - 120_000
-    const winEndMs = nowMs - 60_000
-    const beforeWinIso = new Date(winStartMs - 30_000).toISOString()
-    const inWinIso = new Date(winStartMs + 30_000).toISOString()
-    const afterWinIso = new Date(winEndMs + 30_000).toISOString()
+    // Align T to a whole-second boundary so git --since/--until for [T, T+1000ms] is deterministic
+    const T = Math.floor((Date.now() - 60_000) / 1000) * 1000
+    const oldIso = new Date(T - 3_600_000).toISOString()
+    const winStartMs = T
+    const winEndMs = T + 1_000
+    const commitIso = new Date(T + 500).toISOString()
+    const startIso = new Date(winStartMs).toISOString()
+    const endIso = new Date(winEndMs).toISOString()
 
-    const mainRepo = path.join(tmp, 'main')
-    const proseRepo = path.join(tmp, 'prose-only-repo')
-    const agyRepo = path.join(tmp, 'agy-tool-repo')
-    const codexRepo = path.join(tmp, 'codex-tool-repo')
-    const piRepo = path.join(tmp, 'pi-tool-repo')
-    const outOfWindowBeforeRepo = path.join(tmp, 'out-of-window-before')
-    const outOfWindowAfterRepo = path.join(tmp, 'out-of-window-after')
+    const repoA = path.join(tmp, 'repo-a')
+    const repoB = path.join(tmp, 'repo-b')
 
-    for (const r of [mainRepo, proseRepo, agyRepo, codexRepo, piRepo, outOfWindowBeforeRepo, outOfWindowAfterRepo]) {
-      initGitRepo(r, { 'README.md': 'ok\n' }, oldIso)
+    initGitRepo(repoA, { 'src/a.ts': 'export const a = 1\n' }, oldIso)
+    commitFiles(
+      repoA,
+      { 'src/a.ts': 'export const a = 1\nexport const a2 = 2\nexport const a3 = 3\n' }, // +2 lines
+      'feat: repo A window commit',
+      commitIso
+    )
+
+    initGitRepo(repoB, { 'src/b.ts': 'export const b = 1\n' }, oldIso)
+    commitFiles(
+      repoB,
+      {
+        'src/b.ts':
+          'export const b = 1\nexport const b2 = 2\nexport const b3 = 3\nexport const b4 = 4\nexport const b5 = 5\nexport const b6 = 6\n',
+      }, // +5 lines
+      'feat: repo B window commit',
+      commitIso
+    )
+
+    const realRunner = defaultShellRunner()
+    const makeSpyRunner = (probedDirs: string[]): ShellRunner => async (cmd, args, timeoutMs) => {
+      const idx = args.indexOf('-C')
+      if (idx >= 0 && args[idx + 1]) probedDirs.push(args[idx + 1])
+      return await realRunner(cmd, args, timeoutMs)
     }
 
-    // 1. Prose-only messages across AGY, Codex, and Pi must NOT discover proseRepo
-    const proseTranscript = path.join(tmp, 'prose.jsonl')
-    fs.writeFileSync(
-      proseTranscript,
-      [
-        // AGY USER_INPUT, SYSTEM_MESSAGE, GENERIC, PLANNER_RESPONSE content (no tool_calls)
-        JSON.stringify({ type: 'USER_INPUT', created_at: inWinIso, content: `Do not run git -C "${proseRepo}" status or cd ${proseRepo}` }),
-        JSON.stringify({ type: 'SYSTEM_MESSAGE', created_at: inWinIso, content: `{"path":"${proseRepo}/README.md"}` }),
-        JSON.stringify({ type: 'GENERIC', created_at: inWinIso, output: `git -C "${proseRepo}" log` }),
-        JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: inWinIso, content: `Never touch git -C "${proseRepo}"` }),
-        // Codex message, function_call_output, reasoning
-        JSON.stringify({ type: 'response_item', timestamp: inWinIso, payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `Do not run git -C "${proseRepo}" status` }] } }),
-        JSON.stringify({ type: 'response_item', timestamp: inWinIso, payload: { type: 'function_call_output', output: `git -C "${proseRepo}" status` } }),
-        JSON.stringify({ type: 'response_item', timestamp: inWinIso, payload: { type: 'reasoning', summary: [`cd "${proseRepo}"`] } }),
-        // Pi user, toolResult, assistant text block
-        JSON.stringify({ type: 'message', timestamp: inWinIso, message: { role: 'user', content: [{ type: 'text', text: `Do not run git -C "${proseRepo}" status` }] } }),
-        JSON.stringify({ type: 'message', timestamp: inWinIso, message: { role: 'toolResult', content: [{ type: 'text', text: `{"workdir":"${proseRepo}"}` }] } }),
-        JSON.stringify({ type: 'message', timestamp: inWinIso, message: { role: 'assistant', content: [{ type: 'text', text: `Avoid git -C "${proseRepo}" status` }] } }),
-      ].join('\n') + '\n',
-      'utf8'
-    )
+    const makeMockCliForRun = (runId: string, opts: { sessionId: string; workspacePath?: string | null }) =>
+      new OrcaCliCollector(async (args) => {
+        if (args[1] === 'run-show') {
+          return {
+            ok: true,
+            result: { run: { id: runId, objective: `Run ${runId}`, created_at: startIso, updated_at: endIso } },
+          }
+        }
+        if (args[1] === 'task-list') {
+          return {
+            ok: true,
+            result: {
+              tasks: [
+                {
+                  id: `t_${runId}`,
+                  run_id: runId,
+                  task_title: 'Worker task',
+                  status: 'completed',
+                  created_at: startIso,
+                  completed_at: endIso,
+                },
+              ],
+            },
+          }
+        }
+        if (args[1] === 'worker-list') {
+          return {
+            ok: true,
+            result: {
+              workers: [
+                {
+                  dispatchId: `ctx_${runId}`,
+                  taskId: `t_${runId}`,
+                  runId,
+                  projection: {
+                    ...(opts.workspacePath ? { workspace: { id: `p::${opts.workspacePath}` } } : {}),
+                    provider: { id: 'codex' },
+                  },
+                },
+              ],
+              page: { hasMore: false, nextCursor: null },
+            },
+          }
+        }
+        if (args[1] === 'dispatch-show') {
+          return {
+            ok: true,
+            result: {
+              dispatch: {
+                id: `ctx_${runId}`,
+                task_id: `t_${runId}`,
+                run_id: runId,
+                assignee_orca_session_id: opts.sessionId,
+                dispatched_at: startIso,
+                completed_at: endIso,
+              },
+            },
+          }
+        }
+        if (args[1] === 'gate-list') return { ok: true, result: { gates: [] } }
+        return { ok: true, result: {} }
+      })
 
-    const proseDiscovered = await discoverExternalRepoPaths({
-      baseWorkspacePaths: [mainRepo],
-      sessionFiles: [makeSessionFile('sess_prose', mainRepo, proseTranscript, winStartMs, winEndMs)],
-      sinceMs: winStartMs,
-      untilMs: winEndMs,
-    })
-    assert.deepEqual(proseDiscovered, [])
-
-    // 2. Real structured tool calls (AGY, Codex, Pi) + shared coordinator out-of-window calls
-    const agyTranscript = path.join(tmp, 'agy.jsonl')
-    fs.writeFileSync(
-      agyTranscript,
-      [
-        JSON.stringify({
-          type: 'PLANNER_RESPONSE',
-          created_at: beforeWinIso,
-          tool_calls: [{ name: 'run_command', args: { CommandLine: `git -C "${outOfWindowBeforeRepo}" status` } }],
-        }),
-        JSON.stringify({
-          type: 'PLANNER_RESPONSE',
-          created_at: inWinIso,
-          tool_calls: [{ name: 'run_command', args: { CommandLine: `git -C "${agyRepo}" status` } }],
-        }),
-        JSON.stringify({
-          type: 'PLANNER_RESPONSE',
-          created_at: afterWinIso,
-          tool_calls: [{ name: 'read_file', args: { Path: path.join(outOfWindowAfterRepo, 'README.md') } }],
-        }),
-      ].join('\n') + '\n',
-      'utf8'
-    )
-
-    const codexTranscript = path.join(tmp, 'codex.jsonl')
-    fs.writeFileSync(
-      codexTranscript,
-      [
-        JSON.stringify({
-          type: 'response_item',
-          timestamp: inWinIso,
-          payload: {
-            type: 'custom_tool_call',
-            name: 'inspect',
-            arguments: JSON.stringify({ workdir: codexRepo }),
-          },
-        }),
-      ].join('\n') + '\n',
-      'utf8'
-    )
-
-    const piTranscript = path.join(tmp, 'pi.jsonl')
-    fs.writeFileSync(
-      piTranscript,
-      [
-        JSON.stringify({
-          type: 'message',
-          timestamp: inWinIso,
-          message: {
-            role: 'assistant',
-            content: [
-              { type: 'toolCall', name: 'bash', arguments: { command: `cd "${piRepo}" && git status` } },
-            ],
-          },
-        }),
-      ].join('\n') + '\n',
-      'utf8'
-    )
-
-    const structuredDiscovered = await discoverExternalRepoPaths({
-      baseWorkspacePaths: [mainRepo],
-      sessionFiles: [
-        makeSessionFile('sess_agy', mainRepo, agyTranscript, winStartMs - 60_000, winEndMs + 60_000),
-        makeSessionFile('sess_codex', mainRepo, codexTranscript, winStartMs, winEndMs),
-        makeSessionFile('sess_pi', mainRepo, piTranscript, winStartMs, winEndMs),
+    const makeRunSnapshot = (runId: string, opts: { sessionId: string; workspacePath?: string | null }): RunSnapshot => ({
+      run: { id: runId, objective: `Run ${runId}`, created_at: winStartMs, updated_at: winEndMs },
+      tasks: [
+        {
+          id: `t_${runId}`,
+          run_id: runId,
+          task_title: 'Worker task',
+          status: 'completed',
+          created_at: winStartMs,
+          completed_at: winEndMs,
+        },
       ],
-      sinceMs: winStartMs,
-      untilMs: winEndMs,
+      workers: [
+        {
+          dispatchId: `ctx_${runId}`,
+          taskId: `t_${runId}`,
+          runId,
+          projection: {
+            ...(opts.workspacePath ? { workspace: { id: `p::${opts.workspacePath}` } } : {}),
+            provider: { id: 'codex' },
+          },
+        },
+      ],
+      dispatchesByTask: new Map([
+        [
+          `t_${runId}`,
+          {
+            id: `ctx_${runId}`,
+            task_id: `t_${runId}`,
+            run_id: runId,
+            assignee_orca_session_id: opts.sessionId,
+            dispatched_at: winStartMs,
+            completed_at: winEndMs,
+          },
+        ],
+      ]),
+      workerDetailsByDispatch: new Map(),
+      gates: [],
+      warnings: [],
     })
-    assert.deepEqual(structuredDiscovered, [agyRepo, codexRepo, piRepo])
 
-    // 3. Large >512KB JSONL triggers head+tail sampling and cleanly discards truncated boundary lines
-    const largeTranscript = path.join(tmp, 'large.jsonl')
-    const headLine = JSON.stringify({
-      type: 'PLANNER_RESPONSE',
-      created_at: inWinIso,
-      tool_calls: [{ name: 'read_file', args: { Path: path.join(agyRepo, 'README.md') } }],
+    const trackerSnap = new RuntimeTracker().snapshot()
+    const makeRetroDeps = (
+      allFiles: ParsedSessionFile[],
+      graph: ReturnType<typeof buildRunGraph>,
+      collector: WorktreeSpaceCollector
+    ) => ({
+      allFiles,
+      pricing: {},
+      sessionLinks: new Map(),
+      trackerSnapshot: trackerSnap,
+      worktreeSpace: collector,
+      defaultWorkspacePath: repoA,
+      defaultHistoryDays: 14,
+      indexedDays: 14,
+      defaultLocale: 'en' as const,
+      getRunGraph: async () => graph,
+      resolveScopeMeta: () => ({
+        scope: 'workspace' as const,
+        selectedProjectId: null,
+        selectedWorkspacePath: repoA,
+        childWorktrees: [],
+        projectRootPaths: [],
+        excludeRootPaths: [],
+      }),
+      sampleContexts: async () => [],
+      shortWorkspaceLabel: (p: string) => path.basename(p),
     })
-    const fillerLine = JSON.stringify({
-      type: 'GENERIC',
-      created_at: inWinIso,
-      output: 'x'.repeat(2048),
+
+    // 1. Raw transcript mentions external repo B (tool args & shell command), no manifest links A -> B:
+    //    discoverExternalRepoPaths, InsighterService.getRunDetail, and executeRetroQuery must NOT discover B
+    //    and must NOT spawn git probes on B.
+    const codexDirTranscript = path.join(tmp, 'codex-transcript')
+    fs.mkdirSync(codexDirTranscript, { recursive: true })
+    const transcriptPath = path.join(codexDirTranscript, 'sess_r5_transcript.jsonl')
+    fs.writeFileSync(
+      transcriptPath,
+      [
+        JSON.stringify({ timestamp: startIso, type: 'session_meta', payload: { id: 'sess_r5_transcript', cwd: repoA } }),
+        JSON.stringify({
+          timestamp: new Date(T + 200).toISOString(),
+          type: 'response_item',
+          payload: {
+            type: 'function_call',
+            name: 'exec_command',
+            arguments: JSON.stringify({
+              cmd: `git -C "${repoB}" status && cd "${repoB}"`,
+              workdir: repoB,
+              path: path.join(repoB, 'src/b.ts'),
+            }),
+          },
+        }),
+        JSON.stringify({
+          timestamp: commitIso,
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              model_context_window: 200_000,
+              total_token_usage: { input_tokens: 10_000, cached_input_tokens: 0, output_tokens: 1_000, reasoning_output_tokens: 0, total_tokens: 11_000 },
+              last_token_usage: { input_tokens: 10_000, cached_input_tokens: 0, output_tokens: 1_000, reasoning_output_tokens: 0, total_tokens: 11_000 },
+            },
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    )
+
+    const parsedTranscript = await parseCodexFile(transcriptPath, fs.statSync(transcriptPath))
+    assert.equal(parsedTranscript.session.sessionId, 'sess_r5_transcript')
+    assert.equal(parsedTranscript.session.cwd, repoA)
+
+    const probedDirs1: string[] = []
+    const spyRunner1 = makeSpyRunner(probedDirs1)
+    const discoveredFromA = await discoverExternalRepoPaths({
+      baseWorkspacePaths: [repoA],
+      gitRunner: spyRunner1,
     })
-    const tailLine = JSON.stringify({
-      type: 'message',
-      timestamp: inWinIso,
-      message: {
-        role: 'assistant',
-        content: [{ type: 'toolCall', name: 'read', arguments: { path: path.join(piRepo, 'README.md') } }],
+    assert.deepEqual(discoveredFromA, [])
+
+    const svcTranscript = new InsighterService({
+      roots: { codexDir: codexDirTranscript, piDir: path.join(tmp, 'pi1'), agyOrcaDir: path.join(tmp, 'agy1'), agyGeminiDir: path.join(tmp, 'gem1') },
+      cli: makeMockCliForRun('run_r5_transcript', { sessionId: 'sess_r5_transcript', workspacePath: repoA }),
+      worktreeSpace: new WorktreeSpaceCollector(spyRunner1),
+      defaultWorkspacePath: repoA,
+      globalDataDir: null,
+    })
+    const detailTranscript = await svcTranscript.getRunDetail({ runId: 'run_r5_transcript', force: true })
+    assert.equal(detailTranscript.codeOutput, undefined)
+
+    const graphTranscript = buildRunGraph(
+      makeRunSnapshot('run_r5_transcript', { sessionId: 'sess_r5_transcript', workspacePath: repoA }),
+      [parsedTranscript],
+      trackerSnap,
+      'all',
+      winEndMs + 1_000
+    )
+    const retroTranscript = await executeRetroQuery(
+      { subjectType: 'run', runId: 'run_r5_transcript', locale: 'en', force: true },
+      makeRetroDeps([parsedTranscript], graphTranscript, new WorktreeSpaceCollector(spyRunner1))
+    )
+    assert.deepEqual(retroTranscript.subject.workspacePaths, [repoA])
+    assert.equal(retroTranscript.codeOutput.commitsCount, 1)
+    assert.equal(retroTranscript.codeOutput.insertions, 2)
+    assert.equal(
+      probedDirs1.some((d) => d === repoB || d.startsWith(`${repoB}/`)),
+      false,
+      `Expected zero git probes targeting repoB, saw: ${probedDirs1.join(', ')}`
+    )
+
+    // 2. Shared cross-window Codex session counterexample:
+    //    Window [T, T+1000ms]; T-100000ms session_meta.cwd = B, T turn_context.cwd = A, T+500ms token_count.
+    //    Parsed by real parseCodexFile -> session.cwd = B, session.startedAt = T-100000ms.
+    //    Passed into getRunDetail & executeRetroQuery where graph.tree only contains A:
+    //    B must NOT leak into workspacePaths or codeOutput.
+    const codexDirShared = path.join(tmp, 'codex-shared')
+    fs.mkdirSync(codexDirShared, { recursive: true })
+    const sharedPath = path.join(codexDirShared, 'sess_r5_shared.jsonl')
+    fs.writeFileSync(
+      sharedPath,
+      [
+        JSON.stringify({
+          timestamp: new Date(T - 100_000).toISOString(),
+          type: 'session_meta',
+          payload: { id: 'sess_r5_shared', cwd: repoB },
+        }),
+        JSON.stringify({
+          timestamp: startIso,
+          type: 'turn_context',
+          payload: { cwd: repoA, model: 'gpt-5' },
+        }),
+        JSON.stringify({
+          timestamp: commitIso,
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              model_context_window: 200_000,
+              total_token_usage: { input_tokens: 20_000, cached_input_tokens: 0, output_tokens: 2_000, reasoning_output_tokens: 0, total_tokens: 22_000 },
+              last_token_usage: { input_tokens: 20_000, cached_input_tokens: 0, output_tokens: 2_000, reasoning_output_tokens: 0, total_tokens: 22_000 },
+            },
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    )
+
+    const parsedShared = await parseCodexFile(sharedPath, fs.statSync(sharedPath))
+    assert.equal(parsedShared.session.sessionId, 'sess_r5_shared')
+    assert.equal(parsedShared.session.cwd, repoB)
+    assert.equal(parsedShared.session.startedAt, T - 100_000)
+
+    const probedDirs2: string[] = []
+    const spyRunner2 = makeSpyRunner(probedDirs2)
+    const svcShared = new InsighterService({
+      roots: { codexDir: codexDirShared, piDir: path.join(tmp, 'pi2'), agyOrcaDir: path.join(tmp, 'agy2'), agyGeminiDir: path.join(tmp, 'gem2') },
+      cli: makeMockCliForRun('run_r5_shared', { sessionId: 'sess_r5_shared', workspacePath: repoA }),
+      worktreeSpace: new WorktreeSpaceCollector(spyRunner2),
+      defaultWorkspacePath: repoA,
+      globalDataDir: null,
+    })
+    const detailShared = await svcShared.getRunDetail({ runId: 'run_r5_shared', force: true })
+    assert.equal(detailShared.codeOutput, undefined)
+
+    // 2a. Worker tree node already carries authoritative workspacePath = A (blocks nodeWorkspaceSids leakage)
+    const graphSharedWorker = buildRunGraph(
+      makeRunSnapshot('run_r5_shared', { sessionId: 'sess_r5_shared', workspacePath: repoA }),
+      [parsedShared],
+      trackerSnap,
+      'all',
+      winEndMs + 1_000
+    )
+    const retroSharedWorker = await executeRetroQuery(
+      { subjectType: 'run', runId: 'run_r5_shared', locale: 'en', force: true },
+      makeRetroDeps([parsedShared], graphSharedWorker, new WorktreeSpaceCollector(spyRunner2))
+    )
+    assert.deepEqual(retroSharedWorker.subject.workspacePaths, [repoA])
+    assert.equal(retroSharedWorker.codeOutput.commitsCount, 1)
+    assert.equal(retroSharedWorker.codeOutput.insertions, 2)
+
+    // 2b. Shared coordinator linked via coordinatorLinks (not in nodeWorkspaceSids, startedAt < run.startedAt):
+    //     graph.tree only contains A -> pre-run coordinator session.cwd = B must NOT leak.
+    const graphSharedCoord = buildRunGraph(
+      makeRunSnapshot('run_r5_shared_coord', { sessionId: 'sess_unlinked_worker', workspacePath: repoA }),
+      [parsedShared],
+      trackerSnap,
+      'all',
+      winEndMs + 1_000
+    )
+    graphSharedCoord.run.coordinatorLinks = [
+      {
+        status: 'bound_exact',
+        confidence: 'exact',
+        linkSource: 'cli_creator_session',
+        sessionId: 'sess_r5_shared',
+        handle: null,
+        provider: 'codex',
+        reason: null,
+        missingReason: null,
+        candidateCount: 1,
       },
-    })
-    const largeLines = [headLine, ...Array.from({ length: 300 }, () => fillerLine), tailLine]
-    fs.writeFileSync(largeTranscript, largeLines.join('\n') + '\n', 'utf8')
-    const largeDiscovered = await discoverExternalRepoPaths({
-      baseWorkspacePaths: [mainRepo],
-      sessionFiles: [makeSessionFile('sess_large', mainRepo, largeTranscript, winStartMs, winEndMs)],
-      sinceMs: winStartMs,
-      untilMs: winEndMs,
-    })
-    assert.deepEqual(largeDiscovered, [agyRepo, piRepo])
+    ]
+    const retroSharedCoord = await executeRetroQuery(
+      { subjectType: 'run', runId: 'run_r5_shared_coord', locale: 'en', force: true },
+      makeRetroDeps([parsedShared], graphSharedCoord, new WorktreeSpaceCollector(spyRunner2))
+    )
+    assert.deepEqual(retroSharedCoord.subject.workspacePaths, [repoA])
+    assert.equal(retroSharedCoord.codeOutput.commitsCount, 1)
+    assert.equal(retroSharedCoord.codeOutput.insertions, 2)
+    assert.equal(
+      probedDirs2.some((d) => d === repoB || d.startsWith(`${repoB}/`)),
+      false,
+      `Expected zero git probes targeting repoB in shared session tests, saw: ${probedDirs2.join(', ')}`
+    )
+
+    // 3. Positive fallback cases:
+    //    3a. Graph tree has no workspacePath (wsSet.size === 0) -> valid session.cwd still takes effect.
+    const graphNoWs = buildRunGraph(
+      makeRunSnapshot('run_r5_fallback_empty', { sessionId: 'sess_r5_transcript', workspacePath: null }),
+      [parsedTranscript],
+      trackerSnap,
+      'all',
+      winEndMs + 1_000
+    )
+    const clearWorkspacePaths = (node: typeof graphNoWs.tree) => {
+      node.workspacePath = null
+      for (const ch of node.children) clearWorkspacePaths(ch)
+    }
+    clearWorkspacePaths(graphNoWs.tree)
+
+    const retroFallbackEmpty = await executeRetroQuery(
+      { subjectType: 'run', runId: 'run_r5_fallback_empty', locale: 'en', force: true },
+      makeRetroDeps([parsedTranscript], graphNoWs, new WorktreeSpaceCollector())
+    )
+    assert.deepEqual(retroFallbackEmpty.subject.workspacePaths, [repoA])
+    assert.equal(retroFallbackEmpty.codeOutput.commitsCount, 1)
+    assert.equal(retroFallbackEmpty.codeOutput.insertions, 2)
+
+    //    3b. In-window new session (startedAt >= run.startedAt) without conflicting tree node workspacePath ->
+    //        valid session.cwd = B still takes effect alongside A.
+    const inWinPath = path.join(tmp, 'sess_r5_inwin.jsonl')
+    fs.writeFileSync(
+      inWinPath,
+      [
+        JSON.stringify({
+          timestamp: new Date(T + 100).toISOString(),
+          type: 'session_meta',
+          payload: { id: 'sess_r5_inwin', cwd: repoB },
+        }),
+        JSON.stringify({
+          timestamp: commitIso,
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              model_context_window: 200_000,
+              total_token_usage: { input_tokens: 10_000, cached_input_tokens: 0, output_tokens: 1_000, reasoning_output_tokens: 0, total_tokens: 11_000 },
+              last_token_usage: { input_tokens: 10_000, cached_input_tokens: 0, output_tokens: 1_000, reasoning_output_tokens: 0, total_tokens: 11_000 },
+            },
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    const parsedInWin = await parseCodexFile(inWinPath, fs.statSync(inWinPath))
+    assert.equal(parsedInWin.session.startedAt, T + 100)
+
+    const graphInWin = buildRunGraph(
+      makeRunSnapshot('run_r5_fallback_inwin', { sessionId: 'sess_r5_transcript', workspacePath: repoA }),
+      [parsedTranscript, parsedInWin],
+      trackerSnap,
+      'all',
+      winEndMs + 1_000
+    )
+    graphInWin.run.coordinatorLinks = [
+      {
+        status: 'bound_exact',
+        confidence: 'exact',
+        linkSource: 'cli_creator_session',
+        sessionId: 'sess_r5_inwin',
+        handle: null,
+        provider: 'codex',
+        reason: null,
+        missingReason: null,
+        candidateCount: 1,
+      },
+    ]
+    const retroFallbackInWin = await executeRetroQuery(
+      { subjectType: 'run', runId: 'run_r5_fallback_inwin', locale: 'en', force: true },
+      makeRetroDeps([parsedTranscript, parsedInWin], graphInWin, new WorktreeSpaceCollector())
+    )
+    assert.deepEqual(retroFallbackInWin.subject.workspacePaths, [repoA, repoB])
+    assert.equal(retroFallbackInWin.codeOutput.commitsCount, 2)
+    assert.equal(retroFallbackInWin.codeOutput.insertions, 7) // +2 repoA, +5 repoB
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
@@ -1189,7 +1448,6 @@ test('R6: invalid .git directories/gitfiles are skipped without consuming discov
 
     const discovered = await discoverExternalRepoPaths({
       baseWorkspacePaths: [mainRepo],
-      sessionFiles: [],
       maxDiscovered: 4,
       gitRunner: spyRunner,
     })
@@ -1244,7 +1502,6 @@ test('R7: bounded base probing (<= maxBasePaths) and 0..N explicit+auto extraRep
       const res = await resolveBoundedWorkspacePaths({
         baseWorkspacePaths: [mainRepo],
         explicitExtraRepoPaths: explicitRepos.slice(0, c.explicitCount),
-        sessionFiles: [],
         maxBasePaths: 6,
         gitRunner: countingRunner,
       })
@@ -1274,7 +1531,6 @@ test('R7: bounded base probing (<= maxBasePaths) and 0..N explicit+auto extraRep
     try {
       const discovered = await discoverExternalRepoPaths({
         baseWorkspacePaths: missingBases,
-        sessionFiles: [],
         maxBasePaths: 6,
       })
       assert.deepEqual(discovered, [])

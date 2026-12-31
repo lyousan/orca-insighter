@@ -1,15 +1,13 @@
 /**
  * Bounded, strictly read-only, local external Git repository discovery.
- * Extracts candidate paths from workspace manifests (Cargo.toml, package.json, go.mod)
- * and structured JSONL session transcripts, then verifies Git roots using bounded
- * filesystem probes + read-only local git validation (never spawning git for non-git paths,
- * never recursively scanning disks, fail-open).
+ * Extracts candidate paths from workspace manifests (Cargo.toml, package.json, go.mod),
+ * then verifies Git roots using bounded filesystem probes + read-only local git validation
+ * (never spawning git for non-git paths, never recursively scanning disks, fail-open).
  */
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { normalizeWorktreePath } from '../../domain/metrics'
-import type { ParsedSessionFile } from '../../domain/model'
 import {
   defaultShellRunner,
   GIT_TIMEOUT_MS,
@@ -21,9 +19,6 @@ const MAX_BASE_WORKSPACES = 6
 const MAX_EXCLUDE_PATHS = 16
 const MAX_MANIFEST_BYTES = 256 * 1024
 const MAX_CARGO_WORKSPACE_MEMBERS = 12
-const MAX_SESSION_FILES = 6
-const MAX_SESSION_FILE_PROBES = 64
-const MAX_SESSION_BYTES = 512 * 1024
 const MAX_CANDIDATE_PATHS = 64
 const MAX_GIT_UPWARD_DEPTH = 4
 
@@ -45,12 +40,9 @@ const IGNORED_BUILD_SEGMENTS = new Set(['node_modules', '.git', 'target', 'dist'
 
 export interface DiscoverExternalRepoPathsInput {
   baseWorkspacePaths: readonly string[]
-  sessionFiles: readonly ParsedSessionFile[]
   maxDiscovered?: number
   maxBasePaths?: number
   excludePaths?: readonly string[]
-  sinceMs?: number | null
-  untilMs?: number | null
   gitRunner?: ShellRunner
 }
 
@@ -78,8 +70,7 @@ async function realpathSafe(targetPath: string): Promise<string> {
 
 async function readFileBounded(
   filePath: string,
-  maxBytes: number,
-  sampleEnds = false
+  maxBytes: number
 ): Promise<string | null> {
   let fh: fs.FileHandle | null = null
   try {
@@ -87,25 +78,10 @@ async function readFileBounded(
     const stat = await fh.stat()
     if (!stat.isFile()) return null
     if (stat.size <= 0) return ''
-    if (stat.size <= maxBytes || !sampleEnds) {
-      const toRead = Math.min(stat.size, maxBytes)
-      const buf = Buffer.allocUnsafe(toRead)
-      const { bytesRead } = await fh.read(buf, 0, toRead, 0)
-      return buf.subarray(0, bytesRead).toString('utf8')
-    }
-    const headBytes = Math.floor(maxBytes / 2)
-    const tailBytes = maxBytes - headBytes
-    const headBuf = Buffer.allocUnsafe(headBytes)
-    const tailBuf = Buffer.allocUnsafe(tailBytes)
-    const headRes = await fh.read(headBuf, 0, headBytes, 0)
-    const tailRes = await fh.read(tailBuf, 0, tailBytes, Math.max(0, stat.size - tailBytes))
-    const headRaw = headBuf.subarray(0, headRes.bytesRead).toString('utf8')
-    const tailRaw = tailBuf.subarray(0, tailRes.bytesRead).toString('utf8')
-    const lastNl = headRaw.lastIndexOf('\n')
-    const headClean = lastNl >= 0 ? headRaw.slice(0, lastNl) : ''
-    const firstNl = tailRaw.indexOf('\n')
-    const tailClean = firstNl >= 0 ? tailRaw.slice(firstNl + 1) : ''
-    return headClean && tailClean ? `${headClean}\n${tailClean}` : (headClean || tailClean)
+    const toRead = Math.min(stat.size, maxBytes)
+    const buf = Buffer.allocUnsafe(toRead)
+    const { bytesRead } = await fh.read(buf, 0, toRead, 0)
+    return buf.subarray(0, bytesRead).toString('utf8')
   } catch {
     return null
   } finally {
@@ -336,251 +312,6 @@ async function extractGoModCandidates(baseDir: string): Promise<string[]> {
   return out
 }
 
-const PATH_ARG_KEYS = new Set([
-  'cwd',
-  'workdir',
-  'working_directory',
-  'worktree',
-  'repo_path',
-  'repopath',
-  'directory',
-  'dir',
-  'path',
-  'file_path',
-  'filepath',
-  'target_file',
-  'targetfile',
-  'absolutepath',
-  'searchpath',
-  'directorypath',
-  'projectpath',
-])
-
-const CMD_ARG_KEYS = new Set(['commandline', 'command', 'cmd'])
-
-function asObj(val: unknown): Record<string, unknown> | null {
-  return val && typeof val === 'object' && !Array.isArray(val)
-    ? (val as Record<string, unknown>)
-    : null
-}
-
-function parseJsonObject(val: unknown): Record<string, unknown> | null {
-  const obj = asObj(val)
-  if (obj) return obj
-  if (typeof val !== 'string') return null
-  const trimmed = val.trim()
-  if (!trimmed || trimmed[0] !== '{') return null
-  try {
-    return asObj(JSON.parse(trimmed))
-  } catch {
-    return null
-  }
-}
-
-function parseTimestampMs(raw: unknown): number | null {
-  if (typeof raw === 'number' && Number.isFinite(raw)) {
-    if (raw > 1e12) return raw
-    if (raw > 1e9) return raw * 1000
-    return null
-  }
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim()
-    if (!trimmed) return null
-    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
-      return parseTimestampMs(Number(trimmed))
-    }
-    const ms = Date.parse(trimmed)
-    return Number.isFinite(ms) ? ms : null
-  }
-  return null
-}
-
-function extractRecordTimestampMs(record: Record<string, unknown>): number | null {
-  const direct = parseTimestampMs(record.timestamp ?? record.created_at)
-  if (direct !== null) return direct
-  const payload = asObj(record.payload)
-  if (payload) {
-    const pTs = parseTimestampMs(payload.timestamp)
-    if (pTs !== null) return pTs
-  }
-  const msg = asObj(record.message)
-  if (msg) {
-    const mTs = parseTimestampMs(msg.timestamp)
-    if (mTs !== null) return mTs
-  }
-  return null
-}
-
-function isWithinWindow(
-  recordTs: number | null,
-  sinceMs: number | null,
-  untilMs: number | null
-): boolean {
-  if (recordTs === null) return true
-  if (sinceMs !== null && Number.isFinite(sinceMs) && recordTs < sinceMs) return false
-  if (untilMs !== null && Number.isFinite(untilMs) && recordTs > untilMs) return false
-  return true
-}
-
-function extractShellCommandPaths(
-  command: string,
-  push: (raw: string | undefined, trimPunctuation?: boolean) => void
-): void {
-  const gitCRe =
-    /\bgit\s+-C\s+(?:"([^"\r\n]{2,320})"|'([^'\r\n]{2,320})'|(\/[^\s"'\\;|&<>()]{2,320}))/g
-  let m: RegExpExecArray | null
-  while ((m = gitCRe.exec(command)) !== null) {
-    push(m[1] ?? m[2] ?? m[3], true)
-  }
-
-  const cdRe =
-    /\bcd\s+(?:"([^"\r\n]{2,320})"|'([^'\r\n]{2,320})'|(\/[^\s"'\\;|&<>()]{2,320}))/g
-  while ((m = cdRe.exec(command)) !== null) {
-    push(m[1] ?? m[2] ?? m[3], true)
-  }
-}
-
-function extractPathsFromStructuredArgs(
-  value: unknown,
-  push: (raw: string | undefined, trimPunctuation?: boolean) => void,
-  depth = 0
-): void {
-  if (depth > 4 || !value || typeof value !== 'object') return
-  if (Array.isArray(value)) {
-    const limit = Math.min(value.length, 32)
-    for (let i = 0; i < limit; i++) {
-      extractPathsFromStructuredArgs(value[i], push, depth + 1)
-    }
-    return
-  }
-  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-    const lowerKey = key.toLowerCase()
-    if (PATH_ARG_KEYS.has(lowerKey)) {
-      if (typeof val === 'string') {
-        push(val, false)
-      } else if (Array.isArray(val)) {
-        for (const item of val.slice(0, 32)) {
-          if (typeof item === 'string') push(item, false)
-        }
-      }
-    } else if (lowerKey === 'paths' && Array.isArray(val)) {
-      for (const item of val.slice(0, 32)) {
-        if (typeof item === 'string') push(item, false)
-      }
-    } else if (CMD_ARG_KEYS.has(lowerKey) && typeof val === 'string') {
-      extractShellCommandPaths(val, push)
-    }
-    if (val && typeof val === 'object') {
-      extractPathsFromStructuredArgs(val, push, depth + 1)
-    }
-  }
-}
-
-function extractPathsFromTranscriptJsonl(
-  text: string,
-  windowOpts?: { sinceMs?: number | null; untilMs?: number | null }
-): string[] {
-  const sinceMs =
-    typeof windowOpts?.sinceMs === 'number' && Number.isFinite(windowOpts.sinceMs)
-      ? windowOpts.sinceMs
-      : null
-  const untilMs =
-    typeof windowOpts?.untilMs === 'number' && Number.isFinite(windowOpts.untilMs)
-      ? windowOpts.untilMs
-      : null
-
-  const out: string[] = []
-  const seen = new Set<string>()
-  const push = (raw: string | undefined, trimPunctuation = false) => {
-    if (!raw) return
-    const trimmed = raw.trim()
-    const cleaned = trimPunctuation ? trimmed.replace(/[.,;:]+$/, '') : trimmed
-    const norm = normalizeWorktreePath(cleaned)
-    if (!norm || shouldIgnoreCandidatePath(norm) || seen.has(norm)) return
-    seen.add(norm)
-    out.push(norm)
-  }
-
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    if (!line || line[0] !== '{') continue
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(line)
-    } catch {
-      continue
-    }
-    const o = asObj(parsed)
-    if (!o) continue
-
-    const recordTs = extractRecordTimestampMs(o)
-    if (!isWithinWindow(recordTs, sinceMs, untilMs)) continue
-
-    const type = typeof o.type === 'string' ? o.type : ''
-
-    // AGY: PLANNER_RESPONSE -> tool_calls[].args (skip USER_INPUT, SYSTEM_MESSAGE, GENERIC, prose)
-    if (type === 'PLANNER_RESPONSE') {
-      if (Array.isArray(o.tool_calls)) {
-        for (const tc of o.tool_calls) {
-          const tcObj = asObj(tc)
-          if (!tcObj) continue
-          const argsObj = parseJsonObject(tcObj.args)
-          if (argsObj) extractPathsFromStructuredArgs(argsObj, push, 0)
-        }
-      }
-      continue
-    }
-
-    // Codex: session_meta / turn_context -> payload.cwd
-    if (type === 'session_meta' || type === 'turn_context') {
-      const payload = asObj(o.payload)
-      if (payload && typeof payload.cwd === 'string') {
-        push(payload.cwd, false)
-      }
-      continue
-    }
-
-    // Codex: response_item -> function_call / custom_tool_call -> payload.arguments
-    // Skip message, function_call_output, custom_tool_call_output, reasoning.
-    if (type === 'response_item') {
-      const payload = asObj(o.payload)
-      if (
-        payload &&
-        (payload.type === 'function_call' || payload.type === 'custom_tool_call')
-      ) {
-        const argsObj = parseJsonObject(payload.arguments)
-        if (argsObj) extractPathsFromStructuredArgs(argsObj, push, 0)
-      }
-      continue
-    }
-
-    // Pi: session header cwd
-    if (type === 'session') {
-      if (typeof o.cwd === 'string') {
-        push(o.cwd, false)
-      }
-      continue
-    }
-
-    // Pi: message (assistant only) -> content[] toolCall/tool_use -> arguments
-    // Skip user, toolResult, and non-toolCall content blocks.
-    if (type === 'message') {
-      const msg = asObj(o.message)
-      if (msg && msg.role === 'assistant' && Array.isArray(msg.content)) {
-        for (const block of msg.content) {
-          const b = asObj(block)
-          if (!b || (b.type !== 'toolCall' && b.type !== 'tool_use')) continue
-          const argsObj = parseJsonObject(b.arguments ?? b.input)
-          if (argsObj) extractPathsFromStructuredArgs(argsObj, push, 0)
-        }
-      }
-      continue
-    }
-  }
-
-  return out
-}
-
 async function probePath(cleanPath: string): Promise<ProbePathResult> {
   if (!cleanPath || !path.isAbsolute(cleanPath)) {
     return { exists: false, isDir: false, dir: null, realPath: null }
@@ -711,11 +442,6 @@ export async function discoverExternalRepoPaths(
       ? Math.max(0, Math.floor(input.maxBasePaths))
       : MAX_BASE_WORKSPACES
 
-  const sinceMs =
-    typeof input.sinceMs === 'number' && Number.isFinite(input.sinceMs) ? input.sinceMs : null
-  const untilMs =
-    typeof input.untilMs === 'number' && Number.isFinite(input.untilMs) ? input.untilMs : null
-
   const gitRunner = input.gitRunner ?? defaultShellRunner()
   const validationCache = new Map<string, Promise<GitRepoFsInfo | null>>()
 
@@ -815,50 +541,7 @@ export async function discoverExternalRepoPaths(
     }
   }
 
-  // 2. Collect session cwds + structured JSONL transcript path clues (bounded & window-filtered)
-  const sessionCwdCandidates: string[] = []
-  const transcriptCandidates: string[] = []
-  const sessionFiles = input.sessionFiles ?? []
-  const seenFilePaths = new Set<string>()
-  let filesRead = 0
-  let filesProbed = 0
-
-  for (const f of sessionFiles) {
-    const sStart =
-      typeof f.session?.startedAt === 'number' && Number.isFinite(f.session.startedAt)
-        ? f.session.startedAt
-        : null
-    const sEnd =
-      typeof f.session?.endedAt === 'number' && Number.isFinite(f.session.endedAt)
-        ? f.session.endedAt
-        : null
-    const outsideWindow =
-      (sinceMs !== null && sEnd !== null && sEnd < sinceMs) ||
-      (untilMs !== null && sStart !== null && sStart > untilMs)
-    if (outsideWindow) continue
-    const cwd = normalizeWorktreePath(f.session?.cwd)
-    if (cwd && !shouldIgnoreCandidatePath(cwd) && !isInsideBase(cwd)) {
-      sessionCwdCandidates.push(cwd)
-    }
-  }
-
-  for (const f of sessionFiles) {
-    if (filesRead >= MAX_SESSION_FILES || filesProbed >= MAX_SESSION_FILE_PROBES) break
-    const fp = typeof f.filePath === 'string' ? f.filePath.trim() : ''
-    if (!fp || seenFilePaths.has(fp)) continue
-    seenFilePaths.add(fp)
-    filesProbed++
-    const text = await readFileBounded(fp, MAX_SESSION_BYTES, true)
-    if (text === null) continue
-    filesRead++
-    for (const cand of extractPathsFromTranscriptJsonl(text, { sinceMs, untilMs })) {
-      if (!isInsideBase(cand)) {
-        transcriptCandidates.push(cand)
-      }
-    }
-  }
-
-  // Prioritize external manifest clues -> session cwds -> transcript paths -> nested manifest clues
+  // Prioritize external manifest clues -> nested manifest clues
   const orderedCandidates: string[] = []
   const seenCandidates = new Set<string>()
   const pushCandidate = (cand: string) => {
@@ -870,13 +553,11 @@ export async function discoverExternalRepoPaths(
   }
 
   for (const c of externalManifestCandidates) pushCandidate(c)
-  for (const c of sessionCwdCandidates) pushCandidate(c)
-  for (const c of transcriptCandidates) pushCandidate(c)
   for (const c of nestedManifestCandidates) pushCandidate(c)
 
   if (orderedCandidates.length === 0) return []
 
-  // 3. Bounded local FS + read-only git validation (0 git spawns for non-git paths; invalid .git skipped)
+  // 2. Bounded local FS + read-only git validation (0 git spawns for non-git paths; invalid .git skipped)
   const discovered: string[] = []
   const seenExternalCommonDirs = new Set<string>()
 

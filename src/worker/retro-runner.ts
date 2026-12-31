@@ -173,10 +173,7 @@ export function mergeWorkspacePathsWithExtra(
 export interface ResolveBoundedWorkspacePathsInput {
   baseWorkspacePaths: readonly string[]
   explicitExtraRepoPaths?: readonly string[]
-  sessionFiles: readonly ParsedSessionFile[]
   maxBasePaths: number
-  sinceMs?: number | null
-  untilMs?: number | null
   gitRunner?: ShellRunner
 }
 
@@ -200,12 +197,9 @@ export async function resolveBoundedWorkspacePaths(
     remainingAutoSlots > 0
       ? await discoverExternalRepoPaths({
           baseWorkspacePaths: input.baseWorkspacePaths,
-          sessionFiles: input.sessionFiles,
           maxDiscovered: remainingAutoSlots,
           maxBasePaths: input.maxBasePaths,
           excludePaths: explicitExtraRepos,
-          sinceMs: input.sinceMs,
-          untilMs: input.untilMs,
           gitRunner: input.gitRunner,
         })
       : []
@@ -264,10 +258,16 @@ export async function executeRetroQuery(
     const matchedSids = new Set<string>()
     const metaBySid = new Map<string, SemanticMeta>()
     const wsSet = new Set<string>()
+    const nodeWorkspaceBySid = new Map<string, string>()
     const walk = (node: TreeNodeDto) => {
       if (node.workspacePath) {
         const nw = normalizeWorktreePath(node.workspacePath)
-        if (nw) wsSet.add(nw)
+        if (nw) {
+          wsSet.add(nw)
+          if (node.sessionId && !nodeWorkspaceBySid.has(node.sessionId)) {
+            nodeWorkspaceBySid.set(node.sessionId, nw)
+          }
+        }
       }
       if (node.sessionId) {
         matchedSids.add(node.sessionId)
@@ -294,7 +294,21 @@ export async function executeRetroQuery(
     const matchedFiles = dedupeSessionFilesBySession(
       allFiles.filter((f) => matchedSids.has(f.session.sessionId))
     )
+    const excludedCwdSids = new Set<string>()
     for (const f of matchedFiles) {
+      if (nodeWorkspaceBySid.has(f.session.sessionId)) {
+        excludedCwdSids.add(f.session.sessionId)
+        continue
+      }
+      if (
+        wsSet.size > 0 &&
+        graph.run.startedAt !== null &&
+        f.session.startedAt !== null &&
+        f.session.startedAt < graph.run.startedAt
+      ) {
+        excludedCwdSids.add(f.session.sessionId)
+        continue
+      }
       const nw = normalizeWorktreePath(f.session.cwd)
       if (nw) wsSet.add(nw)
     }
@@ -386,10 +400,7 @@ export async function executeRetroQuery(
     const resolvedWs = await resolveBoundedWorkspacePaths({
       baseWorkspacePaths: baseWsPaths,
       explicitExtraRepoPaths: extraRepos,
-      sessionFiles: matchedFiles,
       maxBasePaths: 6,
-      sinceMs: graph.run.startedAt,
-      untilMs: endTs,
     })
     const hasAdditionalRepos = resolvedWs.hasAdditionalRepos
     const wsPaths = resolvedWs.workspacePaths
@@ -403,6 +414,15 @@ export async function executeRetroQuery(
     })
     const contextAnalyses = await deps.sampleContexts(retroFiles, maxCtxSamples)
     const runCoverage = buildSingleRunCoverage(graph, { maxNotes: 4 })
+    const reportFiles =
+      excludedCwdSids.size > 0
+        ? retroFiles.map((f) => {
+            if (!excludedCwdSids.has(f.session.sessionId)) return f
+            const authoritativeWs = nodeWorkspaceBySid.get(f.session.sessionId) ?? null
+            if (f.session.cwd === authoritativeWs) return f
+            return { ...f, session: { ...f.session, cwd: authoritativeWs } }
+          })
+        : retroFiles
     return buildRetroReport({
       subjectType: 'run',
       subjectId: graph.run.runId,
@@ -413,7 +433,7 @@ export async function executeRetroQuery(
       workspacePaths: wsPaths,
       startedAt: graph.run.startedAt,
       endedAt: graph.run.endedAt,
-      files: retroFiles,
+      files: reportFiles,
       graph,
       linkUnit: 'dispatch',
       linkCoverage: runCoverage,
@@ -468,10 +488,7 @@ export async function executeRetroQuery(
     const resolvedWs = await resolveBoundedWorkspacePaths({
       baseWorkspacePaths: baseWsPaths,
       explicitExtraRepoPaths: extraRepos,
-      sessionFiles: matchedFiles,
       maxBasePaths: 6,
-      sinceMs: minStart,
-      untilMs: maxEnd,
     })
     const hasAdditionalRepos = resolvedWs.hasAdditionalRepos
     const wsPaths = resolvedWs.workspacePaths
@@ -571,10 +588,7 @@ export async function executeRetroQuery(
   const resolvedWs = await resolveBoundedWorkspacePaths({
     baseWorkspacePaths: baseWsPaths,
     explicitExtraRepoPaths: extraRepos,
-    sessionFiles: filteredFiles,
     maxBasePaths: 6,
-    sinceMs: win.sinceMs,
-    untilMs: win.untilMs,
   })
   const hasAdditionalRepos = resolvedWs.hasAdditionalRepos
   const wsPaths = resolvedWs.workspacePaths

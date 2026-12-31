@@ -1055,30 +1055,15 @@ export class InsighterService {
       days: input.days,
     })) as RunGraphResponse
     const baseWsPaths: string[] = []
-    const matchedSids = new Set<string>()
     const walk = (node: TreeNodeDto) => {
       if (node.workspacePath) baseWsPaths.push(node.workspacePath)
-      if (node.sessionId) matchedSids.add(node.sessionId)
       for (const ch of node.children) walk(ch)
     }
     walk(graph.tree)
-    for (const cl of graph.run.coordinatorLinks ?? []) {
-      if (cl.sessionId) matchedSids.add(cl.sessionId)
-    }
-    if (graph.run.coordinatorLink?.sessionId) {
-      matchedSids.add(graph.run.coordinatorLink.sessionId)
-    }
-    const matchedFiles =
-      matchedSids.size > 0
-        ? this.getEffectiveFiles().filter((f) => matchedSids.has(f.session.sessionId))
-        : []
     const resolvedWs = await resolveBoundedWorkspacePaths({
       baseWorkspacePaths: baseWsPaths,
       explicitExtraRepoPaths: input.extraRepoPaths,
-      sessionFiles: matchedFiles,
       maxBasePaths: 8,
-      sinceMs: graph.run.startedAt,
-      untilMs: graph.run.endedAt,
     })
     const distinctBaseGitRepos = resolvedWs.hasAdditionalRepos
       ? 0
