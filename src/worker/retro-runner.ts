@@ -44,6 +44,7 @@ import type {
   TreeNodeDto,
 } from '../protocol'
 import { buildSingleRunCoverage } from './link-resolver'
+import { discoverExternalRepoPaths } from './collectors/external-repos'
 import type { WorktreeSpaceCollector } from './collectors/worktree-space'
 import type { RuntimeBindingsSnapshot } from './store/runtime-tracker'
 
@@ -174,7 +175,6 @@ export async function executeRetroQuery(
 ): Promise<RetroReportDto> {
   const q = query ?? {}
   const extraRepos = normalizeExtraRepoPaths(q.extraRepoPaths)
-  const hasExtraRepos = extraRepos.length > 0
   const locale: 'zh' | 'en' = q.locale === 'en' ? 'en' : q.locale === 'zh' ? 'zh' : deps.defaultLocale
   const detail = q.detail === 'full' ? 'full' : 'compact'
   const maxCtxSamples = detail === 'full' ? 5 : 3
@@ -323,14 +323,22 @@ export async function executeRetroQuery(
       }
     }
 
-    const wsPaths = mergeWorkspacePathsWithExtra([...wsSet], extraRepos, 6)
+    const baseWsPaths = [...wsSet]
+    const discoveredRepos = await discoverExternalRepoPaths({
+      baseWorkspacePaths: baseWsPaths,
+      sessionFiles: matchedFiles,
+      excludePaths: extraRepos,
+    })
+    const combinedExtraRepos = mergeWorkspacePathsWithExtra(extraRepos, discoveredRepos)
+    const hasAdditionalRepos = extraRepos.length > 0 || discoveredRepos.length > 0
+    const wsPaths = mergeWorkspacePathsWithExtra(baseWsPaths, combinedExtraRepos, 6)
     const endTs = graph.run.endedAt
     const codeOutput = await worktreeSpace.measureWindowChanges(wsPaths, {
       sinceMs: graph.run.startedAt,
       untilMs: endTs,
       includeUncommitted: endTs === null || nowMs - endTs <= 86_400_000,
-      attributionHint: !hasExtraRepos && wsPaths.length === 1 && !isSessionRunId(runId) ? 'exact_worktree' : 'worktree_window',
-      ...(hasExtraRepos ? { maxPaths: wsPaths.length } : {}),
+      attributionHint: !hasAdditionalRepos && wsPaths.length === 1 && !isSessionRunId(runId) ? 'exact_worktree' : 'worktree_window',
+      ...(hasAdditionalRepos ? { maxPaths: wsPaths.length } : {}),
       force: Boolean(q.force),
     })
     const contextAnalyses = await deps.sampleContexts(retroFiles, maxCtxSamples)
@@ -396,13 +404,21 @@ export async function executeRetroQuery(
         maxEnd = f.session.endedAt
       }
     }
-    const wsPaths = mergeWorkspacePathsWithExtra([...wsSet], extraRepos, 6)
+    const baseWsPaths = [...wsSet]
+    const discoveredRepos = await discoverExternalRepoPaths({
+      baseWorkspacePaths: baseWsPaths,
+      sessionFiles: matchedFiles,
+      excludePaths: extraRepos,
+    })
+    const combinedExtraRepos = mergeWorkspacePathsWithExtra(extraRepos, discoveredRepos)
+    const hasAdditionalRepos = extraRepos.length > 0 || discoveredRepos.length > 0
+    const wsPaths = mergeWorkspacePathsWithExtra(baseWsPaths, combinedExtraRepos, 6)
     const codeOutput = await worktreeSpace.measureWindowChanges(wsPaths, {
       sinceMs: minStart,
       untilMs: maxEnd,
       includeUncommitted: maxEnd === null || nowMs - maxEnd <= 86_400_000,
       attributionHint: 'worktree_window',
-      ...(hasExtraRepos ? { maxPaths: wsPaths.length } : {}),
+      ...(hasAdditionalRepos ? { maxPaths: wsPaths.length } : {}),
       force: Boolean(q.force),
     })
     const contextAnalyses = await deps.sampleContexts(matchedFiles, maxCtxSamples)
@@ -490,13 +506,20 @@ export async function executeRetroQuery(
       : scopeMeta.scope === 'project' && scopeMeta.projectRootPaths.length > 0
         ? scopeMeta.projectRootPaths.slice(0, 6)
         : [...wsSet].slice(0, 6)
-  const wsPaths = mergeWorkspacePathsWithExtra(baseWsPaths, extraRepos, 6)
+  const discoveredRepos = await discoverExternalRepoPaths({
+    baseWorkspacePaths: baseWsPaths,
+    sessionFiles: filteredFiles,
+    excludePaths: extraRepos,
+  })
+  const combinedExtraRepos = mergeWorkspacePathsWithExtra(extraRepos, discoveredRepos)
+  const hasAdditionalRepos = extraRepos.length > 0 || discoveredRepos.length > 0
+  const wsPaths = mergeWorkspacePathsWithExtra(baseWsPaths, combinedExtraRepos, 6)
   const codeOutput = await worktreeSpace.measureWindowChanges(wsPaths, {
     sinceMs: win.sinceMs,
     untilMs: win.untilMs,
     includeUncommitted: nowMs - winEnd <= 86_400_000,
-    attributionHint: !hasExtraRepos && scopeMeta.scope === 'workspace' && wsPaths.length === 1 ? 'exact_worktree' : 'worktree_window',
-    ...(hasExtraRepos ? { maxPaths: wsPaths.length } : {}),
+    attributionHint: !hasAdditionalRepos && scopeMeta.scope === 'workspace' && wsPaths.length === 1 ? 'exact_worktree' : 'worktree_window',
+    ...(hasAdditionalRepos ? { maxPaths: wsPaths.length } : {}),
     force: Boolean(q.force),
   })
   const contextAnalyses = await deps.sampleContexts(filteredFiles, maxCtxSamples)

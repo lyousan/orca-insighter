@@ -29,6 +29,69 @@ const UNTRACKED_SCAN_CONCURRENCY = 16
 const MAX_UNTRACKED_FILE_BYTES = 256 * 1024
 const MAX_CHANGE_GROUPS = 12
 const MAX_CHANGE_FILES_PER_GROUP = 10
+const MAX_LINKED_WORKTREES_PER_REPO = 12
+
+function normalizeCleanPath(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '/') return '/'
+  return trimmed.replace(/\/+$/, '')
+}
+
+async function realpathSafe(targetPath: string): Promise<string> {
+  const clean = normalizeCleanPath(targetPath)
+  if (!clean) return clean
+  try {
+    const resolved = await fs.realpath(clean)
+    return normalizeCleanPath(resolved)
+  } catch {
+    return clean
+  }
+}
+
+export function parseGitWorktreeListPorcelain(stdout: string): string[] {
+  if (!stdout) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  let currentPath: string | null = null
+  let isBare = false
+  let isPrunable = false
+
+  const flush = () => {
+    if (currentPath && !isBare && !isPrunable) {
+      const clean = normalizeCleanPath(currentPath)
+      if (clean && !seen.has(clean)) {
+        seen.add(clean)
+        out.push(clean)
+      }
+    }
+    currentPath = null
+    isBare = false
+    isPrunable = false
+  }
+
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) {
+      flush()
+      continue
+    }
+    if (line.startsWith('worktree ')) {
+      flush()
+      currentPath = line.slice('worktree '.length).trim()
+      continue
+    }
+    if (line === 'bare' || line.startsWith('bare ')) {
+      isBare = true
+      continue
+    }
+    if (line === 'prunable' || line.startsWith('prunable ')) {
+      isPrunable = true
+      continue
+    }
+  }
+  flush()
+  return out
+}
 
 export type ShellRunner = (
   cmd: string,
@@ -690,7 +753,17 @@ export class WorktreeSpaceCollector {
         wRemoved = true
       }
     }
-    return c1 || c2 || h1 || h2 || wRemoved
+    let wtRemoved = false
+    for (const [k, entry] of [...this.worktreeListCache.entries()]) {
+      if (
+        (clean && (k === clean || entry.paths.includes(clean))) ||
+        (targetPath && (k === targetPath || entry.paths.includes(targetPath)))
+      ) {
+        this.worktreeListCache.delete(k)
+        wtRemoved = true
+      }
+    }
+    return c1 || c2 || h1 || h2 || wRemoved || wtRemoved
   }
 
   pruneHistoryBefore(cutoffMs: number): number {
@@ -710,6 +783,7 @@ export class WorktreeSpaceCollector {
     this.cache.clear()
     this.historyByPath.clear()
     this.windowCache.clear()
+    this.worktreeListCache.clear()
   }
 
   private pushHistoryPoint(cleanPath: string, pt: WorktreeSpacePoint): WorktreeSpacePoint[] {
@@ -1016,6 +1090,33 @@ export class WorktreeSpaceCollector {
   }
 
   private readonly windowCache = new Map<string, { at: number; data: RetroCodeOutputDto }>()
+  private readonly worktreeListCache = new Map<string, { at: number; paths: string[] }>()
+
+  private async listActiveWorktreesForRepo(
+    wsPath: string,
+    commonDir: string | null,
+    now: number,
+    force: boolean
+  ): Promise<string[]> {
+    const cacheKey = commonDir ?? wsPath
+    const cached = this.worktreeListCache.get(cacheKey)
+    if (!force && cached && now - cached.at < DIFF_CACHE_TTL_MS) {
+      return cached.paths
+    }
+    const wtRes = await this.runner(
+      'git',
+      ['-C', wsPath, 'worktree', 'list', '--porcelain'],
+      GIT_TIMEOUT_MS
+    )
+    const parsed = wtRes.ok ? parseGitWorktreeListPorcelain(wtRes.stdout) : []
+    this.worktreeListCache.set(cacheKey, { at: now, paths: parsed })
+    while (this.worktreeListCache.size > MAX_HISTORY_PATHS * 2) {
+      const oldest = this.worktreeListCache.keys().next().value
+      if (oldest === undefined) break
+      this.worktreeListCache.delete(oldest)
+    }
+    return parsed
+  }
 
   async measureWindowChanges(
     workspacePaths: readonly string[],
@@ -1069,6 +1170,135 @@ export class WorktreeSpaceCollector {
       }
     }
 
+    // Phase 1: Single rev-parse per input path to validate git repo & extract common-dir
+    const checkedInputs = await Promise.all(
+      uniquePaths.map(async (wsPath) => {
+        const gitCheck = await this.runner(
+          'git',
+          ['-C', wsPath, 'rev-parse', '--is-inside-work-tree', '--git-common-dir'],
+          GIT_TIMEOUT_MS
+        )
+        if (!gitCheck.ok) return null
+        const lines = gitCheck.stdout
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+        if (lines[0] !== 'true') return null
+        const commonDir =
+          lines.length >= 2 && lines[1]
+            ? await realpathSafe(path.resolve(wsPath, lines[1]))
+            : null
+        return { wsPath, commonDir }
+      })
+    )
+
+    const validInputs = checkedInputs.filter(
+      (item): item is { wsPath: string; commonDir: string | null } => item !== null
+    )
+
+    if (validInputs.length === 0) {
+      const empty: RetroCodeOutputDto = {
+        attribution: 'unavailable',
+        workspacesChecked: uniquePaths.length,
+        commitsCount: 0,
+        filesChanged: 0,
+        insertions: 0,
+        deletions: 0,
+        untrackedFiles: 0,
+        includesUncommitted: false,
+        changeBreakdown: [],
+        costPer100LinesUsd: null,
+        tokensPer100Lines: null,
+        note: null,
+        diffMode: 'unavailable',
+      }
+      this.windowCache.set(cacheKey, { at: now, data: empty })
+      return empty
+    }
+
+    // Phase 2: Expand active linked worktrees per repository (deduplicated within this call by commonDir)
+    const force = Boolean(opts.force)
+    const listPromisesByKey = new Map<string, Promise<string[]>>()
+    const expandedGroups = await Promise.all(
+      validInputs.map(async (input) => {
+        const listKey = input.commonDir ?? input.wsPath
+        let listPromise = listPromisesByKey.get(listKey)
+        if (!listPromise) {
+          listPromise = this.listActiveWorktreesForRepo(input.wsPath, input.commonDir, now, force)
+          listPromisesByKey.set(listKey, listPromise)
+        }
+        const discoveredWorktrees = await listPromise
+        const wsCanonical = await realpathSafe(input.wsPath)
+        const candidates: Array<{ wtPath: string; canonicalPath: string; repoKey: string }> = [
+          {
+            wtPath: input.wsPath,
+            canonicalPath: wsCanonical,
+            repoKey: input.commonDir ?? normalizeCleanPath(input.wsPath),
+          },
+        ]
+        if (discoveredWorktrees.length > 0) {
+          const seenInRepo = new Set<string>([wsCanonical])
+          let addedLinked = 0
+          for (const rawWt of discoveredWorktrees) {
+            if (addedLinked >= MAX_LINKED_WORKTREES_PER_REPO) break
+            const wtCanonical = await realpathSafe(rawWt)
+            if (seenInRepo.has(wtCanonical)) continue
+            seenInRepo.add(wtCanonical)
+            candidates.push({
+              wtPath: rawWt,
+              canonicalPath: wtCanonical,
+              repoKey: input.commonDir ?? normalizeCleanPath(rawWt),
+            })
+            addedLinked++
+          }
+        }
+        return candidates
+      })
+    )
+
+    // Phase 3: Deduplicate expanded physical worktrees across all inputs
+    const expandedTargets: Array<{ wtPath: string; repoKey: string }> = []
+    const seenPhysicalWorktrees = new Set<string>()
+    for (const group of expandedGroups) {
+      for (const item of group) {
+        if (seenPhysicalWorktrees.has(item.canonicalPath)) continue
+        seenPhysicalWorktrees.add(item.canonicalPath)
+        expandedTargets.push({ wtPath: item.wtPath, repoKey: item.repoKey })
+      }
+    }
+
+    // Phase 4: Assign wsPrefix grouped by repository identity (commonDir when available)
+    const uniqueRepoKeys: string[] = []
+    const repoRepPath = new Map<string, string>()
+    for (const t of expandedTargets) {
+      if (!repoRepPath.has(t.repoKey)) {
+        uniqueRepoKeys.push(t.repoKey)
+        repoRepPath.set(t.repoKey, t.wtPath)
+      }
+    }
+
+    const wsPrefixByRepoKey = new Map<string, string>()
+    if (uniqueRepoKeys.length > 1) {
+      const baseCounts = new Map<string, number>()
+      for (const rk of uniqueRepoKeys) {
+        const rep = repoRepPath.get(rk) ?? rk
+        const b = path.basename(rep)
+        baseCounts.set(b, (baseCounts.get(b) ?? 0) + 1)
+      }
+      const usedPrefixes = new Set<string>()
+      uniqueRepoKeys.forEach((rk, idx) => {
+        const rep = repoRepPath.get(rk) ?? rk
+        const base = path.basename(rep)
+        let prefix =
+          (baseCounts.get(base) ?? 0) > 1
+            ? `${path.basename(path.dirname(rep))}/${base}`
+            : base
+        if (usedPrefixes.has(prefix)) prefix = `${idx}_${prefix}`
+        usedPrefixes.add(prefix)
+        wsPrefixByRepoKey.set(rk, `${prefix}/`)
+      })
+    }
+
     let validRepos = 0
     let commitsCount = 0
     let deduplicatedCommits = 0
@@ -1080,7 +1310,6 @@ export class WorktreeSpaceCollector {
     const extraPaths: string[] = []
     const untrackedLineMap = new Map<string, number>()
     const seenCommitShas = new Set<string>()
-    const prefixWithWs = uniquePaths.length > 1
 
     const addLinesTo = (
       target: Map<string, { insertions: number; deletions: number }>,
@@ -1097,30 +1326,10 @@ export class WorktreeSpaceCollector {
       }
     }
 
-    const wsPrefixByPath = new Map<string, string>()
-    if (prefixWithWs) {
-      const baseCounts = new Map<string, number>()
-      for (const p of uniquePaths) {
-        const b = path.basename(p)
-        baseCounts.set(b, (baseCounts.get(b) ?? 0) + 1)
-      }
-      const usedPrefixes = new Set<string>()
-      uniquePaths.forEach((p, idx) => {
-        const base = path.basename(p)
-        let prefix = (baseCounts.get(base) ?? 0) > 1
-          ? `${path.basename(path.dirname(p))}/${base}`
-          : base
-        if (usedPrefixes.has(prefix)) prefix = `${idx}_${prefix}`
-        usedPrefixes.add(prefix)
-        wsPrefixByPath.set(p, `${prefix}/`)
-      })
-    }
-
+    // Phase 5: Collect window commits & optional uncommitted changes across all expanded worktrees
     const wsResults = await Promise.all(
-      uniquePaths.map(async (wsPath) => {
-        const gitCheck = await this.runner('git', ['-C', wsPath, 'rev-parse', '--is-inside-work-tree'], GIT_TIMEOUT_MS)
-        if (!gitCheck.ok || gitCheck.stdout.trim() !== 'true') return null
-        const wsPrefix = wsPrefixByPath.get(wsPath) ?? ''
+      expandedTargets.map(async ({ wtPath, repoKey }) => {
+        const wsPrefix = wsPrefixByRepoKey.get(repoKey) ?? ''
         const commitEntries: Array<{ sha: string; lines: Array<{ key: string; ins: number; del: number }> }> = []
         const uncommittedLines: Array<{ key: string; ins: number; del: number }> = []
         const wsExtraPaths: string[] = []
@@ -1130,7 +1339,7 @@ export class WorktreeSpaceCollector {
 
         const logArgs = [
           '-C',
-          wsPath,
+          wtPath,
           '-c',
           'core.quotepath=false',
           'log',
@@ -1179,9 +1388,9 @@ export class WorktreeSpaceCollector {
 
         if (opts.includeUncommitted) {
           const [unstagedRes, stagedRes, statusRes] = await Promise.all([
-            this.runner('git', ['-C', wsPath, '-c', 'core.quotepath=false', 'diff', '--numstat'], GIT_TIMEOUT_MS),
-            this.runner('git', ['-C', wsPath, '-c', 'core.quotepath=false', 'diff', '--cached', '--numstat'], GIT_TIMEOUT_MS),
-            this.runner('git', ['-C', wsPath, '-c', 'core.quotepath=false', 'status', '--porcelain'], GIT_TIMEOUT_MS),
+            this.runner('git', ['-C', wtPath, '-c', 'core.quotepath=false', 'diff', '--numstat'], GIT_TIMEOUT_MS),
+            this.runner('git', ['-C', wtPath, '-c', 'core.quotepath=false', 'diff', '--cached', '--numstat'], GIT_TIMEOUT_MS),
+            this.runner('git', ['-C', wtPath, '-c', 'core.quotepath=false', 'status', '--porcelain'], GIT_TIMEOUT_MS),
           ])
           for (const res of [unstagedRes, stagedRes]) {
             if (!res.ok || !res.stdout) continue
@@ -1208,7 +1417,7 @@ export class WorktreeSpaceCollector {
             }
           }
           if (wsUntracked.length > 0) {
-            const lineCounts = await measureUntrackedLines(wsPath, wsUntracked)
+            const lineCounts = await measureUntrackedLines(wtPath, wsUntracked)
             for (const [k, v] of lineCounts.entries()) {
               wsUntrackedLines.push({ key: `${wsPrefix}${k}`, lines: v })
             }
@@ -1219,7 +1428,6 @@ export class WorktreeSpaceCollector {
     )
 
     for (const r of wsResults) {
-      if (!r) continue
       validRepos++
       // Deduplicate commits shared across multiple worktrees of the same Git repository by commit SHA (I-09)
       for (const c of r.commitEntries) {
@@ -1243,27 +1451,9 @@ export class WorktreeSpaceCollector {
         addLinesTo(uncommittedFileMap, l.key, l.ins, l.del)
       }
       extraPaths.push(...r.wsExtraPaths)
-      for (const u of r.wsUntrackedLines) untrackedLineMap.set(u.key, u.lines)
-    }
-
-    if (validRepos === 0) {
-      const empty: RetroCodeOutputDto = {
-        attribution: 'unavailable',
-        workspacesChecked: uniquePaths.length,
-        commitsCount: 0,
-        filesChanged: 0,
-        insertions: 0,
-        deletions: 0,
-        untrackedFiles: 0,
-        includesUncommitted: false,
-        changeBreakdown: [],
-        costPer100LinesUsd: null,
-        tokensPer100Lines: null,
-        note: null,
-        diffMode: 'unavailable',
+      for (const u of r.wsUntrackedLines) {
+        untrackedLineMap.set(u.key, (untrackedLineMap.get(u.key) ?? 0) + u.lines)
       }
-      this.windowCache.set(cacheKey, { at: now, data: empty })
-      return empty
     }
 
     const changeBreakdown = buildChangeBreakdown(fileLineMap, extraPaths, untrackedLineMap)
