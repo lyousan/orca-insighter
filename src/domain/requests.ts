@@ -312,13 +312,14 @@ export function querySessions(
     let toolMs = 0
     let inTurnWaitMs = 0
     for (const t of effTurns) {
-      const tTot = Math.max(0, t.endedAt - t.startedAt, t.llmMs + t.toolMs + t.inTurnWaitMs)
+      const tHumanGate = Math.max(0, t.humanGateMs ?? 0)
+      const tTot = Math.max(0, t.endedAt - t.startedAt, t.llmMs + t.toolMs + t.inTurnWaitMs + tHumanGate)
       const tL = Math.max(0, t.llmMs)
       const tT = Math.max(0, t.toolMs)
       turnTotalMs += tTot
       llmMs += tL
       toolMs += tT
-      inTurnWaitMs += Math.max(0, tTot - tL - tT)
+      inTurnWaitMs += Math.max(0, tTot - tL - tT - tHumanGate)
     }
     const activeMs = llmMs + toolMs
 

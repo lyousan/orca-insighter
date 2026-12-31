@@ -320,27 +320,57 @@ function isSwarmWaitGenericResult(content: unknown): boolean {
   return typeof content === 'string' && content.includes('Waiting for a message')
 }
 
+const MAX_HUMAN_GATE_INTERVALS_PER_TURN = 32
+
 function cloneAgyOpenTurn(ot: AgyOpenTurnCarry | null | undefined): AgyOpenTurnCarry | null {
   if (!ot) return null
-  return { ...ot, models: [...ot.models] }
+  return {
+    ...ot,
+    models: [...ot.models],
+    ...(ot.humanGateIntervals
+      ? { humanGateIntervals: ot.humanGateIntervals.map((iv) => ({ startMs: iv.startMs, endMs: iv.endMs })) }
+      : {}),
+  }
+}
+
+function recordAgyHumanGateDelta(open: AgyOpenTurnCarry, ts: number): void {
+  if (!Number.isFinite(ts) || !Number.isFinite(open.phaseStartTs)) return
+  if (ts <= open.phaseStartTs) return
+  const delta = ts - open.phaseStartTs
+  open.humanGateMs = (open.humanGateMs ?? 0) + delta
+  if (!open.humanGateIntervals) open.humanGateIntervals = []
+  if (open.humanGateIntervals.length < MAX_HUMAN_GATE_INTERVALS_PER_TURN) {
+    open.humanGateIntervals.push({ startMs: open.phaseStartTs, endMs: ts })
+  }
 }
 
 function finalizeAgyOpenTurn(open: AgyOpenTurnCarry): TurnTimingRecord | null {
   const span = Math.max(0, open.lastStepTs - open.startedAt)
-  const turnTotalMs = Math.max(span, open.llmMs + open.toolMs + open.inTurnWaitMs)
+  const humanGateMs = Math.max(0, Math.round(open.humanGateMs ?? 0))
+  const turnTotalMs = Math.max(span, open.llmMs + open.toolMs + open.inTurnWaitMs + humanGateMs)
   if (turnTotalMs === 0 && open.models.length === 0) return null
-  const inTurnWaitMs = Math.max(0, turnTotalMs - open.llmMs - open.toolMs)
+  const inTurnWaitMs = Math.max(0, turnTotalMs - open.llmMs - open.toolMs - humanGateMs)
+  const humanGateIntervals =
+    humanGateMs > 0 && open.humanGateIntervals && open.humanGateIntervals.length > 0
+      ? open.humanGateIntervals.map((iv) => ({ startMs: iv.startMs, endMs: iv.endMs }))
+      : undefined
   return {
     startedAt: open.startedAt,
     endedAt: Math.max(open.lastStepTs, open.startedAt + turnTotalMs),
     llmMs: Math.round(open.llmMs),
     toolMs: Math.round(open.toolMs),
     inTurnWaitMs: Math.round(inTurnWaitMs),
+    ...(humanGateMs > 0 ? { humanGateMs } : {}),
+    ...(humanGateIntervals ? { humanGateIntervals } : {}),
     models: [...open.models],
   }
 }
 
 function attributeAgyPhaseDelta(open: AgyOpenTurnCarry, ts: number): void {
+  if (open.pendingPhase === 'human_gate') {
+    recordAgyHumanGateDelta(open, ts)
+    return
+  }
   const d = Math.max(0, ts - open.phaseStartTs)
   if (d <= 0) return
   if (open.pendingPhase === 'tool') {
@@ -548,7 +578,12 @@ export async function parseAgyFile(
           }
         }
         if (ts !== null) {
-          if (
+          if (carry.openTurn && carry.openTurn.pendingPhase === 'human_gate') {
+            attributeAgyPhaseDelta(carry.openTurn, ts)
+            carry.openTurn.pendingPhase = 'llm'
+            carry.openTurn.phaseStartTs = ts
+            if (ts > carry.openTurn.lastStepTs) carry.openTurn.lastStepTs = ts
+          } else if (
             carry.openTurn &&
             (carry.openTurn.parkAfterToolResult || ts - carry.openTurn.lastStepTs > TURN_MAX_OPEN_GAP_MS)
           ) {
@@ -594,7 +629,11 @@ export async function parseAgyFile(
           }
         }
         if (ts !== null && carry.openTurn) {
-          if (carry.openTurn.pendingPhase === 'llm') {
+          if (carry.openTurn.pendingPhase === 'human_gate') {
+            attributeAgyPhaseDelta(carry.openTurn, ts)
+            carry.openTurn.pendingPhase = 'llm'
+            carry.openTurn.phaseStartTs = ts
+          } else if (carry.openTurn.pendingPhase === 'llm') {
             attributeAgyPhaseDelta(carry.openTurn, ts)
             carry.openTurn.pendingPhase = 'tool'
             carry.openTurn.phaseStartTs = ts
@@ -714,8 +753,10 @@ export async function parseAgyFile(
     }
     const outTok = num(o.output_tokens)
 
+    const wasPendingHumanGate = carry.openTurn?.pendingPhase === 'human_gate'
     if (
       carry.openTurn &&
+      !wasPendingHumanGate &&
       (carry.openTurn.parkAfterToolResult || reqTs - carry.openTurn.lastStepTs > TURN_MAX_OPEN_GAP_MS)
     ) {
       const fin = finalizeAgyOpenTurn(carry.openTurn)
@@ -750,7 +791,7 @@ export async function parseAgyFile(
     }
     carry.isParked = parksOnToolResult
     if (hasTools) {
-      carry.openTurn.pendingPhase = hasAskQuestionCall(o.tool_calls) ? 'wait' : 'llm'
+      carry.openTurn.pendingPhase = hasAskQuestionCall(o.tool_calls) ? 'human_gate' : 'llm'
       carry.openTurn.phaseStartTs = reqTs
       carry.openTurn.parkAfterToolResult = parksOnToolResult
     } else {
@@ -776,7 +817,7 @@ export async function parseAgyFile(
     const rawDelta =
       carry.lastTimestampMs !== null && reqTs >= carry.lastTimestampMs ? reqTs - carry.lastTimestampMs : null
     const durationMs =
-      rawDelta !== null && rawDelta > 0 && !(wasFreshTurn && rawDelta > TURN_IDLE_SPLIT_MS)
+      !wasPendingHumanGate && rawDelta !== null && rawDelta > 0 && !(wasFreshTurn && rawDelta > TURN_IDLE_SPLIT_MS)
         ? Math.min(rawDelta, STEP_DELTA_CAP_MS)
         : null
     carry.lastTimestampMs = reqTs

@@ -525,9 +525,28 @@ function allocateTurnIntervals(
       : { active: [], wait: [] }
   }
 
-  // When a turn has explicit LLM/tool work and zero in-turn wait, the entire turn is active work.
-  if ((turn.llmMs > 0 || turn.toolMs > 0) && turn.inTurnWaitMs <= 0) {
-    return { active: [{ startMs: tStart, endMs: tEnd }], wait: [] }
+  // Extract clamped & merged human-gate intervals (e.g. AGY ask_question waits)
+  // so they are excluded from both active work and worker in-turn wait.
+  const clampedHumanGate: TimeInterval[] = []
+  if (turn.humanGateIntervals && turn.humanGateIntervals.length > 0) {
+    for (const iv of turn.humanGateIntervals) {
+      if (!Number.isFinite(iv.startMs) || !Number.isFinite(iv.endMs)) continue
+      if (iv.endMs <= tStart || iv.startMs >= tEnd) continue
+      const s = Math.max(tStart, iv.startMs)
+      const e = Math.min(tEnd, iv.endMs)
+      if (e > s) clampedHumanGate.push({ startMs: s, endMs: e })
+    }
+  }
+  const humanGateIvs = mergeIntervals(clampedHumanGate)
+  const nonGateBase =
+    humanGateIvs.length > 0
+      ? subtractIntervals([{ startMs: tStart, endMs: tEnd }], humanGateIvs)
+      : [{ startMs: tStart, endMs: tEnd }]
+  const residualHumanGateMs = Math.max(0, Math.max(0, turn.humanGateMs ?? 0) - sumIntervalsMs(humanGateIvs))
+
+  // When a turn has explicit LLM/tool work and zero in-turn wait, the entire non-gate turn span is active work.
+  if ((turn.llmMs > 0 || turn.toolMs > 0) && turn.inTurnWaitMs <= 0 && residualHumanGateMs <= 0) {
+    return { active: nonGateBase, wait: [] }
   }
 
   const clampedReq: TimeInterval[] = []
@@ -538,31 +557,45 @@ function allocateTurnIntervals(
     if (e > s) clampedReq.push({ startMs: s, endMs: e })
   }
 
-  const activeList: TimeInterval[] = mergeIntervals(clampedReq)
+  const activeList: TimeInterval[] =
+    humanGateIvs.length > 0
+      ? subtractIntervals(mergeIntervals(clampedReq), humanGateIvs)
+      : mergeIntervals(clampedReq)
   const reportedActiveTarget = Math.max(0, turn.llmMs) + Math.max(0, turn.toolMs)
   if (activeList.length === 0 && reportedActiveTarget > 0) {
-    activeList.push({ startMs: tStart, endMs: Math.min(tEnd, tStart + reportedActiveTarget) })
+    let rem = reportedActiveTarget
+    for (const seg of nonGateBase) {
+      if (rem <= 0) break
+      const take = Math.min(seg.endMs - seg.startMs, rem)
+      if (take > 0) {
+        activeList.push({ startMs: seg.startMs, endMs: seg.startMs + take })
+        rem -= take
+      }
+    }
   }
 
-  const gaps = subtractIntervals([{ startMs: tStart, endMs: tEnd }], activeList)
+  const gaps = subtractIntervals(nonGateBase, activeList)
   const waitList: TimeInterval[] = []
 
   // Allocate reported LLM/tool execution budget across intra-turn gaps so active work isn't miscounted as wait.
   let extraActiveBudget = Math.max(0, reportedActiveTarget - sumIntervalsMs(activeList))
+  let skipGateBudget = residualHumanGateMs
   for (const gap of gaps) {
-    const gLen = gap.endMs - gap.startMs
-    if (extraActiveBudget > 0) {
-      if (gLen <= extraActiveBudget) {
-        activeList.push(gap)
-        extraActiveBudget -= gLen
-      } else {
-        const splitAt = gap.startMs + extraActiveBudget
-        activeList.push({ startMs: gap.startMs, endMs: splitAt })
-        waitList.push({ startMs: splitAt, endMs: gap.endMs })
-        extraActiveBudget = 0
-      }
-    } else {
-      waitList.push(gap)
+    let curStart = gap.startMs
+    const curEnd = gap.endMs
+    if (extraActiveBudget > 0 && curEnd > curStart) {
+      const take = Math.min(curEnd - curStart, extraActiveBudget)
+      activeList.push({ startMs: curStart, endMs: curStart + take })
+      curStart += take
+      extraActiveBudget -= take
+    }
+    if (skipGateBudget > 0 && curEnd > curStart) {
+      const skip = Math.min(curEnd - curStart, skipGateBudget)
+      curStart += skip
+      skipGateBudget -= skip
+    }
+    if (curEnd > curStart) {
+      waitList.push({ startMs: curStart, endMs: curEnd })
     }
   }
 
@@ -3038,7 +3071,7 @@ export function buildRunGraph(
 
   const liveEnrich = enrichGraphLiveAndFlow(filteredTree, edges, lookup, bindings, nowMs)
 
-  // I-08: Wait union breakdown distinguishing human gates vs worker wait intervals
+  // I-08 & #12: Wait union breakdown distinguishing human gates (Orca gates + AGY ask_question) vs worker wait intervals
   const gateIntervals: TimeInterval[] = []
   let openGateCount = 0
   for (const g of gateDtos) {
@@ -3046,6 +3079,34 @@ export function buildRunGraph(
     if (g.createdAt !== null) {
       const gEnd = g.resolvedAt ?? nowMs
       if (gEnd > g.createdAt) gateIntervals.push({ startMs: g.createdAt, endMs: gEnd })
+    }
+  }
+  const runHumanGateSessionIds = new Set<string>(attributedSessionIds)
+  const coordSessionIds = new Set<string>(coordFilesToProcess.map((cf) => cf.session.sessionId))
+  for (const sid of coordSessionIds) runHumanGateSessionIds.add(sid)
+  const collectRunTreeSessionIds = (n: TreeNodeDto): void => {
+    if (n.sessionId) runHumanGateSessionIds.add(n.sessionId)
+    for (const ch of n.children) collectRunTreeSessionIds(ch)
+  }
+  collectRunTreeSessionIds(runNode)
+  for (const sid of runHumanGateSessionIds) {
+    const sf = lookup.bySessionId.get(sid)
+    if (!sf?.turns || sf.turns.length === 0) continue
+    const clipToRunWindow =
+      coordSessionIds.has(sid) &&
+      ((sf.session.coordinatedRunIds?.length ?? 0) > 1 ||
+        runNode.usageAttribution?.status === 'shared_session_rolled_up') &&
+      (runWindowStart !== null || runWindowEnd !== null)
+    const clipStart = clipToRunWindow && runWindowStart !== null ? runWindowStart : -Infinity
+    const clipEnd = clipToRunWindow && runWindowEnd !== null ? runWindowEnd : Infinity
+    for (const t of sf.turns) {
+      if (!t.humanGateIntervals || t.humanGateIntervals.length === 0) continue
+      for (const iv of t.humanGateIntervals) {
+        if (!Number.isFinite(iv.startMs) || !Number.isFinite(iv.endMs) || iv.endMs <= iv.startMs) continue
+        const s = Math.max(iv.startMs, clipStart)
+        const e = Math.min(iv.endMs, clipEnd)
+        if (e > s) gateIntervals.push({ startMs: s, endMs: e })
+      }
     }
   }
   const workerWaitIntervals = nodeIntervals.get(runNode.id)?.wait ?? []
@@ -3261,6 +3322,44 @@ export function buildSessionSubagentGraph(
   const finalEdges = keepTree ? edges : []
   const liveEnrich = enrichGraphLiveAndFlow(filteredTree, finalEdges, lookup, bindings, nowMs)
 
+  const sessionHumanGateIntervals: TimeInterval[] = []
+  const seenSessionGateSids = new Set<string>()
+  const collectSessionGateIntervals = (n: TreeNodeDto): void => {
+    if (n.sessionId && !seenSessionGateSids.has(n.sessionId)) {
+      seenSessionGateSids.add(n.sessionId)
+      const sf = lookup.bySessionId.get(n.sessionId)
+      if (sf?.turns) {
+        for (const t of sf.turns) {
+          if (!t.humanGateIntervals || t.humanGateIntervals.length === 0) continue
+          for (const iv of t.humanGateIntervals) {
+            if (Number.isFinite(iv.startMs) && Number.isFinite(iv.endMs) && iv.endMs > iv.startMs) {
+              sessionHumanGateIntervals.push({ startMs: iv.startMs, endMs: iv.endMs })
+            }
+          }
+        }
+      }
+    }
+    for (const ch of n.children) collectSessionGateIntervals(ch)
+  }
+  collectSessionGateIntervals(runNode)
+  const sessionHumanGateMerged = mergeIntervals(sessionHumanGateIntervals)
+  const sessionHumanGateMs = Math.round(sumIntervalsMs(sessionHumanGateMerged))
+  let sessionWaitBreakdown: WaitBreakdownDto | undefined
+  if (sessionHumanGateMs > 0) {
+    const workerWaitMerged = mergeIntervals(runTiming.wait)
+    const unionWaitMerged = mergeIntervals([...sessionHumanGateMerged, ...workerWaitMerged])
+    const workerWaitMs = Math.round(sumIntervalsMs(workerWaitMerged))
+    const unionWaitMs = Math.round(sumIntervalsMs(unionWaitMerged))
+    sessionWaitBreakdown = {
+      humanGateMs: sessionHumanGateMs,
+      workerWaitMs,
+      unionWaitMs,
+      overlappingWaitMs: Math.max(0, sessionHumanGateMs + workerWaitMs - unionWaitMs),
+      openGateCount: 0,
+      criticalPathKnown: true,
+    }
+  }
+
   const sessionGraphOut: RunGraphResponse = {
     generatedAt: nowMs,
     run: runOut,
@@ -3281,6 +3380,7 @@ export function buildSessionSubagentGraph(
       waitMs: runNode.waitMs,
       idleMs: runNode.idleMs ?? 0,
       rawSpanMs: runNode.rawSpanMs ?? runNode.wallMs,
+      ...(sessionWaitBreakdown ? { waitBreakdown: sessionWaitBreakdown } : {}),
     },
     tree: filteredTree,
     timeline,
