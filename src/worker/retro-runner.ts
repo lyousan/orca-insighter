@@ -333,7 +333,7 @@ export async function executeRetroQuery(
           for (const ch of n.children) w(ch)
         }
         w(g.tree)
-        for (const cl of g.run.coordinatorLinks ?? []) {
+        for (const cl of getGraphCoordinatorLinks(g.run)) {
           if (cl.sessionId) sids.add(cl.sessionId)
         }
         return sids

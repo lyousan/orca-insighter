@@ -2419,9 +2419,71 @@ export function buildRunGraph(
   const runWindowStart = runNode.startedAt
   const runWindowEnd = runNode.endedAt
 
-  // Resolve coordinator session(s) and handover history for root run node (I-02)
-  function resolveCreatorSession(creatorId: string, winStart: number | null, winEnd: number | null): {
-    file: ParsedSessionFile | null
+  const workerHookClaimedSids = new Set<string>()
+  for (const b of bindings.dispatchToSession.values()) {
+    if (b.sessionId) workerHookClaimedSids.add(b.sessionId)
+  }
+  const runHasOpenWork = snapshot.tasks.some(
+    (t) => !/completed|succeeded|failed|cancelled|done|aborted|stopped/i.test(t.status ?? '')
+  )
+  const excludedAgyCoordSids = new Set<string>()
+
+  function computeEffectiveAgyWinEnd(winStart: number | null, winEnd: number | null): number | null {
+    if (winStart === null) return winEnd
+    if (winEnd === null || (runHasOpenWork && winEnd === winStart)) {
+      return Math.max(winEnd ?? winStart, nowMs)
+    }
+    return Math.max(winStart, winEnd)
+  }
+
+  function compareAgyCreatorFiles(a: ParsedSessionFile, b: ParsedSessionFile): number {
+    const ab = fileTimeBounds(a)
+    const bb = fileTimeBounds(b)
+    return (
+      (ab.start ?? a.mtimeMs) - (bb.start ?? b.mtimeMs) ||
+      (ab.end ?? a.mtimeMs) - (bb.end ?? b.mtimeMs) ||
+      a.session.sessionId.localeCompare(b.session.sessionId)
+    )
+  }
+
+  function classifyAgyCreatorCandidate(
+    f: ParsedSessionFile,
+    winStart: number | null,
+    effectiveWinEnd: number | null
+  ): 'exclude' | 'include' | 'untimed_eligible' {
+    const sid = f.session.sessionId
+    if (f.session.parentSessionId || lookup.parentIdBySessionId.has(sid)) return 'exclude'
+    if (claimedSessions.has(sid) || workerHookClaimedSids.has(sid)) return 'exclude'
+    const coordIds = (f.session.coordinatedRunIds ?? []).filter((id) => Boolean(id) && id !== 'run_unbound')
+    if (coordIds.length > 0) {
+      return coordIds.includes(snapshot.run.id) ? 'include' : 'exclude'
+    }
+    const bounds = fileTimeBounds(f)
+    const fStart = bounds.start ?? f.mtimeMs
+    const fEnd = bounds.end ?? f.mtimeMs
+    if (winStart !== null && effectiveWinEnd !== null) {
+      const overlaps =
+        fEnd <= fStart || effectiveWinEnd <= winStart
+          ? fEnd >= winStart && fStart <= effectiveWinEnd
+          : fEnd > winStart && fStart < effectiveWinEnd
+      return overlaps ? 'include' : 'exclude'
+    }
+    if (winStart !== null) {
+      return fEnd >= winStart ? 'include' : 'exclude'
+    }
+    if (effectiveWinEnd !== null) {
+      return fStart <= effectiveWinEnd ? 'include' : 'exclude'
+    }
+    return 'untimed_eligible'
+  }
+
+  // Resolve coordinator session(s) and handover history for root run node (I-02 / #11)
+  function resolveCreatorSessions(
+    creatorId: string,
+    winStart: number | null,
+    winEnd: number | null
+  ): {
+    files: ParsedSessionFile[]
     linkSource: DispatchNode['linkSource']
     reason: string
     candidateCount: number
@@ -2429,17 +2491,45 @@ export function buildRunGraph(
     const hash = sha256Prefix32(creatorId)
     const agyCands = lookup.byAgyHash.get(hash)
     if (agyCands && agyCands.length > 0) {
+      const effectiveWinEnd = computeEffectiveAgyWinEnd(winStart, winEnd)
+      const dedupedBySid = new Map<string, ParsedSessionFile>()
+      for (const raw of agyCands) {
+        const sid = raw.session.sessionId
+        if (!dedupedBySid.has(sid)) {
+          dedupedBySid.set(sid, lookup.bySessionId.get(sid) ?? raw)
+        }
+      }
+      const matched: ParsedSessionFile[] = []
+      const untimedEligible: ParsedSessionFile[] = []
+      for (const f of dedupedBySid.values()) {
+        const verdict = classifyAgyCreatorCandidate(f, winStart, effectiveWinEnd)
+        if (verdict === 'include') matched.push(f)
+        else if (verdict === 'untimed_eligible') untimedEligible.push(f)
+        else excludedAgyCoordSids.add(f.session.sessionId)
+      }
+      if (matched.length === 0 && untimedEligible.length > 0) {
+        matched.push(pickPrimaryAgyFile(untimedEligible))
+      }
+      if (matched.length === 0) {
+        return {
+          files: [],
+          linkSource: 'none',
+          reason: 'coordinator_creator_unresolved',
+          candidateCount: 0,
+        }
+      }
+      matched.sort(compareAgyCreatorFiles)
       return {
-        file: pickPrimaryAgyFile(agyCands, { startedAt: winStart, endedAt: winEnd }),
+        files: matched,
         linkSource: 'agy_sha256',
         reason: 'coordinator_creator_agy_sha256',
-        candidateCount: agyCands.length,
+        candidateCount: matched.length,
       }
     }
     const direct = lookup.bySessionId.get(creatorId) ?? lookup.byOrcaSessionId.get(creatorId) ?? null
     if (direct) {
       return {
-        file: direct,
+        files: [direct],
         linkSource: 'env_or_meta',
         reason: lookup.bySessionId.has(creatorId)
           ? 'coordinator_creator_session_id'
@@ -2448,7 +2538,7 @@ export function buildRunGraph(
       }
     }
     return {
-      file: null,
+      files: [],
       linkSource: 'none',
       reason: 'coordinator_creator_unresolved',
       candidateCount: 0,
@@ -2542,6 +2632,38 @@ export function buildRunGraph(
       cid,
       cAgent?.paneKey ?? creatorPaneKeyByOrcaId.get(cid) ?? null
     )
+    const agyHashCands = lookup.byAgyHash.get(sha256Prefix32(cid))
+    if (agyHashCands && agyHashCands.length > 0) {
+      const res = resolveCreatorSessions(cid, runWindowStart, runWindowEnd)
+      const filesToAdd = [...res.files]
+      if (paneSid) {
+        const agyHashSids = new Set(agyHashCands.map((f) => f.session.sessionId))
+        if (!agyHashSids.has(paneSid)) {
+          const paneFile = lookup.bySessionId.get(paneSid) ?? null
+          if (paneFile) {
+            const effectiveWinEnd = computeEffectiveAgyWinEnd(runWindowStart, runWindowEnd)
+            const verdict = classifyAgyCreatorCandidate(paneFile, runWindowStart, effectiveWinEnd)
+            if (verdict !== 'exclude') {
+              filesToAdd.push(paneFile)
+              filesToAdd.sort(compareAgyCreatorFiles)
+            } else {
+              excludedAgyCoordSids.add(paneFile.session.sessionId)
+            }
+          }
+        }
+      }
+      for (const f of filesToAdd) {
+        const isPaneHook = Boolean(paneSid && f.session.sessionId === paneSid)
+        addExactCoord({
+          file: f,
+          linkSource: isPaneHook ? 'hook_prompt' : res.linkSource,
+          reason: isPaneHook ? 'coordinator_creator_pane_hook_binding' : res.reason,
+          handle: null,
+          candidateCount: filesToAdd.length,
+        })
+      }
+      continue
+    }
     if (paneSid) {
       const f = lookup.bySessionId.get(paneSid) ?? null
       if (f) {
@@ -2555,10 +2677,10 @@ export function buildRunGraph(
         continue
       }
     }
-    const res = resolveCreatorSession(cid, runNode.startedAt, runNode.endedAt)
-    if (res.file) {
+    const res = resolveCreatorSessions(cid, runWindowStart, runWindowEnd)
+    for (const f of res.files) {
       addExactCoord({
-        file: res.file,
+        file: f,
         linkSource: res.linkSource,
         reason: res.reason,
         handle: null,
@@ -2644,7 +2766,7 @@ export function buildRunGraph(
   if (!coordFile && creatorAgent && creatorWs) {
     const metaCands: Array<{ file: ParsedSessionFile; titleMatch: number; updatedDist: number; startDist: number }> = []
     for (const f of lookup.bySessionId.values()) {
-      if (claimedSessions.has(f.session.sessionId)) continue
+      if (claimedSessions.has(f.session.sessionId) || excludedAgyCoordSids.has(f.session.sessionId)) continue
       if (f.session.parentSessionId) continue
       if (creatorProv && f.provider !== creatorProv) continue
       const cwd = normalizeWorktreePath(f.session.cwd)
