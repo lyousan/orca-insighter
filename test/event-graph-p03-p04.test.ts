@@ -32,6 +32,8 @@ function makeFile(opts: {
   signals?: ParsedSessionFile['session']['signals']
   sessionEvents?: ParsedSessionFile['sessionEvents']
   flowEvents?: ParsedSessionFile['flowEvents']
+  skillCalls?: ParsedSessionFile['skillCalls']
+  mcpCalls?: ParsedSessionFile['mcpCalls']
 }): ParsedSessionFile {
   const provider = opts.provider ?? 'codex'
   const model = provider === 'pi' ? 'model-a' : provider === 'agy' ? 'gemini-3-pro' : 'gpt-5'
@@ -93,6 +95,8 @@ function makeFile(opts: {
     ],
     ...(opts.flowEvents ? { flowEvents: opts.flowEvents } : {}),
     ...(opts.sessionEvents ? { sessionEvents: opts.sessionEvents } : {}),
+    ...(opts.skillCalls ? { skillCalls: opts.skillCalls } : {}),
+    ...(opts.mcpCalls ? { mcpCalls: opts.mcpCalls } : {}),
   }
 }
 
@@ -512,4 +516,220 @@ test('P03: standard diamond Fork -> {A, B} -> Join -> C emits both fork and join
   assert.ok(eg.edges.some((e) => e.from === nodeA.id && e.to === joinNode.id && e.kind === 'join'))
   assert.ok(eg.edges.some((e) => e.from === nodeB.id && e.to === joinNode.id && e.kind === 'join'))
   assert.ok(eg.edges.some((e) => e.from === joinNode.id && e.to === nodeC.id && e.kind === 'dep'))
+})
+
+test('EventGraph card telemetry populates span metrics, handoff agent direction, and omits rolled-up shared-session usage', () => {
+  const t0 = Date.parse('2026-12-30T09:00:00Z')
+  const ws = '/repo/telemetry'
+  const f1 = makeFile({
+    sessionId: 'st_1',
+    provider: 'codex',
+    orcaSessionId: 'ot_1',
+    cwd: ws,
+    agentRole: 'implementer',
+    startMs: t0,
+    endMs: t0 + 60_000,
+    requests: [
+      {
+        requestId: 'st_1:1',
+        provider: 'codex',
+        sessionId: 'st_1',
+        timestamp: t0 + 15_000,
+        model: 'gpt-5',
+        inputTokens: 10_000,
+        outputTokens: 1_000,
+        cacheReadTokens: 40_000,
+        cacheWriteTokens: 0,
+        reasoningTokens: 200,
+        durationMs: 3_000,
+        durationKind: 'reported',
+        contextUsed: 50_000,
+        summary: 'codex:step',
+      },
+      {
+        requestId: 'st_1:2',
+        provider: 'codex',
+        sessionId: 'st_1',
+        timestamp: t0 + 45_000,
+        model: 'gpt-5',
+        inputTokens: 20_000,
+        outputTokens: 500,
+        cacheReadTokens: 30_000,
+        cacheWriteTokens: 0,
+        reasoningTokens: 100,
+        durationMs: 2_000,
+        durationKind: 'reported',
+        contextUsed: 50_000,
+        summary: 'codex:step',
+      },
+    ],
+    signals: { abortedCount: 0, errorCount: 0, toolErrorCount: 2, consecutiveToolErrorMax: 2, compactionCount: 1 },
+    skillCalls: [
+      { name: 'tdd', calls: 3, lastUsedAt: t0 + 20_000 },
+      { name: 'ponytail', calls: 1, lastUsedAt: t0 + 10_000 },
+      { name: 'code-review', calls: 2, lastUsedAt: t0 + 30_000 },
+      { name: 'extra-skill', calls: 1, lastUsedAt: t0 + 5_000 },
+    ],
+    mcpCalls: [
+      { server: 'srv1', tool: 'search', calls: 4, errors: 1, lastUsedAt: t0 + 25_000 },
+      { server: 'srv2', tool: 'read', calls: 2, errors: 0, lastUsedAt: t0 + 35_000 },
+    ],
+  })
+  const f2 = makeFile({
+    sessionId: 'st_2',
+    provider: 'codex',
+    orcaSessionId: 'ot_2',
+    cwd: ws,
+    agentRole: 'reviewer',
+    startMs: t0 + 61_000,
+    endMs: t0 + 90_000,
+  })
+  const snap: RunSnapshot = {
+    run: { id: 'run_tel', objective: 'Telemetry check', created_at: t0, updated_at: t0 + 100_000 },
+    tasks: [
+      { id: 't_1', run_id: 'run_tel', task_title: 'Impl', deps: [], status: 'completed', created_at: t0, completed_at: t0 + 60_000 },
+      { id: 't_1b', run_id: 'run_tel', task_title: 'Follow-up shared', deps: [], status: 'completed', created_at: t0 + 61_000, completed_at: t0 + 70_000 },
+      { id: 't_2', run_id: 'run_tel', task_title: 'Review', deps: [], status: 'completed', created_at: t0 + 61_000, completed_at: t0 + 90_000 },
+    ],
+    workers: [
+      { dispatchId: 'ct_1', taskId: 't_1', runId: 'run_tel', workerState: 'settled', agentTerminalHandle: 'h_t1', projection: { provider: { id: 'codex' }, workspace: { id: ws } } },
+      { dispatchId: 'ct_1b', taskId: 't_1b', runId: 'run_tel', workerState: 'settled', projection: { provider: { id: 'codex' }, workspace: { id: ws } } },
+      { dispatchId: 'ct_2', taskId: 't_2', runId: 'run_tel', workerState: 'settled', agentTerminalHandle: 'h_t2', projection: { provider: { id: 'codex' }, workspace: { id: ws } } },
+    ],
+    dispatchesByTask: new Map([
+      ['t_1', { id: 'ct_1', task_id: 't_1', run_id: 'run_tel', assignee_orca_session_id: 'ot_1', dispatched_at: t0, completed_at: t0 + 60_000 }],
+      ['t_1b', { id: 'ct_1b', task_id: 't_1b', run_id: 'run_tel', assignee_orca_session_id: 'ot_1', follow_up_of_dispatch_id: 'ct_1', dispatched_at: t0 + 61_000, completed_at: t0 + 70_000 }],
+      ['t_2', { id: 'ct_2', task_id: 't_2', run_id: 'run_tel', assignee_orca_session_id: 'ot_2', dispatched_at: t0 + 61_000, completed_at: t0 + 90_000 }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+    inboxAvailable: true,
+    inboxMessages: [
+      { id: 'mt1', run_id: 'run_tel', from_handle: 'h_t1', to_handle: 'h_t2', type: 'message', subject: 'Ready for review', payload: null, read: 1, handled: true, thread_id: null, sequence: 1, created_at: t0 + 62_000, delivered_at: t0 + 62_000, question_status: null, asker_told: null },
+    ],
+  }
+
+  const graph = buildRunGraph(snap, [f1, f2], new RuntimeTracker().snapshot(), 'all', t0 + 100_000)
+  const eg = graph.eventGraph!
+  assertNoUndefined(eg)
+
+  const sp1 = eg.nodes.find((n) => n.kind === 'span' && n.linkedNodeId === 'disp:ct_1')!
+  assert.equal(sp1.branch, 'main')
+  assert.equal(sp1.turnCount, 1)
+  assert.equal(sp1.requestCount, 2)
+  assert.equal(sp1.toolErrorCount, 2)
+  assert.equal(sp1.compactionCount, 1)
+  assert.equal(sp1.inputTokens, 30_000)
+  assert.equal(sp1.cacheReadTokens, 70_000)
+  assert.equal(sp1.cacheWriteTokens, 0)
+  assert.equal(sp1.outputTokens, 1_500)
+  assert.equal(sp1.reasoningTokens, 300)
+  assert.equal(sp1.cacheHitRate, 0.7)
+  assert.ok(typeof sp1.estimatedCostUsd === 'number' && sp1.estimatedCostUsd > 0)
+  assert.equal(sp1.skillsSummary, 'tdd, code-review, extra-skill')
+  assert.equal(sp1.mcpCalls, 6)
+  assert.equal(sp1.mcpErrors, 1)
+
+  const sp1b = eg.nodes.find((n) => n.kind === 'span' && n.linkedNodeId === 'disp:ct_1b')!
+  assert.equal(sp1b.estimatedCostUsd, null)
+  assert.equal(sp1b.cacheHitRate, null)
+  assert.equal(sp1b.requestCount, null)
+  assert.equal(sp1b.inputTokens, null)
+  assert.equal(sp1b.cacheReadTokens, null)
+  assert.equal(sp1b.outputTokens, null)
+
+  const ho = eg.nodes.find((n) => n.kind === 'handoff')!
+  assert.equal(ho.durationMs, 0)
+  assert.ok(ho.agent && ho.agent.includes('→'), `Expected handoff agent direction, got ${ho.agent}`)
+})
+
+test('EventGraph enriches Coordinator hub, routes coordinatorHandle/creator_handle inbox messages, and preserves handoff actionKind & deliveryMs', () => {
+  const t0 = Date.parse('2026-12-30T10:00:00Z')
+  const ws = '/repo/coord-flow'
+  const fCoord = makeFile({
+    sessionId: 'coord_s1',
+    provider: 'codex',
+    orcaSessionId: 'orca_coord',
+    cwd: ws,
+    agentRole: 'coordinator',
+    startMs: t0,
+    endMs: t0 + 90_000,
+    requests: [
+      {
+        requestId: 'coord_s1:1',
+        provider: 'codex',
+        sessionId: 'coord_s1',
+        timestamp: t0 + 5_000,
+        model: 'gpt-5',
+        inputTokens: 4_000,
+        outputTokens: 300,
+        cacheReadTokens: 16_000,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        durationMs: 2_000,
+        durationKind: 'reported',
+        contextUsed: 20_000,
+        summary: 'codex:step',
+      },
+    ],
+  })
+  const fW1 = makeFile({
+    sessionId: 'w_s1',
+    provider: 'pi',
+    orcaSessionId: 'orca_w1',
+    cwd: ws,
+    agentRole: 'implementer',
+    startMs: t0 + 10_000,
+    endMs: t0 + 60_000,
+  })
+  const snap: RunSnapshot = {
+    run: { id: 'run_cf', objective: 'Coord flow test', coordinator_handle: 'term_coord', created_at: t0, updated_at: t0 + 95_000 },
+    tasks: [
+      { id: 't_w1', run_id: 'run_cf', task_title: 'Worker task', deps: [], status: 'completed', created_at: t0 + 10_000, completed_at: t0 + 60_000 },
+    ],
+    workers: [
+      { dispatchId: 'd_w1', taskId: 't_w1', runId: 'run_cf', workerState: 'settled', agentTerminalHandle: 'term_w1', projection: { provider: { id: 'pi' }, workspace: { id: ws } } },
+    ],
+    dispatchesByTask: new Map([
+      ['t_w1', { id: 'd_w1', task_id: 't_w1', run_id: 'run_cf', assignee_orca_session_id: 'orca_w1', creator_orca_session_id: 'orca_coord', creator_handle: 'term_creator_alias', dispatched_at: t0 + 10_000, completed_at: t0 + 60_000 }],
+    ]),
+    workerDetailsByDispatch: new Map(),
+    gates: [],
+    warnings: [],
+    inboxAvailable: true,
+    inboxMessages: [
+      { id: 'mc1', run_id: 'run_cf', from_handle: 'term_creator_alias', to_handle: 'term_w1', type: 'message', subject: 'Kickoff note', payload: null, read: 1, handled: true, thread_id: null, sequence: 1, created_at: t0 + 12_000, delivered_at: t0 + 15_000, question_status: null, asker_told: null },
+      { id: 'mc2', run_id: 'run_cf', from_handle: 'term_w1', to_handle: 'term_coord', type: 'worker_done', payload: { outcome: 'done' }, subject: 'Finished task', read: 1, handled: true, thread_id: null, sequence: 2, created_at: t0 + 58_000, delivered_at: t0 + 60_000, question_status: null, asker_told: null },
+      { id: 'mc3', run_id: 'run_cf', from_handle: 'term_w1', to_handle: 'term_coord', type: 'worker_question', payload: null, subject: 'Quick clarify', read: 1, handled: true, thread_id: null, sequence: 3, created_at: t0 + 25_000, delivered_at: t0 + 26_500, question_status: 'answered', asker_told: true },
+    ],
+  }
+
+  const graph = buildRunGraph(snap, [fCoord, fW1], new RuntimeTracker().snapshot(), 'all', t0 + 100_000)
+  const eg = graph.eventGraph!
+  assertNoUndefined(eg)
+
+  const startNode = eg.nodes.find((n) => n.kind === 'milestone' && n.action === 'start')!
+  assert.equal(startNode.durationMs, 0)
+  assert.equal(startNode.provider, 'codex')
+  assert.equal(startNode.model, 'gpt-5')
+  assert.equal(startNode.agent, 'coordinator')
+  assert.equal(startNode.requestCount, 1)
+  assert.equal(startNode.tokens, 20_300)
+  assert.equal(startNode.cacheHitRate, 0.8)
+  assert.ok(typeof startNode.estimatedCostUsd === 'number' && startNode.estimatedCostUsd > 0)
+
+  const handoffs = eg.nodes.filter((n) => n.kind === 'handoff')
+  assert.equal(handoffs.length, 3, `Expected 3 coordinator <-> worker handoffs, got ${handoffs.length}`)
+  const hoInbox = handoffs.find((h) => h.title === 'Kickoff note')!
+  assert.equal(hoInbox.action, 'inbox')
+  assert.equal(hoInbox.l2Evidence[0].durationMs, 3_000)
+  assert.equal(hoInbox.durationMs, 0)
+  const hoDone = handoffs.find((h) => h.title === 'Finished task')!
+  assert.equal(hoDone.action, 'done')
+  assert.equal(hoDone.l2Evidence[0].level, 'ok')
+  assert.equal(hoDone.l2Evidence[0].durationMs, 2_000)
+  const hoQ = handoffs.find((h) => h.title === 'Quick clarify')!
+  assert.equal(hoQ.action, 'question')
+  assert.equal(hoQ.l2Evidence[0].durationMs, 1_500)
 })

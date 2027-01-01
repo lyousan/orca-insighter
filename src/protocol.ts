@@ -925,6 +925,22 @@ export interface EventNodeDto {
   roundLabel: string | null
   suspiciousFlags: SuspiciousFlag[]
   l2Evidence: EventL2Entry[]
+  estimatedCostUsd?: number | null
+  cacheHitRate?: number | null
+  requestCount?: number | null
+  turnCount?: number | null
+  branch?: string | null
+  toolErrorCount?: number | null
+  compactionCount?: number | null
+  humanGateMs?: number | null
+  inputTokens?: number | null
+  cacheReadTokens?: number | null
+  cacheWriteTokens?: number | null
+  outputTokens?: number | null
+  reasoningTokens?: number | null
+  skillsSummary?: string | null
+  mcpCalls?: number | null
+  mcpErrors?: number | null
 }
 
 export interface EventEdgeDto {

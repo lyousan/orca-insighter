@@ -31,6 +31,7 @@
         --c-agy: #38bdf8;
         --c-pi: #818cf8;
         --c-subagent: #06b6d4;
+        --c-flow: #06b6d4;
         --c-cp: #f97316;
         --lvl-good: #10b981;
         --lvl-warn: #f59e0b;
@@ -74,6 +75,7 @@
         --c-agy: #0284c7;
         --c-pi: #4f46e5;
         --c-subagent: #0891b2;
+        --c-flow: #0891b2;
         --c-cp: #ea580c;
         --lvl-good: #059669;
         --lvl-warn: #d97706;
@@ -1581,6 +1583,7 @@
         background: var(--subtle);
       }
       .evg-lens-dot.cp { background: var(--c-cp); }
+      .evg-lens-dot.flow { background: var(--c-flow); }
       .evg-lens-dot.err { background: var(--lvl-err); }
       .evg-lens-dot.wait { background: var(--c-wait); }
       .evg-lens-meta {
@@ -1590,6 +1593,8 @@
         line-height: 1;
       }
       .evg-lens-btn.active[data-evg-lens="all"] { border-color: color-mix(in srgb, var(--accent) 42%, transparent); background: var(--accent-soft); color: var(--fg); font-weight: 600; }
+      .evg-lens-btn.active[data-evg-lens="flow"] { border-color: color-mix(in srgb, var(--c-flow) 48%, transparent); background: color-mix(in srgb, var(--c-flow) 13%, transparent); color: var(--c-flow); font-weight: 600; }
+      .evg-lens-btn.active[data-evg-lens="flow"] .evg-lens-meta { color: color-mix(in srgb, var(--c-flow) 82%, var(--fg)); }
       .evg-lens-btn.active[data-evg-lens="critical"] { border-color: color-mix(in srgb, var(--c-cp) 45%, transparent); background: color-mix(in srgb, var(--c-cp) 13%, transparent); color: var(--c-cp); font-weight: 600; }
       .evg-lens-btn.active[data-evg-lens="critical"] .evg-lens-meta { color: color-mix(in srgb, var(--c-cp) 82%, var(--fg)); }
       .evg-lens-btn.active[data-evg-lens="suspicious"] { border-color: color-mix(in srgb, var(--lvl-err) 45%, transparent); background: color-mix(in srgb, var(--lvl-err) 12%, transparent); color: var(--lvl-err); font-weight: 600; }
@@ -1743,7 +1748,8 @@
         gap: calc(3px * var(--bz, 1));
       }
       .branch-node.evg-node.has-split { padding-bottom: calc(9px * var(--bz, 1)); }
-      .branch-node.evg-node .branch-node-top { flex: 0 0 auto; }
+      .branch-node.evg-node .branch-node-top { flex: 0 0 auto; justify-content: space-between; }
+      .evg-node-top-right { display: inline-flex; align-items: center; gap: calc(4px * var(--bz, 1)); flex: 0 0 auto; min-width: 0; }
       .branch-node.evg-node .branch-node-title {
         display: -webkit-box;
         -webkit-line-clamp: 2;
@@ -1759,10 +1765,59 @@
         white-space: nowrap;
         text-overflow: ellipsis;
       }
-      .branch-node.evg-node .branch-node-action { flex: 0 0 auto; }
-      .branch-node.evg-node .branch-node-bot { margin-top: auto; flex: 0 0 auto; }
-      .evg-node-agent { display: inline-flex; align-items: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .branch-node.evg-node .agent-tag { max-width: calc(136px * var(--bz, 1)); }
+      .evg-node-sub {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: calc(6px * var(--bz, 1));
+        min-width: 0;
+        flex: 0 0 auto;
+      }
+      .branch-node.evg-node .branch-node-action { flex: 1 1 auto; min-width: 0; }
+      .evg-node-branch {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: calc(8px * var(--bz, 1));
+        color: var(--subtle);
+        max-width: 44%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        flex: 0 1 auto;
+      }
+      .evg-node-pills {
+        display: flex;
+        align-items: center;
+        gap: calc(3.5px * var(--bz, 1));
+        min-width: 0;
+        overflow: hidden;
+        flex: 0 0 auto;
+        min-height: calc(14px * var(--bz, 1));
+      }
+      .evg-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 0 calc(4px * var(--bz, 1));
+        border-radius: calc(3px * var(--bz, 1));
+        font-size: calc(7.8px * var(--bz, 1));
+        font-weight: 600;
+        line-height: calc(13px * var(--bz, 1));
+        border: calc(1px * var(--bz, 1)) solid var(--border);
+        background: color-mix(in srgb, var(--fg) 5%, transparent);
+        color: var(--muted);
+        white-space: nowrap;
+        flex: 0 0 auto;
+      }
+      .evg-pill.good { color: var(--lvl-good); border-color: color-mix(in srgb, var(--lvl-good) 38%, transparent); background: color-mix(in srgb, var(--lvl-good) 10%, transparent); }
+      .evg-pill.warn { color: var(--lvl-warn); border-color: color-mix(in srgb, var(--lvl-warn) 42%, transparent); background: color-mix(in srgb, var(--lvl-warn) 11%, transparent); }
+      .evg-pill.err { color: var(--lvl-err); border-color: color-mix(in srgb, var(--lvl-err) 45%, transparent); background: color-mix(in srgb, var(--lvl-err) 12%, transparent); }
+      .evg-pill.wait { color: var(--c-wait); border-color: color-mix(in srgb, var(--c-wait) 42%, transparent); background: color-mix(in srgb, var(--c-wait) 11%, transparent); }
+      .evg-pill.cp { color: var(--c-cp); border-color: color-mix(in srgb, var(--c-cp) 42%, transparent); background: color-mix(in srgb, var(--c-cp) 11%, transparent); }
+      .evg-pill.subtle { color: var(--subtle); background: transparent; }
+      .branch-node.evg-node .branch-node-bot { margin-top: auto; flex: 0 0 auto; gap: calc(4px * var(--bz, 1)); }
+      .evg-node-agent { display: inline-flex; align-items: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; }
+      .branch-node.evg-node .agent-tag { max-width: calc(114px * var(--bz, 1)); }
+      .branch-node.evg-node .branch-node-metrics { gap: calc(3px * var(--bz, 1)); font-size: calc(8.1px * var(--bz, 1)); flex: 0 0 auto; }
+      .evg-cost { color: var(--fg); font-weight: 600; }
       .branch-node.evg-node.is-gate {
         border-style: dashed;
         border-color: color-mix(in srgb, var(--c-wait) 72%, transparent);
@@ -1777,10 +1832,95 @@
         );
       }
       .branch-node.evg-node.is-err { border-color: color-mix(in srgb, var(--lvl-err) 62%, var(--border-strong)); border-left-color: var(--lvl-err); background: color-mix(in srgb, var(--lvl-err) 7%, var(--surface-elev)); }
+      .branch-node.evg-node.is-coord {
+        border-top: calc(2.5px * var(--bz, 1)) solid var(--accent);
+        border-color: color-mix(in srgb, var(--accent) 52%, var(--border-strong));
+        border-left-color: var(--accent);
+        background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 12%, var(--surface-elev)) 0%, var(--surface-elev) 60%);
+        box-shadow: 0 calc(2px * var(--bz, 1)) calc(10px * var(--bz, 1)) color-mix(in srgb, var(--accent) 16%, transparent);
+      }
+      .evg-coord-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: calc(2px * var(--bz, 1));
+        padding: 0 calc(4.5px * var(--bz, 1));
+        border-radius: calc(3px * var(--bz, 1));
+        font-size: calc(8px * var(--bz, 1));
+        font-weight: 700;
+        line-height: calc(13.5px * var(--bz, 1));
+        color: var(--accent);
+        border: calc(1px * var(--bz, 1)) solid color-mix(in srgb, var(--accent) 45%, transparent);
+        background: color-mix(in srgb, var(--accent) 14%, transparent);
+        white-space: nowrap;
+        flex: 0 0 auto;
+      }
+      .branch-node.evg-node.is-handoff {
+        border-radius: calc(11px * var(--bz, 1));
+        border-style: dashed;
+        border-color: color-mix(in srgb, var(--c-flow) 62%, var(--border-strong));
+        border-left-style: solid;
+        border-left-color: var(--c-flow);
+        background: color-mix(in srgb, var(--c-flow) 7%, var(--surface-elev));
+      }
+      .branch-node.evg-node.is-handoff.is-handoff-done {
+        border-color: color-mix(in srgb, var(--lvl-good) 58%, var(--border-strong));
+        border-left-color: var(--lvl-good);
+        background: color-mix(in srgb, var(--lvl-good) 6%, var(--surface-elev));
+      }
+      .evg-handoff-route {
+        display: flex;
+        align-items: center;
+        gap: calc(4px * var(--bz, 1));
+        padding: calc(1.5px * var(--bz, 1)) calc(5px * var(--bz, 1));
+        border-radius: calc(4px * var(--bz, 1));
+        background: color-mix(in srgb, var(--c-flow) 10%, transparent);
+        color: var(--fg);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: calc(8.4px * var(--bz, 1));
+        font-weight: 600;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        flex: 0 0 auto;
+      }
+      .branch-node.evg-node.is-handoff-done .evg-handoff-route {
+        background: color-mix(in srgb, var(--lvl-good) 10%, transparent);
+      }
       .branch-node.evg-node.is-cp-lit { border-color: var(--c-cp); border-left-color: var(--c-cp); box-shadow: 0 0 0 calc(2px * var(--bz, 1)) color-mix(in srgb, var(--c-cp) 38%, transparent); }
       .branch-node.evg-node.is-susp-lit { border-color: var(--lvl-err); border-left-color: var(--lvl-err); box-shadow: 0 0 0 calc(2px * var(--bz, 1)) color-mix(in srgb, var(--lvl-err) 34%, transparent); }
       .branch-node.evg-node.is-wait-lit { border-color: var(--c-wait); border-left-color: var(--c-wait); box-shadow: 0 0 0 calc(2px * var(--bz, 1)) color-mix(in srgb, var(--c-wait) 34%, transparent); }
+      .branch-node.evg-node.is-rel-up { box-shadow: 0 0 0 calc(1.8px * var(--bz, 1)) color-mix(in srgb, var(--accent) 55%, transparent); }
+      .branch-node.evg-node.is-rel-down { box-shadow: 0 0 0 calc(1.8px * var(--bz, 1)) color-mix(in srgb, var(--c-flow) 65%, transparent); }
       .branch-node.evg-node.is-dim { opacity: 0.18; }
+      .branch-node.evg-node.is-hover-dim { opacity: 0.22; }
+      .branch-node.evg-node { transition: opacity 120ms ease, box-shadow 120ms ease, border-color 120ms ease; }
+      .evg-edge-group { transition: opacity 120ms ease; }
+      .evg-edge-group.is-edge-dim { opacity: 0.12 !important; }
+      .evg-edge-group.is-edge-lit { opacity: 1 !important; }
+      .evg-edge-group.is-edge-lit .evg-edge-path { stroke-width: 2.6; }
+      .evg-edge-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; pointer-events: stroke; }
+      .evg-edge-tip {
+        position: absolute;
+        z-index: 18;
+        pointer-events: none;
+        max-width: 268px;
+        padding: 6px 9px;
+        border-radius: 7px;
+        border: 1px solid var(--border-strong);
+        background: var(--surface-elev);
+        color: var(--fg);
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+        font-size: 10.5px;
+        line-height: 1.38;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+      .evg-edge-tip.hidden { display: none; }
+      .evg-edge-tip-head { display: flex; align-items: center; gap: 5px; font-weight: 700; }
+      .evg-edge-tip-route { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9.5px; color: var(--muted); word-break: break-word; }
+      .evg-edge-tip-label { color: var(--fg); word-break: break-word; }
+      .evg-edge-tip-hint { font-size: 9px; color: var(--subtle); }
       .evg-node-ts { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: calc(8.2px * var(--bz, 1)); color: var(--subtle); white-space: nowrap; flex: 0 0 auto; }
       .evg-chip { display: inline-flex; align-items: center; padding: 0 calc(3.5px * var(--bz, 1)); border-radius: calc(3px * var(--bz, 1)); font-size: calc(8px * var(--bz, 1)); font-weight: 600; line-height: calc(13px * var(--bz, 1)); border: calc(1px * var(--bz, 1)) solid var(--border); background: color-mix(in srgb, var(--fg) 7%, transparent); color: var(--fg); white-space: nowrap; flex: 0 0 auto; }
       .evg-chip.crit { color: var(--lvl-err); border-color: color-mix(in srgb, var(--lvl-err) 45%, transparent); background: color-mix(in srgb, var(--lvl-err) 13%, transparent); }
@@ -1797,8 +1937,16 @@
       .evg-edge-pill.is-warn { border-style: dashed; border-color: color-mix(in srgb, var(--lvl-warn) 74%, transparent); color: var(--lvl-warn); background: color-mix(in srgb, var(--lvl-warn) 10%, var(--bg)); }
       .evg-edge-pill.is-good { border-color: color-mix(in srgb, var(--lvl-good) 58%, transparent); color: var(--lvl-good); background: color-mix(in srgb, var(--lvl-good) 10%, var(--bg)); }
       .evg-edge-pill.is-sub { border-color: color-mix(in srgb, var(--c-subagent) 62%, transparent); color: var(--c-subagent); background: color-mix(in srgb, var(--c-subagent) 10%, var(--bg)); }
+      .evg-edge-pill.is-flow { border-color: color-mix(in srgb, var(--c-flow) 62%, transparent); color: var(--c-flow); background: color-mix(in srgb, var(--c-flow) 10%, var(--bg)); }
       .evg-edge-pill.is-dim { opacity: 0.16; }
+      .evg-edge-pill.is-hover-dim { opacity: 0.16; }
+      .evg-leg-item { display: inline-flex; align-items: center; gap: 2px; cursor: pointer; padding: 1px 4px; border-radius: 4px; border: 1px solid transparent; transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease; }
+      .evg-leg-item:hover { background: var(--surface-hover); }
+      .evg-leg-item.active { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 42%, transparent); color: var(--fg); font-weight: 600; }
       .evg-leg-line { display: inline-block; width: 14px; height: 0; vertical-align: middle; margin-right: 3px; border-top: 2px solid var(--muted); }
+      .evg-leg-line.ctrl { border-top-color: color-mix(in srgb, var(--accent) 65%, var(--border-strong)); }
+      .evg-leg-line.flow { border-top-color: var(--c-flow); }
+      .evg-leg-line.sub { border-top-color: var(--c-subagent); }
       .evg-leg-line.dash { border-top-style: dashed; border-top-color: var(--lvl-warn); }
       .evg-leg-line.cycle { border-top-color: var(--lvl-err); }
       .evg-leg-line.cp { border-top-color: var(--c-cp); }
@@ -2770,10 +2918,12 @@
               <div id="flow-tl-pane" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
                 <div id="tl-container"></div>
                 <div id="tl-evg-legend" class="tl-legend hidden">
-                  <span><i class="evg-leg-line"></i><span data-i18n="evgLegCausal">强因果（实线）</span></span>
-                  <span><i class="evg-leg-line dash"></i><span data-i18n="evgLegInferred">推断（虚线）</span></span>
-                  <span><i class="evg-leg-line cycle"></i><span data-i18n="evgLegCycle">循环/自环</span></span>
-                  <span><i class="evg-leg-line cp"></i><span data-i18n="evgLegCp">关键路径</span></span>
+                  <span class="evg-leg-item" data-evg-leg="ctrl" role="button" tabindex="0"><i class="evg-leg-line ctrl"></i><span data-i18n="evgLegDep">派工/依赖</span></span>
+                  <span class="evg-leg-item" data-evg-leg="flow" role="button" tabindex="0"><i class="evg-leg-line flow"></i><span data-i18n="evgLegFlow">消息流转</span></span>
+                  <span class="evg-leg-item" data-evg-leg="sub" role="button" tabindex="0"><i class="evg-leg-line sub"></i><span data-i18n="evgLegSubagent">子代理派生</span></span>
+                  <span class="evg-leg-item" data-evg-leg="cycle" role="button" tabindex="0"><i class="evg-leg-line cycle"></i><span data-i18n="evgLegCycle">循环/自环</span></span>
+                  <span class="evg-leg-item" data-evg-leg="cp" role="button" tabindex="0"><i class="evg-leg-line cp"></i><span data-i18n="evgLegCp">关键路径</span></span>
+                  <span class="evg-leg-item" data-evg-leg="inferred" role="button" tabindex="0"><i class="evg-leg-line dash"></i><span data-i18n="evgLegInferred">推断（虚线）</span></span>
                   <span style="margin-left:auto;" data-i18n="evgLegHint">拖动 / 双指滑动平移 · 捏合 / Ctrl+滚轮缩放 · 点击节点下钻 L2</span>
                 </div>
                 <div id="tl-gantt-legend" class="tl-legend hidden">
@@ -3238,9 +3388,18 @@
           evgLoopUnrolled: '↘ 线性展开',
           evgAxisTitle: '时间',
           evgLensAll: '全部',
+          evgLensFlow: '流转与协调',
           evgLensCritical: '关键路径',
           evgLensSuspicious: '可疑与循环',
           evgLensWait: '阻塞与等待',
+          evgCoordBadge: '◈ 协调者',
+          evgCoordRelay: '接力×{count}',
+          evgCoordJump: '◈ 协调者',
+          evgCoordJumpTitle: '聚焦协调者并高亮调度链路',
+          evgHandoffDone: '✓ 回报完成',
+          evgHandoffQuestion: '? 提问',
+          evgHandoffInbox: '✉ 消息',
+          evgHandoffTransfer: '⇄ 交接',
           evgJumpLabel: '快捷定位',
           evgCpInferredNote: '关键路径含启发式推断衔接（虚线），耗时占比仅供参考',
           evgCoverageV6Note: '部分会话来自旧版 v6 归档，已按聚合指标平滑降级展示',
@@ -3256,14 +3415,62 @@
           evgChipEnd: '结束',
           evgChipFork: '分叉',
           evgChipJoin: '汇合',
+          evgChipCp: 'CP',
+          evgChipRetry: '重试',
+          evgChipFollowUp: '跟进',
+          evgChipSubagent: '子代理',
+          evgChipPreflight: '预检失败',
+          evgChipOpen: '阻塞中',
+          evgChipHandoff: '流转',
+          evgChipErrPulse: '连错',
+          evgPillCtx: 'Ctx {pct}%',
+          evgPillCache: '缓存 {pct}%',
+          evgPillCompaction: '压缩×{count}',
+          evgPillToolErr: '工具错×{count}',
+          evgPillCacheCliff: '缓存断崖',
+          evgPillRework: '返修',
+          evgPillShared: '共享会话已合并',
+          evgPillUnlinked: '未关联',
+          evgReqShort: '{count}次',
+          evgMilestoneTasks: '{count} 任务',
+          evgMilestoneSubs: '{count} 子代理',
+          evgMilestoneIssues: '{count} 异常',
+          evgJoinSkew: '尾差 {dur}',
+          evgForkBranches: '{count} 路并行',
           evgDrawerContext: '上下文',
           evgDrawerAction: '动作',
+          evgDrawerEndedAt: '结束时间',
+          evgDrawerCost: '预估费用',
+          evgDrawerCacheHit: '缓存命中',
+          evgDrawerTokBreak: 'Token 构成',
+          evgDrawerBranch: 'Git 分支',
+          evgDrawerSkills: 'Skills',
+          evgDrawerMcp: 'MCP 调用',
+          evgDrawerSignals: '异常信号',
+          evgDrawerHumanGate: '人工等待',
+          evgDrawerFailure: '失败摘要',
+          evgDrawerTurns: '轮次',
           evgRegionExpand: '线性展开 ↘',
           evgRegionCollapse: '收起循环 ↻',
           evgLegCausal: '强因果（实线）',
           evgLegInferred: '推断（虚线）',
           evgLegCycle: '循环/自环',
           evgLegCp: '关键路径',
+          evgLegFlow: '消息流转',
+          evgLegSubagent: '子代理派生',
+          evgLegDep: '派工/依赖',
+          evgEdgeFork: '并行派发',
+          evgEdgeJoin: '并行汇合',
+          evgEdgeDep: '任务依赖',
+          evgEdgeSubagent: '子代理派生',
+          evgEdgeInbox: '消息/流转',
+          evgEdgeFollowUp: '返修/跟进',
+          evgEdgeRetry: '重试',
+          evgEdgeSelfLoop: '工具连错自环',
+          evgEdgeCycle: '跨代理返修环',
+          evgEdgeHeuristic: '启发式衔接',
+          evgEdgeClickHint: '点击定位目标节点',
+          evgEdgeBypass: '提前流转（旁路）',
           evgLegHint: '拖动 / 双指滑动平移 · 捏合 / Ctrl+滚轮缩放 · 点击节点下钻 L2',
           evgEmptyFallback: '当前运行快照缺少细粒度事件图数据，可切换至甘特图查看。',
           evgSwitchToGantt: '切换甘特图',
@@ -3911,9 +4118,18 @@
           evgLoopUnrolled: '↘ Unrolled',
           evgAxisTitle: 'Time',
           evgLensAll: 'All',
+          evgLensFlow: 'Flow & Coord',
           evgLensCritical: 'Critical Path',
           evgLensSuspicious: 'Issues & Loops',
           evgLensWait: 'Wait & Blocked',
+          evgCoordBadge: '◈ Coordinator',
+          evgCoordRelay: 'Relay ×{count}',
+          evgCoordJump: '◈ Coordinator',
+          evgCoordJumpTitle: 'Focus coordinator and highlight orchestration flow',
+          evgHandoffDone: '✓ Done report',
+          evgHandoffQuestion: '? Question',
+          evgHandoffInbox: '✉ Inbox',
+          evgHandoffTransfer: '⇄ Handoff',
           evgJumpLabel: 'Jump to',
           evgCpInferredNote: 'Critical path includes heuristic inferred segments (dashed)',
           evgCoverageV6Note: 'Some sessions use legacy v6 archives; shown with aggregate fallback',
@@ -3929,14 +4145,62 @@
           evgChipEnd: 'End',
           evgChipFork: 'Fork',
           evgChipJoin: 'Join',
+          evgChipCp: 'CP',
+          evgChipRetry: 'Retry',
+          evgChipFollowUp: 'Follow-up',
+          evgChipSubagent: 'Subagent',
+          evgChipPreflight: 'Preflight fail',
+          evgChipOpen: 'Open',
+          evgChipHandoff: 'Handoff',
+          evgChipErrPulse: 'Err streak',
+          evgPillCtx: 'Ctx {pct}%',
+          evgPillCache: 'Cache {pct}%',
+          evgPillCompaction: 'Compact ×{count}',
+          evgPillToolErr: 'Tool err ×{count}',
+          evgPillCacheCliff: 'Cache cliff',
+          evgPillRework: 'Rework',
+          evgPillShared: 'Shared session',
+          evgPillUnlinked: 'Unlinked',
+          evgReqShort: '{count} req',
+          evgMilestoneTasks: '{count} tasks',
+          evgMilestoneSubs: '{count} subagents',
+          evgMilestoneIssues: '{count} issues',
+          evgJoinSkew: 'Skew {dur}',
+          evgForkBranches: '{count} parallel',
           evgDrawerContext: 'Context',
           evgDrawerAction: 'Action',
+          evgDrawerEndedAt: 'Ended at',
+          evgDrawerCost: 'Est. cost',
+          evgDrawerCacheHit: 'Cache hit',
+          evgDrawerTokBreak: 'Token split',
+          evgDrawerBranch: 'Git branch',
+          evgDrawerSkills: 'Skills',
+          evgDrawerMcp: 'MCP calls',
+          evgDrawerSignals: 'Signals',
+          evgDrawerHumanGate: 'Human gate',
+          evgDrawerFailure: 'Failure',
+          evgDrawerTurns: 'Turns',
           evgRegionExpand: 'Unroll ↘',
           evgRegionCollapse: 'Cycle ↻',
           evgLegCausal: 'Causal (solid)',
           evgLegInferred: 'Inferred (dashed)',
           evgLegCycle: 'Cycle / self-loop',
           evgLegCp: 'Critical path',
+          evgLegFlow: 'Flow / Inbox',
+          evgLegSubagent: 'Subagent',
+          evgLegDep: 'Dispatch / Dep',
+          evgEdgeFork: 'Parallel fork',
+          evgEdgeJoin: 'Parallel join',
+          evgEdgeDep: 'Task dependency',
+          evgEdgeSubagent: 'Subagent spawn',
+          evgEdgeInbox: 'Message / Handoff',
+          evgEdgeFollowUp: 'Follow-up rework',
+          evgEdgeRetry: 'Retry',
+          evgEdgeSelfLoop: 'Error streak loop',
+          evgEdgeCycle: 'Cross-agent rework cycle',
+          evgEdgeHeuristic: 'Heuristic link',
+          evgEdgeClickHint: 'Click to focus target node',
+          evgEdgeBypass: 'Early-exit bypass',
           evgLegHint: 'Drag / scroll to pan · Pinch / Ctrl+wheel zoom · Click for L2 evidence',
           evgEmptyFallback: 'Event graph data unavailable for this snapshot. Switch to Gantt view.',
           evgSwitchToGantt: 'Open Gantt',
@@ -10265,13 +10529,13 @@
       }
 
       const NODE_SIZES                                                  = {
-        milestone: { w: 248, h: 88 },
-        fork: { w: 204, h: 74 },
-        join: { w: 204, h: 74 },
-        wait_gap: { w: 260, h: 104 },
-        span: { w: 244, h: 106 },
-        error_pulse: { w: 236, h: 102 },
-        handoff: { w: 236, h: 102 },
+        milestone: { w: 268, h: 118 },
+        fork: { w: 224, h: 86 },
+        join: { w: 224, h: 86 },
+        wait_gap: { w: 268, h: 118 },
+        span: { w: 268, h: 136 },
+        error_pulse: { w: 252, h: 112 },
+        handoff: { w: 252, h: 112 },
       }
 
       const LEFT_GUTTER = 36
@@ -10430,6 +10694,22 @@
           inCriticalPath: Boolean(override?.inCriticalPath ?? cpNodeSet.has(n.id)),
           hasSuspicious: Boolean(override?.hasSuspicious ?? (hasSusp || n.kind === 'error_pulse')),
           hasWait: Boolean(override?.hasWait ?? hasWait),
+          estimatedCostUsd: override?.estimatedCostUsd !== undefined ? override.estimatedCostUsd : (n.estimatedCostUsd ?? null),
+          cacheHitRate: override?.cacheHitRate !== undefined ? override.cacheHitRate : (n.cacheHitRate ?? null),
+          requestCount: override?.requestCount !== undefined ? override.requestCount : (n.requestCount ?? null),
+          turnCount: override?.turnCount !== undefined ? override.turnCount : (n.turnCount ?? null),
+          branch: override?.branch !== undefined ? override.branch : (n.branch ?? null),
+          toolErrorCount: override?.toolErrorCount !== undefined ? override.toolErrorCount : (n.toolErrorCount ?? null),
+          compactionCount: override?.compactionCount !== undefined ? override.compactionCount : (n.compactionCount ?? null),
+          humanGateMs: override?.humanGateMs !== undefined ? override.humanGateMs : (n.humanGateMs ?? null),
+          inputTokens: override?.inputTokens !== undefined ? override.inputTokens : (n.inputTokens ?? null),
+          cacheReadTokens: override?.cacheReadTokens !== undefined ? override.cacheReadTokens : (n.cacheReadTokens ?? null),
+          cacheWriteTokens: override?.cacheWriteTokens !== undefined ? override.cacheWriteTokens : (n.cacheWriteTokens ?? null),
+          outputTokens: override?.outputTokens !== undefined ? override.outputTokens : (n.outputTokens ?? null),
+          reasoningTokens: override?.reasoningTokens !== undefined ? override.reasoningTokens : (n.reasoningTokens ?? null),
+          skillsSummary: override?.skillsSummary !== undefined ? override.skillsSummary : (n.skillsSummary ?? null),
+          mcpCalls: override?.mcpCalls !== undefined ? override.mcpCalls : (n.mcpCalls ?? null),
+          mcpErrors: override?.mcpErrors !== undefined ? override.mcpErrors : (n.mcpErrors ?? null),
         }
       }
 
@@ -10743,6 +11023,36 @@
                 let maxCtx                = null
                 let anyInf = false
                 let anyCp = false
+                let costSum = 0
+                let hasCost = false
+                let reqSum = 0
+                let hasReq = false
+                let turnSum = 0
+                let hasTurn = false
+                let toolErrSum = 0
+                let hasToolErr = false
+                let compSum = 0
+                let hasComp = false
+                let gateSum = 0
+                let hasGate = false
+                let inSum = 0
+                let hasIn = false
+                let crSum = 0
+                let hasCr = false
+                let cwSum = 0
+                let hasCw = false
+                let outSum = 0
+                let hasOut = false
+                let reasSum = 0
+                let hasReas = false
+                let mcpCallSum = 0
+                let hasMcpCall = false
+                let mcpErrSum = 0
+                let hasMcpErr = false
+                let cacheSum = 0
+                let cacheCnt = 0
+                let firstBranch = null
+                const skillSet = []
                 const flags                   = []
                 const l2Lists                   = []
                 for (let j = 0; j < grp.length; j++) {
@@ -10760,11 +11070,40 @@
                   if (typeof m.contextPct === 'number' && (maxCtx === null || m.contextPct > maxCtx)) {
                     maxCtx = m.contextPct
                   }
+                  if (typeof m.estimatedCostUsd === 'number') { costSum += m.estimatedCostUsd; hasCost = true }
+                  if (typeof m.requestCount === 'number') { reqSum += m.requestCount; hasReq = true }
+                  if (typeof m.turnCount === 'number') { turnSum += m.turnCount; hasTurn = true }
+                  if (typeof m.toolErrorCount === 'number') { toolErrSum += m.toolErrorCount; hasToolErr = true }
+                  if (typeof m.compactionCount === 'number') { compSum += m.compactionCount; hasComp = true }
+                  if (typeof m.humanGateMs === 'number') { gateSum += m.humanGateMs; hasGate = true }
+                  if (typeof m.inputTokens === 'number') { inSum += m.inputTokens; hasIn = true }
+                  if (typeof m.cacheReadTokens === 'number') { crSum += m.cacheReadTokens; hasCr = true }
+                  if (typeof m.cacheWriteTokens === 'number') { cwSum += m.cacheWriteTokens; hasCw = true }
+                  if (typeof m.outputTokens === 'number') { outSum += m.outputTokens; hasOut = true }
+                  if (typeof m.reasoningTokens === 'number') { reasSum += m.reasoningTokens; hasReas = true }
+                  if (typeof m.mcpCalls === 'number') { mcpCallSum += m.mcpCalls; hasMcpCall = true }
+                  if (typeof m.mcpErrors === 'number') { mcpErrSum += m.mcpErrors; hasMcpErr = true }
+                  if (typeof m.cacheHitRate === 'number') { cacheSum += m.cacheHitRate; cacheCnt++ }
+                  if (!firstBranch && m.branch) firstBranch = m.branch
+                  if (m.skillsSummary) {
+                    const parts = m.skillsSummary.split(',')
+                    for (let k = 0; k < parts.length; k++) {
+                      const sk = parts[k].trim()
+                      if (sk && skillSet.indexOf(sk) < 0 && skillSet.length < 3) skillSet.push(sk)
+                    }
+                  }
                   if (m.confidence === 'inferred') anyInf = true
                   if (cpNodeSet.has(m.id)) anyCp = true
                   flags.push(...m.suspiciousFlags)
                   l2Lists.push(m.l2Evidence)
                 }
+                const cacheDenom = inSum + crSum + cwSum
+                const aggCacheHitRate =
+                  cacheDenom > 0
+                    ? Math.round((crSum / cacheDenom) * 1000) / 1000
+                    : cacheCnt > 0
+                      ? Math.round((cacheSum / cacheCnt) * 1000) / 1000
+                      : null
                 return toLayoutNode(first, cpNodeSet, {
                   id: aggId,
                   primaryNodeId: first.id,
@@ -10784,6 +11123,22 @@
                   l2Evidence: mergeL2(l2Lists),
                   inCriticalPath: anyCp,
                   hasSuspicious: true,
+                  estimatedCostUsd: hasCost ? Math.round(costSum * 1_000_000) / 1_000_000 : null,
+                  cacheHitRate: aggCacheHitRate,
+                  requestCount: hasReq ? reqSum : null,
+                  turnCount: hasTurn ? turnSum : null,
+                  branch: firstBranch,
+                  toolErrorCount: hasToolErr ? toolErrSum : null,
+                  compactionCount: hasComp ? compSum : null,
+                  humanGateMs: hasGate ? gateSum : null,
+                  inputTokens: hasIn ? inSum : null,
+                  cacheReadTokens: hasCr ? crSum : null,
+                  cacheWriteTokens: hasCw ? cwSum : null,
+                  outputTokens: hasOut ? outSum : null,
+                  reasoningTokens: hasReas ? reasSum : null,
+                  skillsSummary: skillSet.length > 0 ? skillSet.join(', ') : null,
+                  mcpCalls: hasMcpCall ? mcpCallSum : null,
+                  mcpErrors: hasMcpErr ? mcpErrSum : null,
                 })
               }
 
@@ -12000,10 +12355,187 @@
       function evgNodeMatchesLens(n, lens) {
         if (!n) return false
         if (lens === 'all') return true
+        if (lens === 'flow') return Boolean(n._evgIsFlow)
         if (lens === 'critical') return Boolean(n.inCriticalPath)
         if (lens === 'suspicious') return Boolean(n.hasSuspicious || n.hasSelfLoop || n.loopId)
         if (lens === 'wait') return Boolean(n.hasWait)
         return true
+      }
+
+      function classifyEvgEdge(e, fn, tn) {
+        if (e.strength === 'inferred') {
+          return {
+            category: 'inferred',
+            strokeKey: 'warn',
+            labelKey: e.kind === 'inbox' ? 'evgEdgeInbox' : e.kind === 'follow_up' ? 'evgEdgeFollowUp' : e.kind === 'retry' ? 'evgEdgeRetry' : 'evgEdgeHeuristic',
+            dash: '5 4',
+            animated: false,
+          }
+        }
+        if (e.isSelfLoop) {
+          return { category: 'cycle', strokeKey: 'crit', labelKey: 'evgEdgeSelfLoop', dash: '', animated: true }
+        }
+        if (e.isCycle) {
+          return { category: 'cycle', strokeKey: 'crit', labelKey: 'evgEdgeCycle', dash: '', animated: true }
+        }
+        if (e.kind === 'retry') {
+          return { category: 'cycle', strokeKey: 'crit', labelKey: 'evgEdgeRetry', dash: '', animated: true }
+        }
+        if (e.kind === 'follow_up') {
+          return { category: 'cycle', strokeKey: 'crit', labelKey: 'evgEdgeFollowUp', dash: '', animated: true }
+        }
+        if (e.kind === 'inbox' || (fn && fn.kind === 'handoff') || (tn && tn.kind === 'handoff')) {
+          return { category: 'flow', strokeKey: 'flow', labelKey: 'evgEdgeInbox', dash: '', animated: true }
+        }
+        if (e.isBypass) {
+          return { category: 'sub', strokeKey: 'sub', labelKey: 'evgEdgeBypass', dash: '', animated: false }
+        }
+        if (e.label === 'subagent' || (tn && tn.linkedNodeId && String(tn.linkedNodeId).startsWith('sub:'))) {
+          return { category: 'sub', strokeKey: 'sub', labelKey: 'evgEdgeSubagent', dash: '', animated: false }
+        }
+        if (e.kind === 'fork') {
+          return { category: 'ctrl', strokeKey: 'ctrl', labelKey: 'evgEdgeFork', dash: '', animated: false }
+        }
+        if (e.kind === 'join') {
+          return { category: 'ctrl', strokeKey: 'ctrl', labelKey: 'evgEdgeJoin', dash: '', animated: false }
+        }
+        return { category: 'ctrl', strokeKey: 'ctrl', labelKey: 'evgEdgeDep', dash: '', animated: false }
+      }
+
+      function applyEvgHighlight() {
+        const ctx = evgViewCtx
+        if (!ctx) return
+        const { nodes, edgeRefs, pillRefs, legendLock, legendHover, hoverEdgeId, hoverNodeId } = ctx
+        const legFilter = legendHover || legendLock || null
+        const focusNodeId = hoverNodeId || (!hoverEdgeId && !legFilter ? state.evgSelectedId : null)
+
+        const legEl = $('tl-evg-legend')
+        if (legEl) {
+          legEl.querySelectorAll('[data-evg-leg]').forEach((item) => {
+            const k = item.getAttribute('data-evg-leg')
+            item.classList.toggle('active', Boolean(legendLock && k === legendLock))
+          })
+        }
+
+        const litNodes = new Set()
+        const upNodes = new Set()
+        const downNodes = new Set()
+        const litEdges = new Set()
+        const litPills = new Set()
+        const active = Boolean(legFilter || hoverEdgeId || focusNodeId)
+
+        if (legFilter) {
+          for (const er of edgeRefs) {
+            const hit = legFilter === 'cp' ? er.edge.isCritical : er.info.category === legFilter
+            if (hit) {
+              litEdges.add(er.edge.id)
+              litNodes.add(er.edge.from)
+              litNodes.add(er.edge.to)
+            }
+          }
+        } else if (hoverEdgeId) {
+          for (const er of edgeRefs) {
+            if (er.edge.id === hoverEdgeId) {
+              litEdges.add(er.edge.id)
+              litNodes.add(er.edge.from)
+              litNodes.add(er.edge.to)
+              upNodes.add(er.edge.from)
+              downNodes.add(er.edge.to)
+            }
+          }
+        } else if (focusNodeId) {
+          litNodes.add(focusNodeId)
+          for (const er of edgeRefs) {
+            if (er.edge.from === focusNodeId) {
+              litEdges.add(er.edge.id)
+              litNodes.add(er.edge.to)
+              downNodes.add(er.edge.to)
+            }
+            if (er.edge.to === focusNodeId) {
+              litEdges.add(er.edge.id)
+              litNodes.add(er.edge.from)
+              upNodes.add(er.edge.from)
+            }
+          }
+        }
+
+        for (const nr of nodes) {
+          nr.el.classList.toggle('is-rel-up', Boolean(active && nr.id !== focusNodeId && upNodes.has(nr.id)))
+          nr.el.classList.toggle('is-rel-down', Boolean(active && nr.id !== focusNodeId && downNodes.has(nr.id)))
+          nr.el.classList.toggle('is-hover-dim', Boolean(active && !litNodes.has(nr.id)))
+          nr.el.classList.toggle('selected', state.evgSelectedId === nr.id)
+        }
+        for (const er of edgeRefs) {
+          er.group.classList.toggle('is-edge-lit', Boolean(active && litEdges.has(er.edge.id)))
+          er.group.classList.toggle('is-edge-dim', Boolean(active && !litEdges.has(er.edge.id)))
+        }
+        for (const pr of pillRefs) {
+          if (litEdges.has(pr.edgeId)) litPills.add(pr.edgeId)
+          pr.el.classList.toggle('is-hover-dim', Boolean(active && !litPills.has(pr.edgeId)))
+        }
+      }
+
+      function hideEvgEdgeTip() {
+        if (evgViewCtx && evgViewCtx.edgeTipEl) {
+          evgViewCtx.edgeTipEl.classList.add('hidden')
+        }
+      }
+
+      function showEvgEdgeTip(ev, edge, info, fn, tn) {
+        const ctx = evgViewCtx
+        if (!ctx || !ctx.edgeTipEl) return
+        const tip = ctx.edgeTipEl
+        const rect = ctx.evgVp.getBoundingClientRect()
+        const confTxt = edge.strength === 'inferred' ? t('evgDrawerConfInferred') : t('evgDrawerConfExact')
+        const fromTxt = fn ? localizeJoinTitle(fn.title) : edge.from
+        const toTxt = tn ? localizeJoinTitle(tn.title) : edge.to
+        const extraLabel = edge.pill && edge.pill.text ? edge.pill.text : (edge.label || '')
+        tip.innerHTML =
+          `<div class="evg-edge-tip-head">` +
+          `<span class="evg-chip${info.category === 'cycle' ? ' crit' : info.category === 'inferred' ? ' inferred' : ''}">${escHtml(t(info.labelKey))}</span>` +
+          `<span class="note" style="font-weight:500;">${escHtml(confTxt)}</span>` +
+          `</div>` +
+          `<div class="evg-edge-tip-route">${escHtml(fromTxt)} ➔ ${escHtml(toTxt)}</div>` +
+          (extraLabel ? `<div class="evg-edge-tip-label">${escHtml(extraLabel)}</div>` : '') +
+          `<div class="evg-edge-tip-hint">${escHtml(t('evgEdgeClickHint'))}</div>`
+        tip.classList.remove('hidden')
+        const rawX = ev.clientX - rect.left + 12
+        const rawY = ev.clientY - rect.top + 12
+        const maxX = Math.max(8, ctx.evgVp.clientWidth - tip.offsetWidth - 10)
+        const maxY = Math.max(8, ctx.evgVp.clientHeight - tip.offsetHeight - 10)
+        tip.style.left = Math.max(8, Math.min(maxX, rawX)).toFixed(0) + 'px'
+        tip.style.top = Math.max(8, Math.min(maxY, rawY)).toFixed(0) + 'px'
+      }
+
+      function bindEvgLegendHandlers() {
+        const legEl = $('tl-evg-legend')
+        if (!legEl || legEl.dataset.evgBound === '1') return
+        legEl.dataset.evgBound = '1'
+        legEl.querySelectorAll('[data-evg-leg]').forEach((item) => {
+          const k = item.getAttribute('data-evg-leg')
+          item.addEventListener('pointerenter', () => {
+            if (!evgViewCtx) return
+            evgViewCtx.legendHover = k
+            applyEvgHighlight()
+          })
+          item.addEventListener('pointerleave', () => {
+            if (!evgViewCtx) return
+            evgViewCtx.legendHover = null
+            applyEvgHighlight()
+          })
+          const toggle = () => {
+            if (!evgViewCtx) return
+            evgViewCtx.legendLock = evgViewCtx.legendLock === k ? null : k
+            applyEvgHighlight()
+          }
+          item.addEventListener('click', toggle)
+          item.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault()
+              toggle()
+            }
+          })
+        })
       }
 
       function applyEvgTransform() {
@@ -12311,6 +12843,34 @@
         }
         const lens = state.evgLens || 'all'
         const nodeById = new Map(layout.nodes.map((n) => [n.id, n]))
+        const isSessionRun = Boolean(graph && graph.run && graph.run.source === 'session')
+        const coordNodeIds = new Set()
+        for (const ln of layout.nodes) {
+          if (!isSessionRun && ln.kind === 'milestone' && ln.action === 'start') coordNodeIds.add(ln.id)
+          else if (isSessionRun && ln.kind === 'span' && graph && graph.tree && ln.linkedNodeId === graph.tree.id) coordNodeIds.add(ln.id)
+        }
+        const primaryCoordId = coordNodeIds.size > 0 ? [...coordNodeIds][0] : null
+        const flowNodeIds = new Set(coordNodeIds)
+        let flowEdgeCount = 0
+        for (const e of layout.edges) {
+          const fn = nodeById.get(e.from)
+          const tn = nodeById.get(e.to)
+          const info = classifyEvgEdge(e, fn, tn)
+          if (
+            info.category === 'flow' ||
+            info.category === 'cycle' ||
+            info.category === 'sub' ||
+            (e.kind === 'fork' && coordNodeIds.has(e.from))
+          ) {
+            flowNodeIds.add(e.from)
+            flowNodeIds.add(e.to)
+            if (info.category === 'flow' || info.category === 'cycle' || info.category === 'sub') flowEdgeCount++
+          }
+        }
+        for (const ln of layout.nodes) {
+          if (ln.kind === 'handoff') flowNodeIds.add(ln.id)
+          ln._evgIsFlow = flowNodeIds.has(ln.id)
+        }
         const suspCount = layout.nodes.filter((n) => n.hasSuspicious || n.hasSelfLoop || n.loopId).length
         const waitMs = layout.nodes.filter((n) => n.kind === 'wait_gap').reduce((acc, n) => acc + (n.durationMs || 0), 0)
         const cpDur = eg.criticalPath && eg.criticalPath.totalDurationMs ? fmtDuration(eg.criticalPath.totalDurationMs) : ''
@@ -12319,7 +12879,7 @@
         const root = document.createElement('div')
         root.className = 'evg-root'
 
-        // Redesigned structured filter bar: lenses + calm neutral loop mode + flow toggle + optional issues strip
+        // Redesigned structured filter bar: lenses + calm neutral loop mode + coordinator jump + optional issues strip
         const toolbarCard = document.createElement('div')
         toolbarCard.className = 'evg-toolbar-card'
 
@@ -12332,6 +12892,7 @@
 
         const lensDefs = [
           { key: 'all', label: t('evgLensAll'), dot: '', meta: '' },
+          { key: 'flow', label: t('evgLensFlow'), dot: 'flow', meta: flowEdgeCount > 0 ? String(flowEdgeCount) : '' },
           { key: 'critical', label: t('evgLensCritical'), dot: 'cp', meta: [cpDur, cpPct ? eg.criticalPath.sharePct + '%' : ''].filter(Boolean).join(' · ') },
           { key: 'suspicious', label: t('evgLensSuspicious'), dot: 'err', meta: suspCount > 0 ? String(suspCount) : '' },
           { key: 'wait', label: t('evgLensWait'), dot: 'wait', meta: waitMs > 0 ? fmtDuration(waitMs) : '' },
@@ -12355,6 +12916,23 @@
 
         const modeGroup = document.createElement('div')
         modeGroup.className = 'evg-mode-group'
+
+        if (primaryCoordId) {
+          const coordBtn = document.createElement('button')
+          coordBtn.type = 'button'
+          coordBtn.className = 'btn-xs'
+          coordBtn.textContent = t('evgCoordJump')
+          coordBtn.title = t('evgCoordJumpTitle')
+          coordBtn.addEventListener('click', () => {
+            const target = nodeById.get(primaryCoordId)
+            if (!target) return
+            state.evgSelectedId = primaryCoordId
+            applyEvgHighlight()
+            centerEvgOnNode(primaryCoordId)
+            openEventDrawer(target)
+          })
+          modeGroup.appendChild(coordBtn)
+        }
 
         const loopSeg = document.createElement('div')
         loopSeg.className = 'evg-seg'
@@ -12469,6 +13047,8 @@
         const defs = document.createElementNS(SVG_NS, 'defs')
         const palette = {
           muted: 'var(--border-strong)',
+          ctrl: 'color-mix(in srgb, var(--accent) 65%, var(--border-strong))',
+          flow: 'var(--c-flow)',
           accent: 'var(--accent)',
           cp: 'var(--c-cp)',
           crit: 'var(--lvl-err)',
@@ -12494,54 +13074,102 @@
         }
         svg.appendChild(defs)
 
+        const edgeRefs = []
         for (const e of layout.edges) {
           const fn = nodeById.get(e.from)
           const tn = nodeById.get(e.to)
+          const info = classifyEvgEdge(e, fn, tn)
           const linkedTo = tn && tn.kind === 'span' && tn.linkedNodeId ? state.nodeById.get(tn.linkedNodeId) : null
           const isLiveEdge = Boolean(linkedTo && resolveNodeLiveState(linkedTo) === 'working')
           const bothMatch =
             lens === 'all' ||
+            (lens === 'flow' && (info.category === 'flow' || info.category === 'cycle' || info.category === 'sub' || (e.kind === 'fork' && coordNodeIds.has(e.from)))) ||
             (lens === 'critical' && (e.isCritical || (evgNodeMatchesLens(fn, lens) && evgNodeMatchesLens(tn, lens)))) ||
             (lens === 'suspicious' && (e.isCycle || e.isSelfLoop || (evgNodeMatchesLens(fn, lens) && evgNodeMatchesLens(tn, lens)))) ||
             (lens === 'wait' && evgNodeMatchesLens(fn, lens) && evgNodeMatchesLens(tn, lens))
 
-          let mk = 'muted'
+          let mk = info.strokeKey
           if (lens === 'critical' && bothMatch) mk = 'cp'
           else if (lens === 'suspicious' && bothMatch) mk = 'crit'
           else if (lens === 'wait' && bothMatch) mk = 'wait'
-          else if (e.strength === 'inferred') mk = 'warn'
-          else if (e.isCycle || e.isSelfLoop) mk = 'crit'
-          else if (e.isBypass) mk = 'sub'
-          else if (isLiveEdge) mk = 'good'
-          else if (e.isCritical) mk = 'cp'
+          else if (isLiveEdge && e.strength !== 'inferred') mk = 'good'
+
+          const grp = document.createElementNS(SVG_NS, 'g')
+          grp.setAttribute('class', 'evg-edge-group')
+          grp.setAttribute('opacity', lens === 'all' ? '0.92' : bothMatch ? '1' : '0.14')
+
+          if (e.isCritical && lens !== 'critical' && bothMatch) {
+            const halo = document.createElementNS(SVG_NS, 'path')
+            halo.setAttribute('d', e.d)
+            halo.setAttribute('fill', 'none')
+            halo.setAttribute('stroke', 'var(--c-cp)')
+            halo.setAttribute('stroke-width', '5')
+            halo.setAttribute('stroke-linecap', 'round')
+            halo.setAttribute('opacity', '0.22')
+            grp.appendChild(halo)
+          }
 
           const path = document.createElementNS(SVG_NS, 'path')
+          path.setAttribute('class', 'evg-edge-path')
           path.setAttribute('d', e.d)
           path.setAttribute('fill', 'none')
           path.setAttribute('stroke', palette[mk])
-          path.setAttribute('stroke-width', lens !== 'all' && bothMatch ? '2.4' : e.isCycle || e.isSelfLoop ? '2.1' : '1.75')
+          path.setAttribute('stroke-width', lens !== 'all' && bothMatch ? '2.4' : info.category === 'cycle' || info.category === 'flow' ? '2.1' : '1.75')
           path.setAttribute('stroke-linecap', 'round')
-          path.setAttribute('opacity', lens === 'all' ? '0.88' : bothMatch ? '1' : '0.14')
           path.setAttribute('marker-end', `url(#evgArr_${mk})`)
-          if (e.strength === 'inferred') {
-            path.setAttribute('stroke-dasharray', '5 4')
+          if (info.dash) {
+            path.setAttribute('stroke-dasharray', info.dash)
           } else if (isLiveEdge) {
             path.setAttribute('stroke-dasharray', '6 4')
             path.style.animation = 'evgDash 0.9s linear infinite'
           }
-          svg.appendChild(path)
+          grp.appendChild(path)
 
-          if (bothMatch && (e.isCycle || e.isSelfLoop || isLiveEdge || (lens === 'critical' && e.isCritical))) {
+          if (bothMatch && (info.animated || isLiveEdge || (lens === 'critical' && e.isCritical))) {
             const dot = document.createElementNS(SVG_NS, 'circle')
-            dot.setAttribute('r', e.isCycle || e.isSelfLoop ? '3.3' : '2.9')
+            dot.setAttribute('r', info.category === 'cycle' ? '3.3' : info.category === 'flow' ? '2.7' : '2.9')
             dot.setAttribute('fill', palette[mk])
             const anim = document.createElementNS(SVG_NS, 'animateMotion')
-            anim.setAttribute('dur', isLiveEdge ? '1.3s' : e.isCycle || e.isSelfLoop ? '2.1s' : '1.9s')
+            anim.setAttribute('dur', isLiveEdge ? '1.3s' : info.category === 'cycle' ? '2.1s' : info.category === 'flow' ? '2.4s' : '1.9s')
             anim.setAttribute('repeatCount', 'indefinite')
             anim.setAttribute('path', e.d)
             dot.appendChild(anim)
-            svg.appendChild(dot)
+            grp.appendChild(dot)
           }
+
+          const hit = document.createElementNS(SVG_NS, 'path')
+          hit.setAttribute('class', 'evg-edge-hit')
+          hit.setAttribute('d', e.d)
+          hit.addEventListener('pointerenter', (ev) => {
+            if (!evgViewCtx) return
+            evgViewCtx.hoverEdgeId = e.id
+            applyEvgHighlight()
+            showEvgEdgeTip(ev, e, info, fn, tn)
+          })
+          hit.addEventListener('pointermove', (ev) => {
+            if (evgViewCtx && evgViewCtx.hoverEdgeId === e.id) {
+              showEvgEdgeTip(ev, e, info, fn, tn)
+            }
+          })
+          hit.addEventListener('pointerleave', () => {
+            if (!evgViewCtx) return
+            if (evgViewCtx.hoverEdgeId === e.id) evgViewCtx.hoverEdgeId = null
+            hideEvgEdgeTip()
+            applyEvgHighlight()
+          })
+          hit.addEventListener('click', (ev) => {
+            if (Date.now() < evgSuppressClickUntil) return
+            ev.stopPropagation()
+            const target = tn || fn
+            if (!target) return
+            state.evgSelectedId = target.id
+            applyEvgHighlight()
+            centerEvgOnNode(target.id)
+            openEventDrawer(target)
+          })
+          grp.appendChild(hit)
+          svg.appendChild(grp)
+          edgeRefs.push({ edge: e, info, group: grp })
         }
         stage.appendChild(svg)
 
@@ -12550,51 +13178,111 @@
           const edge = layout.edges.find((e) => e.id === pill.edgeId)
           const fn = edge ? nodeById.get(edge.from) : null
           const tn = edge ? nodeById.get(edge.to) : null
+          const edgeInfo = edge ? classifyEvgEdge(edge, fn, tn) : null
           const lit =
             lens === 'all' ||
             (edge && (
+              (lens === 'flow' && edgeInfo && (edgeInfo.category === 'flow' || edgeInfo.category === 'cycle' || edgeInfo.category === 'sub')) ||
               (lens === 'critical' && edge.isCritical) ||
               (lens === 'suspicious' && (edge.isCycle || edge.isSelfLoop)) ||
               (evgNodeMatchesLens(fn, lens) && evgNodeMatchesLens(tn, lens))
             ))
+          const pTone = pill.tone || (edgeInfo && edgeInfo.category === 'flow' ? 'flow' : '')
           const pEl = document.createElement('button')
           pEl.type = 'button'
           pEl.className =
             'evg-edge-pill' +
-            (pill.tone ? ` is-${pill.tone}` : '') +
+            (pTone ? ` is-${pTone}` : '') +
             (!lit ? ' is-dim' : '')
           pEl.textContent = pill.text
           pEl.title = pill.text
+          pEl.addEventListener('pointerenter', (ev) => {
+            if (!evgViewCtx || !edge || !edgeInfo) return
+            evgViewCtx.hoverEdgeId = edge.id
+            applyEvgHighlight()
+            showEvgEdgeTip(ev, edge, edgeInfo, fn, tn)
+          })
+          pEl.addEventListener('pointerleave', () => {
+            if (!evgViewCtx || !edge) return
+            if (evgViewCtx.hoverEdgeId === edge.id) evgViewCtx.hoverEdgeId = null
+            hideEvgEdgeTip()
+            applyEvgHighlight()
+          })
           pEl.addEventListener('click', (ev) => {
             if (Date.now() < evgSuppressClickUntil) return
             ev.stopPropagation()
             const target = nodeById.get(pill.targetNodeId)
             if (target) {
               state.evgSelectedId = target.id
-              document.querySelectorAll('.evg-node.selected').forEach((x) => x.classList.remove('selected'))
-              const targetEl = stage.querySelector(`[data-evg-node-id="${CSS.escape ? CSS.escape(target.id) : target.id.replace(/"/g, '\\"')}"]`)
-              if (targetEl) targetEl.classList.add('selected')
+              applyEvgHighlight()
               openEventDrawer(target)
             }
           })
           stage.appendChild(pEl)
-          pillRefs.push({ el: pEl, x: pill.x, y: pill.y })
+          pillRefs.push({ el: pEl, x: pill.x, y: pill.y, edgeId: pill.edgeId })
+        }
+
+        const incomingByNode = new Map()
+        const outgoingByNode = new Map()
+        for (const e of layout.edges) {
+          if (e.isSelfLoop) continue
+          const fn = nodeById.get(e.from)
+          const tn = nodeById.get(e.to)
+          if (fn) {
+            let inc = incomingByNode.get(e.to)
+            if (!inc) { inc = []; incomingByNode.set(e.to, inc) }
+            inc.push(fn)
+          }
+          if (tn) {
+            let out = outgoingByNode.get(e.from)
+            if (!out) { out = []; outgoingByNode.set(e.from, out) }
+            out.push(tn)
+          }
+        }
+        let runTotalCostUsd = 0
+        let hasRunCost = false
+        for (const rn of eg.nodes) {
+          if (rn.kind === 'span' && typeof rn.estimatedCostUsd === 'number') {
+            runTotalCostUsd += rn.estimatedCostUsd
+            hasRunCost = true
+          }
+        }
+        const flaggedNodeCount = eg.nodes.filter((rn) => Array.isArray(rn.suspiciousFlags) && rn.suspiciousFlags.length > 0).length
+        const runSummary = (graph && graph.summary) || null
+        const evgProviderNames = new Set(['codex', 'pi', 'agy', 'antigravity'])
+        const mkEvgPill = (txt, tone) => `<span class="evg-pill${tone ? ' ' + tone : ''}">${escHtml(txt)}</span>`
+        const shortenSplitPart = (ms) => {
+          const s = Math.max(0, Math.round(ms / 1000))
+          if (s < 60) return s + 's'
+          const m = Math.floor(s / 60)
+          return m + 'm'
         }
 
         const nodeRefs = []
         for (const n of layout.nodes) {
-          const linkedTree = n.kind === 'span' && n.linkedNodeId ? state.nodeById.get(n.linkedNodeId) || null : null
-          const ls = linkedTree ? resolveNodeLiveState(linkedTree) : 'done'
+          const linkedTree = n.linkedNodeId ? state.nodeById.get(n.linkedNodeId) || null : null
+          const ls = n.kind === 'span' && linkedTree ? resolveNodeLiveState(linkedTree) : 'done'
           const lit = evgNodeMatchesLens(n, lens)
           const isSelected = state.evgSelectedId === n.id
-          const isErrCard = n.kind === 'error_pulse' || n.hasSelfLoop || n.suspiciousFlags.some((f) => f.severity === 'critical' && f.ruleId !== 'time_parallelism.wait_or_preflight_block')
-          const accent = evgNodeAccentColor(n, ls)
+          const isPreflightFail = Boolean(linkedTree && linkedTree.failedPreflight)
+          const isErrCard =
+            isPreflightFail ||
+            n.kind === 'error_pulse' ||
+            n.hasSelfLoop ||
+            n.suspiciousFlags.some((f) => f.severity === 'critical' && f.ruleId !== 'time_parallelism.wait_or_preflight_block')
+          const accent = isPreflightFail ? 'var(--lvl-err)' : evgNodeAccentColor(n, ls)
           const isCompact = n.kind === 'fork' || n.kind === 'join'
           const splitSum = (n.timingSplit.llmMs || 0) + (n.timingSplit.toolMs || 0) + (n.timingSplit.waitMs || 0)
+          const isCoord = coordNodeIds.has(n.id)
+          const isHandoff = n.kind === 'handoff'
+          const isHandoffDone = isHandoff && n.action === 'done'
           const el = document.createElement('div')
           el.className = [
             'branch-node evg-node',
             isCompact ? 'kind-compact' : '',
+            isCoord ? 'is-coord' : '',
+            isHandoff ? 'is-handoff' : '',
+            isHandoffDone ? 'is-handoff-done' : '',
             splitSum > 0 ? 'has-split' : '',
             isSelected ? 'selected' : '',
             ls === 'working' ? 'live-working' : '',
@@ -12605,62 +13293,319 @@
             lens === 'wait' && lit ? 'is-wait-lit' : '',
             lens !== 'all' && !lit ? 'is-dim' : '',
           ].filter(Boolean).join(' ')
-          el.style.borderLeftColor = accent
+          el.style.borderLeftColor = isCoord ? 'var(--accent)' : isHandoff ? (isHandoffDone ? 'var(--lvl-good)' : 'var(--c-flow)') : accent
           el.dataset.evgNodeId = n.id
           if (n.linkedNodeId) el.dataset.linkedNodeId = n.linkedNodeId
 
           const chips = []
-          if (n.kind === 'milestone' && n.action === 'start') chips.push(`<span class="evg-chip good">${escHtml(t('evgChipStart'))}</span>`)
-          else if (n.kind === 'milestone' && n.action === 'end') chips.push(`<span class="evg-chip">${escHtml(t('evgChipEnd'))}</span>`)
-          else if (n.kind === 'fork') chips.push(`<span class="evg-chip">${escHtml(t('evgChipFork'))}</span>`)
-          else if (n.kind === 'join') chips.push(`<span class="evg-chip">${escHtml(t('evgChipJoin'))}</span>`)
-          if (n.roundLabel) chips.push(`<span class="evg-chip${n.hasSuspicious ? ' crit' : ''}">${escHtml(n.roundLabel)}</span>`)
-          if (n.kind === 'wait_gap') chips.push(`<span class="evg-chip wait">${escHtml(t('evgChipGate'))}</span>`)
-          if (n.confidence === 'inferred') chips.push(`<span class="evg-chip inferred">${escHtml(t('evgChipInferred'))}</span>`)
-          if (ls === 'working') chips.push(`<span class="evg-chip good">${escHtml(t('evgChipLive'))}</span>`)
-          const dotCls =
-            ls === 'working'
-              ? 'live-dot working'
-              : n.kind === 'error_pulse' || n.hasSelfLoop
-                ? 'live-dot evg-dot-err'
-                : n.kind === 'wait_gap'
-                  ? 'live-dot waiting'
-                  : 'live-dot done'
+          let dotCls = 'live-dot done'
+          let topRightBadgeHtml = ''
+          let subLeft = ''
+          let subRight = ''
+          let pillsHtml = ''
+          let botLeftHtml = ''
+          let botRightHtml = ''
+          let botRightTitle = ''
 
-          const showAction = Boolean(
-            n.action &&
-            !(n.kind === 'fork' || n.kind === 'join' || (n.kind === 'milestone' && (n.action === 'start' || n.action === 'end')))
-          )
-          const actionTxt = showAction ? (localizeFriendlyAction(n.action) || n.action) : ''
-          const durTxt = n.durationMs > 0 ? fmtDuration(n.durationMs) : ''
-          const tokTxt = typeof n.tokens === 'number' && n.tokens > 0 ? fmtTokens(n.tokens) : ''
-          const botRight = [durTxt, tokTxt].filter(Boolean).join(' · ')
-          const agentRaw = n.provider ? providerLabel(n.provider) : (n.agent || n.source)
-          const agentLabel = n.provider ? agentTagHtml(n.provider, '', false) : escHtml(agentRaw)
+          if (n.kind === 'span') {
+            dotCls =
+              ls === 'working'
+                ? 'live-dot working'
+                : isPreflightFail || n.kind === 'error_pulse' || n.hasSelfLoop || ls === 'error'
+                  ? 'live-dot evg-dot-err'
+                  : ls === 'waiting'
+                    ? 'live-dot waiting'
+                    : ls === 'parked'
+                      ? 'live-dot parked'
+                      : 'live-dot done'
+            if (isCoord) chips.push(`<span class="evg-coord-badge">${escHtml(t('evgCoordBadge'))}</span>`)
+            const metaRole = linkedTree && linkedTree.meta && linkedTree.meta.role ? linkedTree.meta.role : ''
+            const rawRole = metaRole || (n.agent && !evgProviderNames.has(String(n.agent).toLowerCase()) ? n.agent : '')
+            if (rawRole && String(rawRole).toLowerCase() !== 'subagent' && !(isCoord && String(rawRole).toLowerCase() === 'coordinator')) {
+              const rl = roleLabel(rawRole)
+              chips.push(`<span class="${roleTagClass(rawRole)}" title="${escHtml(rl)}">${escHtml(rl)}</span>`)
+            }
+            if (linkedTree && linkedTree.meta) {
+              if (linkedTree.meta.group !== undefined) {
+                chips.push(`<span class="meta-tag group num">${escHtml(String(linkedTree.meta.group))}</span>`)
+              }
+              if (linkedTree.meta.workItem !== undefined) {
+                chips.push(`<span class="meta-tag work num">${escHtml(String(linkedTree.meta.workItem))}</span>`)
+              }
+            }
+            if (n.roundLabel) chips.push(`<span class="evg-chip${n.hasSuspicious ? ' crit' : ''}">${escHtml(n.roundLabel)}</span>`)
+            else if (linkedTree && linkedTree.isRetry) chips.push(`<span class="evg-chip warn">${escHtml(t('evgChipRetry'))}</span>`)
+            else if (linkedTree && linkedTree.isFollowUp) chips.push(`<span class="evg-chip warn">${escHtml(t('evgChipFollowUp'))}</span>`)
+            if ((linkedTree && linkedTree.kind === 'subagent') || String(rawRole).toLowerCase() === 'subagent') {
+              chips.push(`<span class="evg-chip">${escHtml(t('evgChipSubagent'))}</span>`)
+            }
+            if (n.inCriticalPath) chips.push(`<span class="evg-chip warn">${escHtml(t('evgChipCp'))}</span>`)
+            if (n.confidence === 'inferred') chips.push(`<span class="evg-chip inferred">${escHtml(t('evgChipInferred'))}</span>`)
+
+            if (isPreflightFail) {
+              topRightBadgeHtml = `<span class="evg-chip crit">${escHtml(t('evgChipPreflight'))}</span>`
+            } else if (ls !== 'done') {
+              const lbTxt = ls === 'working' ? t('evgChipLive') : liveStateBadgeLabel(ls)
+              if (lbTxt) topRightBadgeHtml = `<span class="live-badge ${escHtml(ls)}">${escHtml(lbTxt)}</span>`
+            }
+
+            if (isPreflightFail) {
+              const pfReason = (linkedTree && linkedTree.failureSummary && linkedTree.failureSummary.preflightReason) || t('evgChipPreflight')
+              subLeft = `✕ ${pfReason}`
+            } else if (linkedTree && linkedTree.waitingOnHuman) {
+              subLeft = `⏸ ${linkedTree.waitingOnHuman}`
+            } else if (n.action) {
+              subLeft = localizeFriendlyAction(n.action) || n.action
+            }
+            if (n.branch) subRight = `⎇ ${n.branch}`
+            else if (linkedTree && linkedTree.workspacePath) subRight = shortPath(linkedTree.workspacePath)
+
+            const spanPills = []
+            const pushPill = (txt, tone) => {
+              if (spanPills.length < 4) spanPills.push(mkEvgPill(txt, tone))
+            }
+            const hasStreakFlag = n.suspiciousFlags.find((f) => f.ruleId === 'rework_errors.tool_error_streak')
+            if (hasStreakFlag) {
+              const mCnt = String(hasStreakFlag.observed || '').match(/\d+/)
+              pushPill(mCnt ? `${t('evgChipErrPulse')}×${mCnt[0]}` : t('evgChipErrPulse'), 'err')
+            } else if (n.hasSelfLoop) {
+              pushPill(t('evgChipErrPulse'), 'err')
+            }
+            const cliffFlag = n.suspiciousFlags.find((f) => f.ruleId === 'context_health.compaction_or_cache_cliff' && /cache|缓存/i.test(f.reason + ' ' + f.observed))
+            if (cliffFlag) pushPill(t('evgPillCacheCliff'), cliffFlag.severity === 'critical' ? 'err' : 'warn')
+            const compCount =
+              typeof n.compactionCount === 'number' && n.compactionCount > 0
+                ? n.compactionCount
+                : linkedTree && typeof linkedTree.compactionCount === 'number' && linkedTree.compactionCount > 0
+                  ? linkedTree.compactionCount
+                  : n.suspiciousFlags.some((f) => f.ruleId === 'context_health.compaction_or_cache_cliff' && /compact/i.test(f.reason))
+                    ? 1
+                    : 0
+            if (compCount > 0) pushPill(t('evgPillCompaction', { count: compCount }), compCount >= 2 ? 'err' : 'warn')
+            if (!hasStreakFlag && typeof n.toolErrorCount === 'number' && n.toolErrorCount > 0) {
+              pushPill(t('evgPillToolErr', { count: n.toolErrorCount }), 'warn')
+            }
+            if (typeof n.contextPct === 'number') {
+              const ctxTok = linkedTree ? (linkedTree.currentContextUsed ?? linkedTree.peakContextUsed) : null
+              pushPill(t('evgPillCtx', { pct: Math.round(n.contextPct) }), contextUsageLevel(n.contextPct, ctxTok))
+            }
+            if (typeof n.cacheHitRate === 'number') {
+              pushPill(t('evgPillCache', { pct: Math.round(n.cacheHitRate * 100) }), cacheHitLevel(n.cacheHitRate))
+            }
+            const uaStatus = linkedTree && linkedTree.usageAttribution ? linkedTree.usageAttribution.status : ''
+            if (uaStatus === 'shared_session_rolled_up') {
+              pushPill(t('evgPillShared'), 'subtle')
+            } else if (uaStatus === 'unlinked_no_session') {
+              pushPill(t('evgPillUnlinked'), 'warn')
+            } else if (splitSum > 0 && spanPills.length < 3) {
+              const splitParts = [`L ${shortenSplitPart(n.timingSplit.llmMs || 0)}`, `T ${shortenSplitPart(n.timingSplit.toolMs || 0)}`]
+              if ((n.timingSplit.waitMs || 0) > 0) splitParts.push(`W ${shortenSplitPart(n.timingSplit.waitMs)}`)
+              pushPill(splitParts.join(' · '), 'subtle')
+            }
+            pillsHtml = spanPills.length > 0 ? `<div class="evg-node-pills">${spanPills.join('')}</div>` : ''
+
+            const agentRaw = n.provider ? providerLabel(n.provider) + (n.model ? ' · ' + n.model : '') : (n.agent || n.source)
+            botLeftHtml = n.provider ? agentTagHtml(n.provider, n.model || '', true) : escHtml(agentRaw)
+            const metricSegs = []
+            const metricPlain = []
+            if (n.durationMs > 0) {
+              const dStr = fmtDuration(n.durationMs)
+              const dCls = lvlCls(orchDurationLevel(n.durationMs), 'val-').trim()
+              metricSegs.push(dCls ? `<span class="${dCls}">${escHtml(dStr)}</span>` : escHtml(dStr))
+              metricPlain.push(dStr)
+            }
+            if (typeof n.tokens === 'number' && n.tokens > 0) {
+              const tkStr = fmtTokens(n.tokens)
+              metricSegs.push(escHtml(tkStr))
+              metricPlain.push(tkStr)
+            }
+            const reqCount =
+              typeof n.requestCount === 'number' && n.requestCount > 0
+                ? n.requestCount
+                : uaStatus !== 'shared_session_rolled_up' && linkedTree && linkedTree.requestCount > 0
+                  ? linkedTree.requestCount
+                  : 0
+            if (reqCount > 0) {
+              const rqStr = t('evgReqShort', { count: reqCount })
+              metricSegs.push(escHtml(rqStr))
+              metricPlain.push(rqStr)
+            }
+            if (typeof n.estimatedCostUsd === 'number') {
+              const cStr = `~${fmtUsd(n.estimatedCostUsd)}`
+              metricSegs.push(`<span class="evg-cost">${escHtml(cStr)}</span>`)
+              metricPlain.push(cStr)
+            }
+            botRightHtml = metricSegs.join(' · ')
+            botRightTitle = metricPlain.join(' · ')
+          } else if (n.kind === 'milestone') {
+            const isStart = n.action === 'start'
+            if (isStart) {
+              if (isCoord) chips.push(`<span class="evg-coord-badge">${escHtml(t('evgCoordBadge'))}</span>`)
+              chips.push(`<span class="evg-chip good">${escHtml(t('evgChipStart'))}</span>`)
+              const relayCount = graph && graph.run && Array.isArray(graph.run.coordinatorLinks) ? graph.run.coordinatorLinks.length : 0
+              if (relayCount > 1) chips.push(`<span class="evg-chip warn">${escHtml(t('evgCoordRelay', { count: relayCount }))}</span>`)
+              const srcTxt = isSessionRun ? t('orchSourceSessionBadge') : t('orchSourceOrcaBadge')
+              chips.push(`<span class="evg-chip">${escHtml(srcTxt)}</span>`)
+              if (n.branch) subRight = `⎇ ${n.branch}`
+              else if (linkedTree && linkedTree.workspacePath) subRight = shortPath(linkedTree.workspacePath)
+              if (n.agent && String(n.agent).toLowerCase() !== 'coordinator') subLeft = roleLabel(n.agent)
+              const msPills = []
+              if (typeof n.contextPct === 'number') msPills.push(mkEvgPill(t('evgPillCtx', { pct: Math.round(n.contextPct) }), contextUsageLevel(n.contextPct, null)))
+              if (typeof n.cacheHitRate === 'number') msPills.push(mkEvgPill(t('evgPillCache', { pct: Math.round(n.cacheHitRate * 100) }), cacheHitLevel(n.cacheHitRate)))
+              if (runSummary && runSummary.taskCount > 0) msPills.push(mkEvgPill(t('evgMilestoneTasks', { count: runSummary.taskCount }), ''))
+              if (runSummary && runSummary.subagentCount > 0) msPills.push(mkEvgPill(t('evgMilestoneSubs', { count: runSummary.subagentCount }), ''))
+              if (msPills.length === 0 && runSummary && runSummary.dispatchCount > 0) msPills.push(mkEvgPill(`${runSummary.dispatchCount} disp`, ''))
+              pillsHtml = msPills.length > 0 ? `<div class="evg-node-pills">${msPills.slice(0, 4).join('')}</div>` : ''
+              const coordProv = n.provider || (graph && graph.run && graph.run.provider)
+              botLeftHtml = coordProv ? agentTagHtml(coordProv, n.model || '', true) : escHtml(n.source)
+              const stParts = []
+              if (typeof n.tokens === 'number' && n.tokens > 0) stParts.push(escHtml(fmtTokens(n.tokens)))
+              if (typeof n.estimatedCostUsd === 'number') stParts.push(`<span class="evg-cost">~${escHtml(fmtUsd(n.estimatedCostUsd))}</span>`)
+              else if (runSummary && runSummary.wallMs > 0) stParts.push(escHtml(fmtDuration(runSummary.wallMs)))
+              botRightHtml = stParts.join(' · ')
+            } else {
+              chips.push(`<span class="evg-chip">${escHtml(t('evgChipEnd'))}</span>`)
+              if (eg.criticalPath && typeof eg.criticalPath.sharePct === 'number') {
+                chips.push(`<span class="evg-chip warn">${escHtml(`${t('evgChipCp')} ${eg.criticalPath.sharePct}%`)}</span>`)
+              }
+              const msPills = []
+              if (hasRunCost) msPills.push(mkEvgPill(`~${fmtUsd(runTotalCostUsd)}`, ''))
+              if (runSummary && runSummary.tokens > 0) msPills.push(mkEvgPill(fmtTokens(runSummary.tokens), ''))
+              if (flaggedNodeCount > 0) msPills.push(mkEvgPill(t('evgMilestoneIssues', { count: flaggedNodeCount }), 'err'))
+              pillsHtml = msPills.length > 0 ? `<div class="evg-node-pills">${msPills.join('')}</div>` : ''
+              botLeftHtml = escHtml(n.source)
+              const endParts = []
+              if (runSummary && runSummary.wallMs > 0) endParts.push(fmtDuration(runSummary.wallMs))
+              if (runSummary && runSummary.activeMs > 0) endParts.push(`A ${shortenSplitPart(runSummary.activeMs)}`)
+              if (runSummary && runSummary.waitMs > 0) endParts.push(`W ${shortenSplitPart(runSummary.waitMs)}`)
+              botRightHtml = escHtml(endParts.join(' · '))
+            }
+          } else if (n.kind === 'fork') {
+            const outs = (outgoingByNode.get(n.id) || []).filter((x) => x.kind === 'span')
+            chips.push(`<span class="evg-chip">${escHtml(t('evgChipFork'))}</span>`)
+            if (outs.length > 0) chips.push(`<span class="evg-chip">×${outs.length}</span>`)
+            const provCounts = new Map()
+            for (const o of outs) {
+              const pk = o.provider || o.source
+              if (!pk) continue
+              provCounts.set(pk, (provCounts.get(pk) || 0) + 1)
+            }
+            const provLabelStr = [...provCounts.entries()]
+              .slice(0, 3)
+              .map(([pk, c]) => `${evgProviderNames.has(pk) ? providerLabel(pk) : pk} ×${c}`)
+              .join(' · ')
+            botLeftHtml = escHtml(outs.length > 0 ? t('evgForkBranches', { count: outs.length }) : n.source)
+            botRightHtml = escHtml(provLabelStr)
+          } else if (n.kind === 'join') {
+            const ins = (incomingByNode.get(n.id) || []).filter((x) => x.kind === 'span')
+            chips.push(`<span class="evg-chip">${escHtml(t('evgChipJoin'))}</span>`)
+            if (ins.length > 0) chips.push(`<span class="evg-chip">×${ins.length}</span>`)
+            let skewMs = 0
+            if (ins.length >= 2) {
+              const ends = ins.map((x) => x.ts + (x.durationMs || 0))
+              skewMs = Math.max(0, Math.max(...ends) - Math.min(...ends))
+            }
+            botLeftHtml = escHtml(ins.length > 0 ? `${ins.length} → 1` : n.source)
+            if (skewMs > 0) {
+              const skStr = t('evgJoinSkew', { dur: fmtDuration(skewMs) })
+              botRightHtml = skewMs >= 60_000 ? `<span class="val-warn">${escHtml(skStr)}</span>` : escHtml(skStr)
+            }
+          } else if (n.kind === 'wait_gap') {
+            dotCls = 'live-dot waiting'
+            const isOpen = n.action === 'gate_open' || n.action === 'unanswered_question'
+            chips.push(`<span class="evg-chip wait">${escHtml(t('evgChipGate'))}</span>`)
+            if (isOpen) chips.push(`<span class="evg-chip crit">${escHtml(t('evgChipOpen'))}</span>`)
+            if (n.inCriticalPath) chips.push(`<span class="evg-chip warn">${escHtml(t('evgChipCp'))}</span>`)
+            if (linkedTree && linkedTree.title) subLeft = localizeJoinTitle(linkedTree.title)
+            else if (n.suspiciousFlags && n.suspiciousFlags[0]) subLeft = `${n.suspiciousFlags[0].observed} (${n.suspiciousFlags[0].threshold})`
+            botLeftHtml = escHtml(n.source === 'orca_inbox' ? 'Inbox' : 'Orca Gate')
+            if (n.durationMs > 0) {
+              const wCls = isOpen || n.durationMs >= 300_000 ? 'val-err' : 'val-warn'
+              botRightHtml = `<span class="${wCls}">${escHtml(fmtDuration(n.durationMs))}</span>`
+            }
+          } else if (n.kind === 'handoff') {
+            dotCls = isHandoffDone ? 'live-dot done' : 'live-dot'
+            const hoLabel =
+              n.action === 'done'
+                ? t('evgHandoffDone')
+                : n.action === 'question'
+                  ? t('evgHandoffQuestion')
+                  : n.action === 'inbox'
+                    ? t('evgHandoffInbox')
+                    : t('evgHandoffTransfer')
+            chips.push(`<span class="evg-chip${isHandoffDone ? ' good' : ''}">${escHtml(hoLabel)}</span>`)
+            if (n.roundLabel) chips.push(`<span class="evg-chip${n.hasSuspicious ? ' crit' : ''}">${escHtml(n.roundLabel)}</span>`)
+            if (n.confidence === 'inferred') chips.push(`<span class="evg-chip inferred">${escHtml(t('evgChipInferred'))}</span>`)
+            botLeftHtml = escHtml(n.source === 'orca_inbox' ? 'Orca Inbox' : 'Handoff')
+            const delivMs = n.l2Evidence && n.l2Evidence[0] && typeof n.l2Evidence[0].durationMs === 'number' && n.l2Evidence[0].durationMs > 0 ? n.l2Evidence[0].durationMs : 0
+            if (delivMs > 0) botRightHtml = escHtml(`+${fmtDuration(delivMs)}`)
+            else if (n.durationMs > 0) botRightHtml = escHtml(fmtDuration(n.durationMs))
+          } else if (n.kind === 'error_pulse') {
+            dotCls = 'live-dot evg-dot-err'
+            chips.push(`<span class="evg-chip crit">${escHtml(t('evgChipErrPulse'))}</span>`)
+            if (n.roundLabel) chips.push(`<span class="evg-chip crit">${escHtml(n.roundLabel)}</span>`)
+            if (n.confidence === 'inferred') chips.push(`<span class="evg-chip inferred">${escHtml(t('evgChipInferred'))}</span>`)
+            const errFlag = n.suspiciousFlags && n.suspiciousFlags[0]
+            subLeft = errFlag ? errFlag.observed : (n.agent || n.action || '')
+            if (n.agent) subRight = n.agent
+            botLeftHtml = n.provider ? agentTagHtml(n.provider, n.model || '', true) : escHtml(n.agent || n.source)
+            if (n.durationMs > 0) botRightHtml = `<span class="val-err">${escHtml(fmtDuration(n.durationMs))}</span>`
+          }
+
+          const splitTitle = splitSum > 0
+            ? `LLM ${fmtDuration(n.timingSplit.llmMs || 0)} · Tool ${fmtDuration(n.timingSplit.toolMs || 0)} · Wait ${fmtDuration(n.timingSplit.waitMs || 0)}`
+            : ''
           const splitHtml = splitSum > 0
-            ? `<div class="evg-node-split"><i style="width:${((n.timingSplit.llmMs / splitSum) * 100).toFixed(1)}%;background:var(--c-llm)"></i><i style="width:${((n.timingSplit.toolMs / splitSum) * 100).toFixed(1)}%;background:var(--c-tool)"></i><i style="width:${((n.timingSplit.waitMs / splitSum) * 100).toFixed(1)}%;background:var(--c-wait)"></i></div>`
+            ? `<div class="evg-node-split" title="${escHtml(splitTitle)}"><i style="width:${((n.timingSplit.llmMs / splitSum) * 100).toFixed(1)}%;background:var(--c-llm)"></i><i style="width:${((n.timingSplit.toolMs / splitSum) * 100).toFixed(1)}%;background:var(--c-tool)"></i><i style="width:${((n.timingSplit.waitMs / splitSum) * 100).toFixed(1)}%;background:var(--c-wait)"></i></div>`
+            : ''
+          const subRowHtml = (subLeft || subRight)
+            ? `<div class="evg-node-sub">` +
+              `<div class="branch-node-action" title="${escHtml(subLeft)}">${escHtml(subLeft)}</div>` +
+              (subRight ? `<span class="evg-node-branch" title="${escHtml(subRight)}">${escHtml(subRight)}</span>` : '') +
+              `</div>`
             : ''
 
+          const routeHtml = isHandoff && n.agent
+            ? `<div class="evg-handoff-route" title="${escHtml(n.agent)}">${escHtml(n.agent)}</div>`
+            : ''
           el.innerHTML =
             `<div class="branch-node-top">` +
             `<div class="branch-node-top-left"><span class="${dotCls}"></span>${chips.join('')}</div>` +
-            `<span class="evg-node-ts num">${escHtml(fmtTimeSec(n.ts))}</span>` +
+            `<div class="evg-node-top-right">${topRightBadgeHtml}<span class="evg-node-ts num">${escHtml(fmtTimeSec(n.ts))}</span></div>` +
             `</div>` +
+            routeHtml +
             `<div class="branch-node-title" title="${escHtml(n.title)}">${escHtml(localizeJoinTitle(n.title))}</div>` +
-            (actionTxt ? `<div class="branch-node-action" title="${escHtml(actionTxt)}">${escHtml(actionTxt)}</div>` : '') +
+            subRowHtml +
+            pillsHtml +
             `<div class="branch-node-bot num">` +
-            `<span class="evg-node-agent" title="${escHtml(agentRaw)}">${agentLabel}</span>` +
-            `<span class="branch-node-metrics">${escHtml(botRight)}</span>` +
+            `<span class="evg-node-agent" title="${escHtml(n.provider ? providerLabel(n.provider) + (n.model ? ' · ' + n.model : '') : (n.agent || n.source))}">${botLeftHtml}</span>` +
+            `<span class="branch-node-metrics" title="${escHtml(botRightTitle)}">${botRightHtml}</span>` +
             `</div>` +
             splitHtml
 
+          el.addEventListener('pointerenter', () => {
+            if (!evgViewCtx || (evgDrag && evgDrag.moved)) return
+            evgViewCtx.hoverNodeId = n.id
+            applyEvgHighlight()
+          })
+          el.addEventListener('pointerleave', () => {
+            if (!evgViewCtx) return
+            if (evgViewCtx.hoverNodeId === n.id) evgViewCtx.hoverNodeId = null
+            applyEvgHighlight()
+          })
           el.addEventListener('click', (ev) => {
             if (Date.now() < evgSuppressClickUntil) return
             ev.stopPropagation()
             state.evgSelectedId = n.id
-            document.querySelectorAll('.evg-node.selected').forEach((x) => x.classList.remove('selected'))
-            el.classList.add('selected')
+            applyEvgHighlight()
             openEventDrawer(n)
+          })
+          el.addEventListener('dblclick', (ev) => {
+            ev.stopPropagation()
+            state.evgSelectedId = n.id
+            state.evgZoom = Math.max(state.evgZoom || 1, 0.96)
+            centerEvgOnNode(n.id)
+            applyEvgHighlight()
           })
           stage.appendChild(el)
           nodeRefs.push({ id: n.id, el, x: n.x, y: n.y, w: n.w, h: n.h })
@@ -12689,6 +13634,10 @@
         axisCol.append(axisHead, axisTrack)
         evgVp.appendChild(axisCol)
 
+        const edgeTipEl = document.createElement('div')
+        edgeTipEl.className = 'evg-edge-tip hidden'
+        evgVp.appendChild(edgeTipEl)
+
         root.appendChild(evgVp)
         container.appendChild(root)
 
@@ -12713,14 +13662,23 @@
           svg,
           axisCol,
           axisW,
+          edgeTipEl,
           nodes: nodeRefs,
           regions: regionRefs,
           pills: pillRefs,
+          pillRefs,
+          edgeRefs,
           ticks: tickRefs,
+          hoverNodeId: null,
+          hoverEdgeId: null,
+          legendLock: null,
+          legendHover: null,
           totalW: layout.stageWidth,
           totalH: layout.stageHeight,
           resizeObs,
         }
+        bindEvgLegendHandlers()
+        applyEvgHighlight()
 
         if (state.evgCameraMode === 'focus' || state.evgCameraMode === 'fit') {
           requestAnimationFrame(() => applyEvgCameraOrTransform())
@@ -12779,6 +13737,43 @@
             } else {
               state.evgCameraMode = 'focus'
               focusCurrentEvg()
+            }
+            return
+          } else if (e.key === 'f' || e.key === 'F') {
+            e.preventDefault()
+            state.evgCameraMode = 'fit'
+            fitEvgView()
+            return
+          } else if (e.key === 'c' || e.key === 'C') {
+            e.preventDefault()
+            state.evgCameraMode = 'focus'
+            focusCurrentEvg()
+            return
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            state.evgSelectedId = null
+            if (evgViewCtx) {
+              evgViewCtx.hoverNodeId = null
+              evgViewCtx.hoverEdgeId = null
+              evgViewCtx.legendLock = null
+            }
+            hideEvgEdgeTip()
+            applyEvgHighlight()
+            if ($('drawer').classList.contains('open')) closeDrawer()
+            return
+          } else if (e.key === '[' || e.key === ']') {
+            e.preventDefault()
+            if (!layout.nodes.length) return
+            const curIdx = state.evgSelectedId ? layout.nodes.findIndex((x) => x.id === state.evgSelectedId) : -1
+            const nextIdx = e.key === ']'
+              ? (curIdx < 0 ? 0 : (curIdx + 1) % layout.nodes.length)
+              : (curIdx < 0 ? layout.nodes.length - 1 : (curIdx - 1 + layout.nodes.length) % layout.nodes.length)
+            const picked = layout.nodes[nextIdx]
+            if (picked) {
+              state.evgSelectedId = picked.id
+              applyEvgHighlight()
+              centerEvgOnNode(picked.id)
+              openEventDrawer(picked)
             }
             return
           }
@@ -12894,9 +13889,11 @@
         evgVp.addEventListener('click', (e) => {
           if (Date.now() < evgSuppressClickUntil) return
           if (e.target.closest('.evg-node, .evg-region-btn, .evg-edge-pill, .evg-axis-col')) return
-          if (state.evgSelectedId) {
+          if (state.evgSelectedId || (evgViewCtx && evgViewCtx.legendLock)) {
             state.evgSelectedId = null
-            document.querySelectorAll('.evg-node.selected').forEach((x) => x.classList.remove('selected'))
+            if (evgViewCtx) evgViewCtx.legendLock = null
+            hideEvgEdgeTip()
+            applyEvgHighlight()
           }
         })
       }
@@ -13665,18 +14662,134 @@
           ab.innerHTML = `${agentIconHtml(evNode.provider, 11)}<span>${escHtml(providerLabel(evNode.provider) + (evNode.model ? ` · ${evNode.model}` : ''))}</span>`
           badges.appendChild(ab)
         }
+        if (evNode.inCriticalPath) badges.appendChild(mkBadge(t('evgChipCp'), 'warn'))
         if (evNode.roundLabel) badges.appendChild(mkBadge(evNode.roundLabel, 'warn'))
+        if (linkedTree) {
+          const treeLs = resolveNodeLiveState(linkedTree)
+          if (linkedTree.failedPreflight) badges.appendChild(mkBadge(t('evgChipPreflight'), 'err'))
+          else if (treeLs && treeLs !== 'done') badges.appendChild(mkBadge(liveStateBadgeLabel(treeLs) || treeLs, treeLs === 'working' ? 'good' : treeLs === 'error' ? 'err' : 'warn'))
+          if (linkedTree.isRetry) badges.appendChild(mkBadge(t('tagRetry'), 'warn'))
+          else if (linkedTree.isFollowUp) badges.appendChild(mkBadge(t('evgChipFollowUp'), 'warn'))
+          if (linkedTree.kind === 'subagent') badges.appendChild(mkBadge(t('evgChipSubagent')))
+          if (linkedTree.meta) {
+            const m = linkedTree.meta
+            if (m.role) badges.appendChild(mkBadge(roleLabel(m.role)))
+            if (m.group !== undefined) badges.appendChild(mkBadge(String(m.group)))
+            if (m.workItem !== undefined) badges.appendChild(mkBadge(String(m.workItem)))
+            if (m.stage !== undefined) badges.appendChild(mkBadge(String(m.stage)))
+            if (Array.isArray(m.tags)) {
+              for (const tag of m.tags.slice(0, 2)) badges.appendChild(mkBadge(String(tag)))
+            }
+          }
+        } else if (evNode.agent) {
+          badges.appendChild(mkBadge(evNode.agent))
+        }
 
+        const isZh = state.lang === 'zh'
+        const endedTs = (linkedTree && linkedTree.endedAt) || (evNode.durationMs > 0 ? evNode.ts + evNode.durationMs : null)
+        const wallActiveTxt = linkedTree && linkedTree.wallMs > 0
+          ? `${fmtDuration(linkedTree.wallMs)} / ${fmtDuration(linkedTree.activeMs)}`
+          : (evNode.durationMs > 0 ? fmtDuration(evNode.durationMs) : '—')
+        const tokReqParts = [typeof evNode.tokens === 'number' ? fmtTokens(evNode.tokens) : '—']
+        const effReq = typeof evNode.requestCount === 'number' ? evNode.requestCount : (linkedTree && typeof linkedTree.requestCount === 'number' ? linkedTree.requestCount : null)
+        if (effReq !== null) tokReqParts.push(t('evgReqShort', { count: effReq }))
+        if (typeof evNode.turnCount === 'number' && evNode.turnCount > 0) tokReqParts.push(`${evNode.turnCount} ${t('evgDrawerTurns')}`)
         const kv = [
           [t('drawerStartedAt'), fmtDateTime(evNode.ts)],
-          [t('drawerWallActive'), evNode.durationMs > 0 ? fmtDuration(evNode.durationMs) : '—'],
-          ['Tokens', typeof evNode.tokens === 'number' ? fmtTokens(evNode.tokens) : '—'],
-          [t('evgDrawerContext'), typeof evNode.contextPct === 'number' ? `${evNode.contextPct}%` : '—'],
+          [t('evgDrawerEndedAt'), endedTs ? fmtDateTime(endedTs) : '—'],
+          [t('drawerWallActive'), wallActiveTxt, lvlCls(evNode.durationMs > 0 ? orchDurationLevel(evNode.durationMs) : '', 'val-')],
+          ['Tokens / Req', tokReqParts.join(' · ')],
         ]
+        if (typeof evNode.estimatedCostUsd === 'number') {
+          kv.push([t('evgDrawerCost'), `~${fmtUsd(evNode.estimatedCostUsd)}`])
+        }
+        if (typeof evNode.cacheHitRate === 'number') {
+          kv.push([t('evgDrawerCacheHit'), `${(evNode.cacheHitRate * 100).toFixed(1)}%`, lvlCls(cacheHitLevel(evNode.cacheHitRate), 'val-')])
+        }
+        if (
+          typeof evNode.inputTokens === 'number' ||
+          typeof evNode.cacheReadTokens === 'number' ||
+          typeof evNode.outputTokens === 'number'
+        ) {
+          const tbParts = [
+            `In ${fmtTokens(evNode.inputTokens || 0)}`,
+            `CacheR ${fmtTokens(evNode.cacheReadTokens || 0)}`,
+            `Out ${fmtTokens(evNode.outputTokens || 0)}`,
+          ]
+          if (typeof evNode.reasoningTokens === 'number' && evNode.reasoningTokens > 0) {
+            tbParts.push(`Reason ${fmtTokens(evNode.reasoningTokens)}`)
+          }
+          kv.push([t('evgDrawerTokBreak'), tbParts.join(' / ')])
+        }
+        const ctxUsed = linkedTree ? (linkedTree.currentContextUsed ?? linkedTree.peakContextUsed) : null
+        const ctxWin = linkedTree ? linkedTree.contextWindow : null
+        let ctxTxt = typeof evNode.contextPct === 'number' ? `${evNode.contextPct}%` : '—'
+        if (typeof ctxUsed === 'number' && typeof ctxWin === 'number' && ctxWin > 0) {
+          ctxTxt = `${fmtTokens(ctxUsed)} / ${fmtTokens(ctxWin)}${typeof evNode.contextPct === 'number' ? ` (${evNode.contextPct}%)` : ''}`
+        }
+        kv.push([t('evgDrawerContext'), ctxTxt, lvlCls(contextUsageLevel(evNode.contextPct, ctxUsed), 'val-')])
+        if (linkedTree && typeof linkedTree.idleMs === 'number' && linkedTree.idleMs >= 1000) {
+          kv.push([t('drawerIdleExcluded'), fmtDuration(linkedTree.idleMs)])
+        }
+        if (typeof evNode.humanGateMs === 'number' && evNode.humanGateMs > 0) {
+          kv.push([t('evgDrawerHumanGate'), fmtDuration(evNode.humanGateMs), ' val-warn'])
+        }
+        const sigParts = []
+        const effComp = typeof evNode.compactionCount === 'number' ? evNode.compactionCount : (linkedTree && typeof linkedTree.compactionCount === 'number' ? linkedTree.compactionCount : 0)
+        const effErr = typeof evNode.toolErrorCount === 'number' ? evNode.toolErrorCount : 0
+        const effStreak = linkedTree && typeof linkedTree.consecutiveToolErrorMax === 'number' ? linkedTree.consecutiveToolErrorMax : 0
+        if (effComp > 0) sigParts.push(t('evgPillCompaction', { count: effComp }))
+        if (effErr > 0) sigParts.push(t('evgPillToolErr', { count: effErr }))
+        if (effStreak > 0) sigParts.push(`${t('evgChipErrPulse')}×${effStreak}`)
+        if (sigParts.length > 0) kv.push([t('evgDrawerSignals'), sigParts.join(' · '), ' val-warn'])
+        if (evNode.branch) kv.push([t('evgDrawerBranch'), evNode.branch])
+        if (linkedTree && linkedTree.workspacePath) kv.push([t('reqWorkspace'), shortPath(linkedTree.workspacePath)])
+        if (evNode.skillsSummary) kv.push([t('evgDrawerSkills'), evNode.skillsSummary])
+        if (typeof evNode.mcpCalls === 'number' && evNode.mcpCalls > 0) {
+          const mcpErr = typeof evNode.mcpErrors === 'number' && evNode.mcpErrors > 0 ? ` (${evNode.mcpErrors} err)` : ''
+          kv.push([t('evgDrawerMcp'), `${evNode.mcpCalls}${mcpErr}`, mcpErr ? ' val-warn' : ''])
+        }
         if (evNode.agent) kv.push([t('sessHealthRole'), evNode.agent])
         if (evNode.action) kv.push([t('evgDrawerAction'), evNode.action])
+        if (linkedTree && linkedTree.usageAttribution) {
+          const ua = linkedTree.usageAttribution
+          let uaText = ua.status
+          if (ua.status === 'shared_session_rolled_up') {
+            uaText = isZh
+              ? `已计入共享会话 ${ua.attributedToNodeId || ''}（整段 ${fmtTokens(ua.sessionTotalTokens || 0)}）`
+              : `Rolled up to ${ua.attributedToNodeId || 'primary'} (session total ${fmtTokens(ua.sessionTotalTokens || 0)})`
+          } else if (ua.status === 'zero_requests') {
+            uaText = isZh ? '真实零请求' : 'Zero requests'
+          } else if (ua.status === 'unlinked_no_session') {
+            uaText = isZh ? '未关联会话（数据缺失）' : 'Unlinked (no session data)'
+          } else if (ua.status === 'failed_preflight') {
+            uaText = isZh ? '派工前失败（未启动会话）' : 'Failed preflight (no session started)'
+          } else if (ua.status === 'pricing_unavailable') {
+            uaText = isZh ? '已计量（价格未知）' : 'Attributed (pricing unavailable)'
+          } else if (ua.status === 'attributed') {
+            uaText = isZh ? '已独立/主节点计量' : 'Attributed (whole session)'
+          }
+          kv.push([isZh ? '消耗归因' : 'Usage attribution', uaText])
+        }
+        if (linkedTree && linkedTree.linkEvidence && linkedTree.linkEvidence.identityEvidence) {
+          const ie = linkedTree.linkEvidence.identityEvidence
+          const parts = [ie.status, ie.reason]
+          if (typeof ie.candidateCount === 'number' && ie.candidateCount > 1) {
+            parts.push(isZh ? `候选=${ie.candidateCount}` : `candidates=${ie.candidateCount}`)
+          }
+          if (ie.missingReason) parts.push(ie.missingReason)
+          kv.push([isZh ? '关联依据' : 'Link evidence', parts.filter(Boolean).join(' · ')])
+        }
+        if (linkedTree && linkedTree.failureSummary) {
+          const fs = linkedTree.failureSummary
+          const fParts = [fs.preflightReason, fs.terminationReason, fs.lastFailure, fs.lastError].filter(Boolean)
+          if (fParts.length > 0) kv.push([t('evgDrawerFailure'), fParts.join(' · '), ' val-err'])
+        }
+        if (linkedTree && linkedTree.waitingOnHuman) {
+          kv.push([isZh ? '等待人工' : 'Waiting on human', linkedTree.waitingOnHuman, ' val-warn'])
+        }
         $('drawer-grid').innerHTML = kv
-          .map(([k, v]) => `<div class="drawer-kv"><span class="drawer-k">${escHtml(k)}</span><span class="drawer-v">${escHtml(v)}</span></div>`)
+          .map(([k, v, cls]) => `<div class="drawer-kv"><span class="drawer-k">${escHtml(k)}</span><span class="drawer-v${cls || ''}">${escHtml(v)}</span></div>`)
           .join('')
         $('drawer-extra').textContent = evNode.linkedNodeId ? `${evNode.linkedNodeId}` : ''
 

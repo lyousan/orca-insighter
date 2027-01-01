@@ -3585,7 +3585,7 @@ export function buildRunGraph(
     liveSummary: liveEnrich.liveSummary,
   }
   if (!opts?.skipEventGraph) {
-    runGraphOut.eventGraph = buildEventGraph({ graph: runGraphOut, files, snapshot, nowMs })
+    runGraphOut.eventGraph = buildEventGraph({ graph: runGraphOut, files, snapshot, nowMs, pricing: opts?.pricing })
   }
   return runGraphOut
 }
@@ -3595,7 +3595,8 @@ export function buildSessionSubagentGraph(
   files: readonly ParsedSessionFile[],
   bindings: RuntimeBindingsSnapshot,
   confidenceFilter: LinkConfidence | 'all' | readonly LinkConfidence[] = 'all',
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  opts?: { pricing?: PricingEvalContext }
 ): RunGraphResponse | null {
   const lookup = buildSessionLookup(files)
   const rootFile = lookup.bySessionId.get(rootSessionId)
@@ -3827,7 +3828,13 @@ export function buildSessionSubagentGraph(
     flowEvents: liveEnrich.flowEvents,
     liveSummary: liveEnrich.liveSummary,
   }
-  sessionGraphOut.eventGraph = buildEventGraph({ graph: sessionGraphOut, files, snapshot: null, nowMs })
+  sessionGraphOut.eventGraph = buildEventGraph({
+    graph: sessionGraphOut,
+    files,
+    snapshot: null,
+    nowMs,
+    pricing: opts?.pricing,
+  })
   return sessionGraphOut
 }
 

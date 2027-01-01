@@ -50,6 +50,22 @@ export interface EventGraphLayoutNode {
   inCriticalPath: boolean
   hasSuspicious: boolean
   hasWait: boolean
+  estimatedCostUsd: number | null
+  cacheHitRate: number | null
+  requestCount: number | null
+  turnCount: number | null
+  branch: string | null
+  toolErrorCount: number | null
+  compactionCount: number | null
+  humanGateMs: number | null
+  inputTokens: number | null
+  cacheReadTokens: number | null
+  cacheWriteTokens: number | null
+  outputTokens: number | null
+  reasoningTokens: number | null
+  skillsSummary: string | null
+  mcpCalls: number | null
+  mcpErrors: number | null
 }
 
 export interface EventGraphLayoutPill {
@@ -160,13 +176,13 @@ const NODE_KIND_ORDER: Record<EventNodeKind, number> = {
 }
 
 const NODE_SIZES: Record<EventNodeKind, { w: number; h: number }> = {
-  milestone: { w: 248, h: 88 },
-  fork: { w: 204, h: 74 },
-  join: { w: 204, h: 74 },
-  wait_gap: { w: 260, h: 104 },
-  span: { w: 244, h: 106 },
-  error_pulse: { w: 236, h: 102 },
-  handoff: { w: 236, h: 102 },
+  milestone: { w: 268, h: 118 },
+  fork: { w: 224, h: 86 },
+  join: { w: 224, h: 86 },
+  wait_gap: { w: 268, h: 118 },
+  span: { w: 268, h: 136 },
+  error_pulse: { w: 252, h: 112 },
+  handoff: { w: 252, h: 112 },
 }
 
 const LEFT_GUTTER = 36
@@ -325,6 +341,22 @@ function toLayoutNode(
     inCriticalPath: Boolean(override?.inCriticalPath ?? cpNodeSet.has(n.id)),
     hasSuspicious: Boolean(override?.hasSuspicious ?? (hasSusp || n.kind === 'error_pulse')),
     hasWait: Boolean(override?.hasWait ?? hasWait),
+    estimatedCostUsd: override?.estimatedCostUsd !== undefined ? override.estimatedCostUsd : (n.estimatedCostUsd ?? null),
+    cacheHitRate: override?.cacheHitRate !== undefined ? override.cacheHitRate : (n.cacheHitRate ?? null),
+    requestCount: override?.requestCount !== undefined ? override.requestCount : (n.requestCount ?? null),
+    turnCount: override?.turnCount !== undefined ? override.turnCount : (n.turnCount ?? null),
+    branch: override?.branch !== undefined ? override.branch : (n.branch ?? null),
+    toolErrorCount: override?.toolErrorCount !== undefined ? override.toolErrorCount : (n.toolErrorCount ?? null),
+    compactionCount: override?.compactionCount !== undefined ? override.compactionCount : (n.compactionCount ?? null),
+    humanGateMs: override?.humanGateMs !== undefined ? override.humanGateMs : (n.humanGateMs ?? null),
+    inputTokens: override?.inputTokens !== undefined ? override.inputTokens : (n.inputTokens ?? null),
+    cacheReadTokens: override?.cacheReadTokens !== undefined ? override.cacheReadTokens : (n.cacheReadTokens ?? null),
+    cacheWriteTokens: override?.cacheWriteTokens !== undefined ? override.cacheWriteTokens : (n.cacheWriteTokens ?? null),
+    outputTokens: override?.outputTokens !== undefined ? override.outputTokens : (n.outputTokens ?? null),
+    reasoningTokens: override?.reasoningTokens !== undefined ? override.reasoningTokens : (n.reasoningTokens ?? null),
+    skillsSummary: override?.skillsSummary !== undefined ? override.skillsSummary : (n.skillsSummary ?? null),
+    mcpCalls: override?.mcpCalls !== undefined ? override.mcpCalls : (n.mcpCalls ?? null),
+    mcpErrors: override?.mcpErrors !== undefined ? override.mcpErrors : (n.mcpErrors ?? null),
   }
 }
 
@@ -638,6 +670,36 @@ export function computeEventGraphLayout(
           let maxCtx: number | null = null
           let anyInf = false
           let anyCp = false
+          let costSum = 0
+          let hasCost = false
+          let reqSum = 0
+          let hasReq = false
+          let turnSum = 0
+          let hasTurn = false
+          let toolErrSum = 0
+          let hasToolErr = false
+          let compSum = 0
+          let hasComp = false
+          let gateSum = 0
+          let hasGate = false
+          let inSum = 0
+          let hasIn = false
+          let crSum = 0
+          let hasCr = false
+          let cwSum = 0
+          let hasCw = false
+          let outSum = 0
+          let hasOut = false
+          let reasSum = 0
+          let hasReas = false
+          let mcpCallSum = 0
+          let hasMcpCall = false
+          let mcpErrSum = 0
+          let hasMcpErr = false
+          let cacheSum = 0
+          let cacheCnt = 0
+          let firstBranch: string | null = null
+          const skillSet: string[] = []
           const flags: SuspiciousFlag[] = []
           const l2Lists: EventL2Entry[][] = []
           for (let j = 0; j < grp.length; j++) {
@@ -655,11 +717,40 @@ export function computeEventGraphLayout(
             if (typeof m.contextPct === 'number' && (maxCtx === null || m.contextPct > maxCtx)) {
               maxCtx = m.contextPct
             }
+            if (typeof m.estimatedCostUsd === 'number') { costSum += m.estimatedCostUsd; hasCost = true }
+            if (typeof m.requestCount === 'number') { reqSum += m.requestCount; hasReq = true }
+            if (typeof m.turnCount === 'number') { turnSum += m.turnCount; hasTurn = true }
+            if (typeof m.toolErrorCount === 'number') { toolErrSum += m.toolErrorCount; hasToolErr = true }
+            if (typeof m.compactionCount === 'number') { compSum += m.compactionCount; hasComp = true }
+            if (typeof m.humanGateMs === 'number') { gateSum += m.humanGateMs; hasGate = true }
+            if (typeof m.inputTokens === 'number') { inSum += m.inputTokens; hasIn = true }
+            if (typeof m.cacheReadTokens === 'number') { crSum += m.cacheReadTokens; hasCr = true }
+            if (typeof m.cacheWriteTokens === 'number') { cwSum += m.cacheWriteTokens; hasCw = true }
+            if (typeof m.outputTokens === 'number') { outSum += m.outputTokens; hasOut = true }
+            if (typeof m.reasoningTokens === 'number') { reasSum += m.reasoningTokens; hasReas = true }
+            if (typeof m.mcpCalls === 'number') { mcpCallSum += m.mcpCalls; hasMcpCall = true }
+            if (typeof m.mcpErrors === 'number') { mcpErrSum += m.mcpErrors; hasMcpErr = true }
+            if (typeof m.cacheHitRate === 'number') { cacheSum += m.cacheHitRate; cacheCnt++ }
+            if (!firstBranch && m.branch) firstBranch = m.branch
+            if (m.skillsSummary) {
+              const parts = m.skillsSummary.split(',')
+              for (let k = 0; k < parts.length; k++) {
+                const sk = parts[k].trim()
+                if (sk && skillSet.indexOf(sk) < 0 && skillSet.length < 3) skillSet.push(sk)
+              }
+            }
             if (m.confidence === 'inferred') anyInf = true
             if (cpNodeSet.has(m.id)) anyCp = true
             flags.push(...m.suspiciousFlags)
             l2Lists.push(m.l2Evidence)
           }
+          const cacheDenom = inSum + crSum + cwSum
+          const aggCacheHitRate =
+            cacheDenom > 0
+              ? Math.round((crSum / cacheDenom) * 1000) / 1000
+              : cacheCnt > 0
+                ? Math.round((cacheSum / cacheCnt) * 1000) / 1000
+                : null
           return toLayoutNode(first, cpNodeSet, {
             id: aggId,
             primaryNodeId: first.id,
@@ -679,6 +770,22 @@ export function computeEventGraphLayout(
             l2Evidence: mergeL2(l2Lists),
             inCriticalPath: anyCp,
             hasSuspicious: true,
+            estimatedCostUsd: hasCost ? Math.round(costSum * 1_000_000) / 1_000_000 : null,
+            cacheHitRate: aggCacheHitRate,
+            requestCount: hasReq ? reqSum : null,
+            turnCount: hasTurn ? turnSum : null,
+            branch: firstBranch,
+            toolErrorCount: hasToolErr ? toolErrSum : null,
+            compactionCount: hasComp ? compSum : null,
+            humanGateMs: hasGate ? gateSum : null,
+            inputTokens: hasIn ? inSum : null,
+            cacheReadTokens: hasCr ? crSum : null,
+            cacheWriteTokens: hasCw ? cwSum : null,
+            outputTokens: hasOut ? outSum : null,
+            reasoningTokens: hasReas ? reasSum : null,
+            skillsSummary: skillSet.length > 0 ? skillSet.join(', ') : null,
+            mcpCalls: hasMcpCall ? mcpCallSum : null,
+            mcpErrors: hasMcpErr ? mcpErrSum : null,
           })
         }
 

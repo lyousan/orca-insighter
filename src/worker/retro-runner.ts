@@ -588,7 +588,8 @@ export async function executeRetroQuery(
       allFiles,
       trackerSnapshot,
       'all',
-      nowMs
+      nowMs,
+      { pricing }
     )
     const wsSet = new Set<string>()
     let minStart: number | null = null

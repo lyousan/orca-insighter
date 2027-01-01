@@ -1008,7 +1008,9 @@ export class InsighterService {
           : 'all'
     if (isSessionRunId(input.runId)) {
       const sid = extractSessionIdFromRunId(input.runId)!
-      const sessionGraph = buildSessionSubagentGraph(sid, files, this.tracker.snapshot(), conf)
+      const sessionGraph = buildSessionSubagentGraph(sid, files, this.tracker.snapshot(), conf, Date.now(), {
+        pricing: { index: this.pricingCatalog.index, overrides: this.pricingOverrides },
+      })
       if (!sessionGraph) {
         throw new Error(`Session run not found: ${input.runId}`)
       }

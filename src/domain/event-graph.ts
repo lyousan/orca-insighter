@@ -22,7 +22,14 @@ import type {
 } from '../protocol'
 import type { RawInboxMessage, RunSnapshot } from '../worker/collectors/orca-cli'
 import { parseTimestampMs } from '../worker/collectors/parsers/jsonl-stream'
+import type { PricingEvalContext } from './metrics'
 import type { ParsedSessionFile, RequestRecord } from './model'
+import {
+  estimateRequestCost,
+  getBuiltinPricingIndex,
+  matchModelPricing,
+  type PricingMatchResult,
+} from './pricing'
 import { RETRO_THRESHOLDS, sanitizeSingleLine } from './retro-signals'
 
 export const EVENT_GRAPH_IPC_MAX_BYTES = 1_048_576
@@ -48,6 +55,18 @@ const SEVERITY_RANK: Record<SuspiciousFlag['severity'], number> = {
 
 function round1(v: number): number {
   return Math.round(v * 10) / 10
+}
+
+function round3(v: number): number {
+  return Math.round(v * 1000) / 1000
+}
+
+function round6(v: number): number {
+  return Math.round(v * 1_000_000) / 1_000_000
+}
+
+function nonNegInt(v: number | null | undefined): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.round(v)) : null
 }
 
 function fmtDurSec(ms: number): string {
@@ -90,6 +109,22 @@ function makeBaseNode(params: {
   roundLabel?: string | null
   suspiciousFlags?: SuspiciousFlag[]
   l2Evidence?: EventL2Entry[]
+  estimatedCostUsd?: number | null
+  cacheHitRate?: number | null
+  requestCount?: number | null
+  turnCount?: number | null
+  branch?: string | null
+  toolErrorCount?: number | null
+  compactionCount?: number | null
+  humanGateMs?: number | null
+  inputTokens?: number | null
+  cacheReadTokens?: number | null
+  cacheWriteTokens?: number | null
+  outputTokens?: number | null
+  reasoningTokens?: number | null
+  skillsSummary?: string | null
+  mcpCalls?: number | null
+  mcpErrors?: number | null
 }): EventNodeDto {
   return {
     id: params.id,
@@ -112,6 +147,168 @@ function makeBaseNode(params: {
     roundLabel: params.roundLabel ?? null,
     suspiciousFlags: params.suspiciousFlags ? [...params.suspiciousFlags] : [],
     l2Evidence: params.l2Evidence ? [...params.l2Evidence] : [],
+    estimatedCostUsd:
+      typeof params.estimatedCostUsd === 'number' && Number.isFinite(params.estimatedCostUsd)
+        ? round6(Math.max(0, params.estimatedCostUsd))
+        : null,
+    cacheHitRate:
+      typeof params.cacheHitRate === 'number' && Number.isFinite(params.cacheHitRate)
+        ? round3(Math.max(0, Math.min(1, params.cacheHitRate)))
+        : null,
+    requestCount: nonNegInt(params.requestCount),
+    turnCount: nonNegInt(params.turnCount),
+    branch: params.branch ? sanitizeShort(params.branch, 48) || null : null,
+    toolErrorCount: nonNegInt(params.toolErrorCount),
+    compactionCount: nonNegInt(params.compactionCount),
+    humanGateMs: nonNegInt(params.humanGateMs),
+    inputTokens: nonNegInt(params.inputTokens),
+    cacheReadTokens: nonNegInt(params.cacheReadTokens),
+    cacheWriteTokens: nonNegInt(params.cacheWriteTokens),
+    outputTokens: nonNegInt(params.outputTokens),
+    reasoningTokens: nonNegInt(params.reasoningTokens),
+    skillsSummary: params.skillsSummary ? sanitizeShort(params.skillsSummary, 64) || null : null,
+    mcpCalls: nonNegInt(params.mcpCalls),
+    mcpErrors: nonNegInt(params.mcpErrors),
+  }
+}
+
+function computeSpanTelemetry(
+  file: ParsedSessionFile | null | undefined,
+  tn: TreeNodeDto,
+  getPricingMatch: (model: string | null | undefined) => PricingMatchResult
+): {
+  estimatedCostUsd: number | null
+  cacheHitRate: number | null
+  requestCount: number | null
+  turnCount: number | null
+  branch: string | null
+  toolErrorCount: number | null
+  compactionCount: number | null
+  humanGateMs: number | null
+  inputTokens: number | null
+  cacheReadTokens: number | null
+  cacheWriteTokens: number | null
+  outputTokens: number | null
+  reasoningTokens: number | null
+  skillsSummary: string | null
+  mcpCalls: number | null
+  mcpErrors: number | null
+} {
+  const isRolledUp = tn.usageAttribution?.status === 'shared_session_rolled_up'
+  const branch = file?.session.branch ?? null
+  const compactionCount =
+    typeof tn.compactionCount === 'number'
+      ? tn.compactionCount
+      : (file?.session.signals?.compactionCount ?? null)
+  const toolErrorCount = file?.session.signals ? file.session.signals.toolErrorCount : null
+  const turnCount = file?.turns ? file.turns.length : null
+  let humanGateMs: number | null = null
+  if (file?.turns && file.turns.length > 0) {
+    let gateSum = 0
+    for (const t of file.turns) {
+      gateSum += Math.max(0, t.humanGateMs ?? 0)
+    }
+    if (gateSum > 0) humanGateMs = Math.round(gateSum)
+  }
+  let skillsSummary: string | null = null
+  if (file?.skillCalls && file.skillCalls.length > 0) {
+    const topSkills = [...file.skillCalls]
+      .sort((a, b) => b.calls - a.calls || a.name.localeCompare(b.name))
+      .slice(0, 3)
+      .map((s) => s.name)
+      .filter(Boolean)
+    if (topSkills.length > 0) skillsSummary = topSkills.join(', ')
+  }
+  let mcpCalls: number | null = null
+  let mcpErrors: number | null = null
+  if (file?.mcpCalls && file.mcpCalls.length > 0) {
+    let calls = 0
+    let errors = 0
+    for (const m of file.mcpCalls) {
+      calls += Math.max(0, m.calls)
+      errors += Math.max(0, m.errors)
+    }
+    mcpCalls = calls
+    mcpErrors = errors
+  }
+
+  if (isRolledUp) {
+    return {
+      estimatedCostUsd: null,
+      cacheHitRate: null,
+      requestCount: null,
+      turnCount,
+      branch,
+      toolErrorCount,
+      compactionCount,
+      humanGateMs,
+      inputTokens: null,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
+      outputTokens: null,
+      reasoningTokens: null,
+      skillsSummary,
+      mcpCalls,
+      mcpErrors,
+    }
+  }
+
+  const requestCount = tn.requestCount > 0 ? tn.requestCount : (file ? file.requests.length : null)
+  let inputTokens: number | null = null
+  let cacheReadTokens: number | null = null
+  let cacheWriteTokens: number | null = null
+  let outputTokens: number | null = null
+  let reasoningTokens: number | null = null
+  let cacheHitRate: number | null = null
+  let estimatedCostUsd: number | null = null
+
+  if (file && file.requests.length > 0) {
+    let sumIn = 0
+    let sumCr = 0
+    let sumCw = 0
+    let sumOut = 0
+    let sumReas = 0
+    let costSum = 0
+    let matchedCount = 0
+    for (const r of file.requests) {
+      sumIn += Math.max(0, r.inputTokens)
+      sumCr += Math.max(0, r.cacheReadTokens)
+      sumCw += Math.max(0, r.cacheWriteTokens)
+      sumOut += Math.max(0, r.outputTokens)
+      sumReas += Math.max(0, r.reasoningTokens)
+      const c = estimateRequestCost(r, getPricingMatch(r.model)).totalUsd
+      if (typeof c === 'number' && Number.isFinite(c)) {
+        costSum += c
+        matchedCount++
+      }
+    }
+    inputTokens = sumIn
+    cacheReadTokens = sumCr
+    cacheWriteTokens = sumCw
+    outputTokens = sumOut
+    reasoningTokens = sumReas
+    const denom = sumIn + sumCr + sumCw
+    cacheHitRate = denom > 0 ? sumCr / denom : null
+    estimatedCostUsd = matchedCount > 0 ? costSum : null
+  }
+
+  return {
+    estimatedCostUsd,
+    cacheHitRate,
+    requestCount,
+    turnCount,
+    branch,
+    toolErrorCount,
+    compactionCount,
+    humanGateMs,
+    inputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    reasoningTokens,
+    skillsSummary,
+    mcpCalls,
+    mcpErrors,
   }
 }
 
@@ -270,11 +467,24 @@ export function buildEventGraph(input: {
   files: readonly ParsedSessionFile[]
   snapshot?: RunSnapshot | null
   nowMs?: number
+  pricing?: PricingEvalContext
 }): EventGraphDto {
   const { graph, files, snapshot } = input
   const nowMs = input.nowMs ?? graph.generatedAt ?? Date.now()
   const runId = graph.run.runId
   const baseTs = graph.run.startedAt ?? graph.timeline.minMs ?? nowMs
+  const pricingIndex = input.pricing?.index ?? getBuiltinPricingIndex()
+  const pricingOverrides = input.pricing?.overrides ?? []
+  const pricingMatchCache = new Map<string, PricingMatchResult>()
+  const getPricingMatch = (model: string | null | undefined): PricingMatchResult => {
+    const key = model ?? ''
+    let m = pricingMatchCache.get(key)
+    if (!m) {
+      m = matchModelPricing(model, pricingIndex, pricingOverrides)
+      pricingMatchCache.set(key, m)
+    }
+    return m
+  }
 
   const fileBySessionId = new Map<string, ParsedSessionFile>()
   for (const f of files) {
@@ -381,16 +591,68 @@ export function buildEventGraph(input: {
     ...spanNodesToEmit.map((n) => n.endedAt ?? ((n.startedAt ?? startMs) + Math.max(n.wallMs, 0)))
   )
 
+  const isSessionSource = graph.run.source === 'session'
+  const primaryCoordSid = graph.tree.sessionId ?? graph.run.coordinatorLink?.sessionId ?? null
+  const coordFile = primaryCoordSid ? fileBySessionId.get(primaryCoordSid) : undefined
+  const coordProvider = graph.tree.provider ?? graph.run.coordinatorLink?.provider ?? graph.run.provider ?? null
+  const coordModel =
+    graph.tree.model ??
+    (coordFile?.session.models && coordFile.session.models.length > 0
+      ? coordFile.session.models[coordFile.session.models.length - 1]
+      : null)
+  const coordRole = graph.tree.meta?.role ?? coordFile?.session.agentRole ?? 'coordinator'
+  const coordContextPct =
+    typeof graph.tree.usedPct === 'number'
+      ? graph.tree.usedPct
+      : typeof graph.run.coordinatorLink?.usedPct === 'number'
+        ? graph.run.coordinatorLink.usedPct
+        : coordFile?.session.peakContextUsed &&
+            coordFile.session.contextWindow &&
+            coordFile.session.contextWindow > 0
+          ? round1((coordFile.session.peakContextUsed / coordFile.session.contextWindow) * 100)
+          : null
+  const coordL2: EventL2Entry[] = []
+  if (graph.run.coordinatorLinks && graph.run.coordinatorLinks.length > 1) {
+    coordL2.push({
+      ts: startMs,
+      msg: `Coordinator relay across ${graph.run.coordinatorLinks.length} sessions`,
+      durationMs: null,
+      level: 'info',
+    })
+  }
+  const coordTelemetry =
+    !isSessionSource && coordFile
+      ? computeSpanTelemetry(
+          coordFile,
+          { ...graph.tree, requestCount: coordFile.requests.length, usageAttribution: undefined },
+          getPricingMatch
+        )
+      : null
+  const coordOwnTokens =
+    !isSessionSource && coordFile && coordFile.requests.length > 0
+      ? coordFile.requests.reduce(
+          (s, r) => s + r.inputTokens + r.outputTokens + r.cacheReadTokens + r.cacheWriteTokens,
+          0
+        )
+      : null
+
   const startNode = makeBaseNode({
     id: `ev_start:${runId}`,
     ts: startMs,
     durationMs: 0,
     kind: 'milestone',
-    source: graph.run.source === 'session' ? 'derived' : 'orca_cli',
+    source: isSessionSource ? 'derived' : 'orca_cli',
     confidence: 'exact',
     title: sanitizeShort(graph.run.objective || runId, 64),
     action: 'start',
+    agent: coordRole,
+    provider: coordProvider,
+    model: coordModel,
+    tokens: coordOwnTokens,
+    contextPct: coordContextPct,
     linkedNodeId: graph.tree.id,
+    l2Evidence: coordL2,
+    ...(coordTelemetry ?? {}),
   })
   nodes.push(startNode)
 
@@ -444,6 +706,7 @@ export function buildEventGraph(input: {
       })
     }
 
+    const spanTelemetry = computeSpanTelemetry(file, tn, getPricingMatch)
     const spanNode = makeBaseNode({
       id: `ev_span:${tn.id}`,
       ts: tnStart,
@@ -462,6 +725,7 @@ export function buildEventGraph(input: {
       linkedNodeId: tn.id,
       suspiciousFlags: flags,
       l2Evidence: l2,
+      ...spanTelemetry,
     })
     nodes.push(spanNode)
     spanEventByTreeId.set(tn.id, spanNode)
@@ -699,11 +963,24 @@ export function buildEventGraph(input: {
     }
   }
 
-  // Register root fallback handle for coordinator
-  if (!handleToSpanId.has('coordinator')) {
-    handleToSpanId.set('coordinator', startNode.id)
+  // Register coordinator hub handles so worker <-> coordinator inbox messages always link
+  const coordHubId =
+    graph.run.source === 'session'
+      ? (spanEventByTreeId.get(graph.tree.id)?.id ?? startNode.id)
+      : startNode.id
+  registerHandle('coordinator', coordHubId, false)
+  registerHandle(runId, coordHubId, false)
+  registerHandle(graph.tree.id, coordHubId, false)
+  registerHandle(graph.run.coordinatorHandle, coordHubId, false)
+  registerHandle(graph.run.coordinatorLink?.handle, coordHubId, false)
+  for (const cl of graph.run.coordinatorLinks ?? []) {
+    registerHandle(cl.handle, coordHubId, false)
   }
-  handleToSpanId.set(runId.toLowerCase(), startNode.id)
+  if (snapshot) {
+    for (const d of snapshot.dispatchesByTask.values()) {
+      registerHandle(d.creator_handle, coordHubId, false)
+    }
+  }
 
   // Gates -> wait_gap nodes (open OR >= 120s)
   for (const g of graph.gates) {
@@ -760,6 +1037,8 @@ export function buildEventGraph(input: {
     label: string
     source: EventSource
     strength: EventStrength
+    actionKind: 'done' | 'question' | 'handoff' | 'inbox' | 'message'
+    deliveryMs: number | null
   }
   const transfers: TransferRecord[] = []
   const transferKeys = new Set<string>()
@@ -825,6 +1104,16 @@ export function buildEventGraph(input: {
       if (!fromSpan || !toSpan || fromSpan === toSpan) continue
       const fConf = tempById.get(fromSpan)?.confidence ?? 'exact'
       const tConf = tempById.get(toSpan)?.confidence ?? 'exact'
+      const mType = (msg.type ?? '').toLowerCase()
+      const outcome = typeof msg.payload?.outcome === 'string' ? msg.payload.outcome.toLowerCase() : ''
+      const actionKind: TransferRecord['actionKind'] =
+        mType === 'worker_done' || outcome === 'done'
+          ? 'done'
+          : mType === 'worker_question' || mType === 'question'
+            ? 'question'
+            : 'inbox'
+      const deliveredTs = parseTimestampMs(msg.delivered_at)
+      const deliveryMs = deliveredTs !== null && deliveredTs > mTs ? Math.round(deliveredTs - mTs) : null
       pushTransfer({
         fromSpanId: fromSpan,
         toSpanId: toSpan,
@@ -832,6 +1121,8 @@ export function buildEventGraph(input: {
         label: sanitizeShort(msg.subject || msg.type || 'inbox', 40),
         source: 'orca_inbox',
         strength: fConf === 'inferred' || tConf === 'inferred' ? 'inferred' : 'causal',
+        actionKind,
+        deliveryMs,
       })
     }
   }
@@ -855,6 +1146,8 @@ export function buildEventGraph(input: {
         label: sanitizeShort(fe.summary || fe.kind, 40),
         source: fNode?.source ?? 'derived',
         strength,
+        actionKind: fe.isDone ? 'done' : fe.kind === 'handoff' ? 'handoff' : 'message',
+        deliveryMs: null,
       })
     }
   }
@@ -865,6 +1158,10 @@ export function buildEventGraph(input: {
 
   for (const tr of transfers) {
     const hId = `ev_ho:${handoffSeq++}`
+    const fromNode = allCurrentNodesById.get(tr.fromSpanId)
+    const toNode = allCurrentNodesById.get(tr.toSpanId)
+    const fromTitle = fromNode?.agent || fromNode?.title || tr.fromSpanId
+    const toTitle = toNode?.agent || toNode?.title || tr.toSpanId
     const hNode = makeBaseNode({
       id: hId,
       ts: tr.ts,
@@ -873,14 +1170,15 @@ export function buildEventGraph(input: {
       source: tr.source,
       confidence: tr.strength === 'causal' ? 'exact' : 'inferred',
       title: tr.label || 'handoff',
-      action: tr.source === 'orca_inbox' ? 'inbox' : 'handoff',
-      linkedNodeId: allCurrentNodesById.get(tr.toSpanId)?.linkedNodeId ?? null,
+      action: tr.actionKind,
+      agent: `${sanitizeShort(fromTitle, 20)} → ${sanitizeShort(toTitle, 20)}`,
+      linkedNodeId: toNode?.linkedNodeId ?? null,
       l2Evidence: [
         {
           ts: tr.ts,
-          msg: `${allCurrentNodesById.get(tr.fromSpanId)?.title ?? tr.fromSpanId} -> ${allCurrentNodesById.get(tr.toSpanId)?.title ?? tr.toSpanId}: ${tr.label}`,
-          durationMs: null,
-          level: 'info',
+          msg: `${fromNode?.title ?? tr.fromSpanId} -> ${toNode?.title ?? tr.toSpanId}: ${tr.label}`,
+          durationMs: tr.deliveryMs,
+          level: tr.actionKind === 'done' ? 'ok' : 'info',
         },
       ],
     })
@@ -1403,10 +1701,10 @@ export function enforceEventGraphBudget(
   }
   if (fitsBudget(pass1, maxBytes, maxObjects)) return pass1
 
-  // Pass 2: clear l2Evidence completely across all nodes
+  // Pass 2: clear l2Evidence and bulky optional text across all nodes
   const pass2: EventGraphDto = {
     ...pass1,
-    nodes: pass1.nodes.map((n) => ({ ...n, l2Evidence: [] })),
+    nodes: pass1.nodes.map((n) => ({ ...n, l2Evidence: [], skillsSummary: null, branch: null })),
     coverage: { ...eg.coverage, truncated: true },
   }
   if (fitsBudget(pass2, maxBytes, maxObjects)) return pass2

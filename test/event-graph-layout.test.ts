@@ -446,3 +446,41 @@ test('P06: inline HTML layout engine stays byte-accurate with src/panel/event-gr
     }
   }
 })
+
+test('P06: layout propagates and aggregates EventNodeDto telemetry fields cleanly', () => {
+  const rw = buildReworkChainFixture()
+  const enriched: EventGraphDto = {
+    ...rw,
+    nodes: rw.nodes.map((n) => {
+      if (n.id === 'd1') {
+        return { ...n, estimatedCostUsd: 0.12, requestCount: 3, inputTokens: 1000, cacheReadTokens: 3000, cacheWriteTokens: 0, outputTokens: 200, cacheHitRate: 0.75, branch: 'feat/a', skillsSummary: 'tdd, ponytail', toolErrorCount: 1, compactionCount: 0, mcpCalls: 2, mcpErrors: 0 }
+      }
+      if (n.id === 'd2') {
+        return { ...n, estimatedCostUsd: 0.25, requestCount: 5, inputTokens: 2000, cacheReadTokens: 2000, cacheWriteTokens: 0, outputTokens: 300, cacheHitRate: 0.5, branch: 'feat/b', skillsSummary: 'ponytail, code-review, extra', toolErrorCount: 2, compactionCount: 1, mcpCalls: 4, mcpErrors: 1 }
+      }
+      if (n.id === 'd3') {
+        return { ...n, estimatedCostUsd: 0.08, requestCount: 2, inputTokens: 500, cacheReadTokens: 500, cacheWriteTokens: 0, outputTokens: 100, cacheHitRate: 0.5, branch: 'feat/c', skillsSummary: 'extra, fourth', toolErrorCount: 0, compactionCount: 0, mcpCalls: 1, mcpErrors: 0 }
+      }
+      return n
+    }),
+  }
+  const cycle = computeEventGraphLayout(enriched, { loopMode: 'cycle' })
+  const aggB = cycle.nodes.find((n) => n.isCycleAggregate && n.sourceNodeIds.includes('d2'))!
+  assert.ok(aggB, 'Expected aggregate cycle node containing d2 and d3')
+  assert.equal(aggB.estimatedCostUsd, 0.33)
+  assert.equal(aggB.requestCount, 7)
+  assert.equal(aggB.inputTokens, 2500)
+  assert.equal(aggB.cacheReadTokens, 2500)
+  assert.equal(aggB.cacheHitRate, 0.5)
+  assert.equal(aggB.toolErrorCount, 2)
+  assert.equal(aggB.compactionCount, 1)
+  assert.equal(aggB.mcpCalls, 5)
+  assert.equal(aggB.mcpErrors, 1)
+  assert.equal(aggB.branch, 'feat/b')
+  assert.equal(aggB.skillsSummary, 'ponytail, code-review, extra')
+  const unrolled = computeEventGraphLayout(enriched, { loopMode: 'unrolled' })
+  const u1 = unrolled.nodes.find((n) => n.id === 'd1')!
+  assert.equal(u1.estimatedCostUsd, 0.12)
+  assert.equal(u1.branch, 'feat/a')
+  assert.equal(u1.skillsSummary, 'tdd, ponytail')
+})

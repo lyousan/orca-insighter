@@ -1846,7 +1846,9 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       }
       if (isSessionRunId(input.runId)) {
         const sid = extractSessionIdFromRunId(input.runId)!
-        const sessionGraph = buildSessionSubagentGraph(sid, getEffectiveFiles(), tracker.snapshot(), conf)
+        const sessionGraph = buildSessionSubagentGraph(sid, getEffectiveFiles(), tracker.snapshot(), conf, Date.now(), {
+          pricing: getPricingEvalContext(),
+        })
         if (!sessionGraph) {
           const err = new Error(`Session run not found: ${input.runId}`) as Error & { code: string }
           err.code = 'not_found'
@@ -1907,7 +1909,9 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         getRunGraph: async (runId, confFilter, force, opts) => {
           if (isSessionRunId(runId)) {
             const sid = extractSessionIdFromRunId(runId)!
-            const graph = buildSessionSubagentGraph(sid, allFiles, trackerSnapshot, confFilter)
+            const graph = buildSessionSubagentGraph(sid, allFiles, trackerSnapshot, confFilter, queryNowMs, {
+              pricing: getPricingEvalContext(),
+            })
             if (!graph) {
               const err = new Error(`Session run not found: ${runId}`) as Error & { code: string }
               err.code = 'not_found'
