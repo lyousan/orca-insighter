@@ -1401,7 +1401,7 @@ test('OrcaCliCollector validates completed snapshot cache by updated_at and roun
   await collector1.getRunSnapshot('run_done', false, { expectedUpdatedAt: serverUpdatedAt })
   assert.equal(runShowCalls, 1)
 
-  // Matching updated_at hits cache with zero CLI calls
+  // Matching updated_at only probes task-list, skipping run-show.
   await collector1.getRunSnapshot('run_done', false, { expectedUpdatedAt: serverUpdatedAt })
   assert.equal(runShowCalls, 1)
 
@@ -1426,7 +1426,7 @@ test('OrcaCliCollector validates completed snapshot cache by updated_at and roun
   })
   assert.equal(collector2.importCompletedSnapshots(exported), 1)
 
-  // Matching expectedUpdatedAt serves disk-imported snapshot with zero CLI calls
+  // A disk-imported snapshot with unchanged live tasks also skips run-show.
   const hitSnap = await collector2.getRunSnapshot('run_done', false, { expectedUpdatedAt: serverUpdatedAt })
   assert.equal(hitSnap.run.objective, 'Done Run')
   assert.equal(runShowCalls, 1)

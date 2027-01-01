@@ -4655,6 +4655,8 @@
         if (tlM) return `task-list failed: ${tlM[1]}`
         const glM = msg.match(/^gate-list 失败:\s*(.+)$/)
         if (glM) return `gate-list failed: ${glM[1]}`
+        const detailM = msg.match(/^(dispatch-show|worker-show) 失败:\s*(.+)$/)
+        if (detailM) return `${detailM[1]} failed: ${detailM[2]}`
         const capM = msg.match(/^任务数 (\d+) 超过上限，仅采集前 (\d+) 条 dispatch-show$/)
         if (capM) return `Task count ${capM[1]} exceeded limit; collected first ${capM[2]} dispatch-show entries`
         return msg

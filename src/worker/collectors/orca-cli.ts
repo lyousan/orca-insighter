@@ -6,7 +6,7 @@
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { promisify } from 'node:util'
+import { isDeepStrictEqual, promisify } from 'node:util'
 import { sanitizeSingleLine } from '../../domain/retro-signals'
 
 const execFileAsync = promisify(execFile)
@@ -616,35 +616,22 @@ export class OrcaCliCollector {
     force = false,
     opts?: { expectedUpdatedAt?: string | number | null }
   ): Promise<RunSnapshot> {
-    const now = Date.now()
-    const hasExpected = opts?.expectedUpdatedAt !== undefined && opts?.expectedUpdatedAt !== null
-    if (!force) {
-      const cached = this.snapshotCache.get(runId)
-      if (cached) {
-        const expectedMatches =
-          hasExpected &&
-          cached.updatedAt !== null &&
-          String(opts!.expectedUpdatedAt) === String(cached.updatedAt)
-        const expectedDiffers =
-          hasExpected &&
-          cached.updatedAt !== null &&
-          String(opts!.expectedUpdatedAt) !== String(cached.updatedAt)
-        if (!cached.hasActive && expectedMatches) {
-          cached.at = now
-          return cached.data
-        }
-        if (!expectedDiffers && now - cached.at < cached.ttlMs) {
-          return cached.data
-        }
-      }
-      const pending = this.inFlightSnapshots.get(runId)
-      if (pending) return pending
-    }
+    const pending = this.inFlightSnapshots.get(runId)
+    if (pending && !force) return pending
+    const cached = this.snapshotCache.get(runId)
+    const expected = opts?.expectedUpdatedAt
+    const checkTime = expected != null && cached?.updatedAt != null
+    const fresh = cached && !force && cached.data.warnings.length === 0 &&
+      (!checkTime || String(expected) === String(cached.updatedAt)) &&
+      ((checkTime && !cached.hasActive) || Date.now() - cached.at < cached.ttlMs)
+    if (fresh && cached.hasActive) return cached.data
 
-    const promise = this.fetchRunSnapshot(runId, force)
+    const promise = this.fetchRunSnapshot(runId, force, cached?.data, Boolean(fresh))
     this.inFlightSnapshots.set(runId, promise)
     try {
       const snap = await promise
+      if (this.inFlightSnapshots.get(runId) !== promise || snap === cached?.data) return snap
+      if (cached && !cached.data.warnings.length && snap.warnings.length) return snap
       const hasActive = snap.workers.some((w) => {
         const st = `${w.workerState ?? ''} ${w.dispatchStatus ?? ''} ${w.projection?.stage?.activity ?? ''}`.toLowerCase()
         return st.includes('ready') || st.includes('active') || st.includes('working') || st.includes('wait') || st.includes('block') || st.includes('dispatched')
@@ -797,7 +784,9 @@ export class OrcaCliCollector {
     return imported
   }
 
-  private async fetchRunSnapshot(runId: string, force: boolean): Promise<RunSnapshot> {
+  private async fetchRunSnapshot(
+    runId: string, force: boolean, previous?: RunSnapshot, validateTasks = false
+  ): Promise<RunSnapshot> {
     const warnings: string[] = []
     const safeRun = async (args: string[]) => {
       try {
@@ -806,15 +795,35 @@ export class OrcaCliCollector {
         return { ok: false as const, error: err instanceof Error ? err.message.slice(0, 240) : String(err).slice(0, 240) }
       }
     }
-    const [runRes, taskRes, gateRes, runWorkersRes, inboxRes] = await Promise.all([
-      this.runner(['orchestration', 'run-show', '--id', runId, '--full']),
-      this.runner(['orchestration', 'task-list', '--run', runId, '--full']),
-      this.runner(['orchestration', 'gate-list', '--run', runId, '--full']),
-      this.listRunWorkers(runId, force),
+    const fetchDetails = () => Promise.all([
+      safeRun(['orchestration', 'run-show', '--id', runId, '--full']),
+      safeRun(['orchestration', 'gate-list', '--run', runId, '--full']),
+      this.listRunWorkers(runId, force || Boolean(previous)),
       safeRun(['orchestration', 'inbox', '--run', runId, '--full']),
     ])
+    const coldDetails = previous ? null : fetchDetails()
+    // A stable run.updated_at does not imply a stable task list. Probe once and
+    // reuse those rows on a miss, retaining tasks that have aged out of the CLI.
+    const taskRes = await safeRun(['orchestration', 'task-list', '--run', runId, '--full'])
+    const liveTasks = taskRes.ok ? (taskRes.result as { tasks?: RawTask[] } | null)?.tasks : null
+    if (!Array.isArray(liveTasks)) {
+      warnings.push(`task-list 失败: ${taskRes.error ?? 'invalid response'}`)
+      if (previous) return { ...previous, warnings: [...previous.warnings, ...warnings] }
+    }
+    const byId = new Map(previous?.tasks.map(t => [t.id, t]))
+    const current = new Map<string, RawTask>()
+    for (const task of Array.isArray(liveTasks) ? liveTasks : []) {
+      if (!task?.id || (task.run_id && task.run_id !== runId)) continue
+      current.set(task.id, task)
+    }
+    const changed = [...current.values()].filter(task => !isDeepStrictEqual(byId.get(task.id), task))
+    if (validateTasks && previous && !changed.length) return previous
+    for (const task of changed) byId.set(task.id, task)
+    const tasks = [...byId.values()]
 
-    let run: RawRun = { id: runId, objective: runId }
+    const [runRes, gateRes, runWorkersRes, inboxRes] = await (coldDetails ?? fetchDetails())
+
+    let run: RawRun = previous?.run ?? { id: runId, objective: runId }
     if (runRes.ok && runRes.result && typeof runRes.result === 'object') {
       const r = (runRes.result as { run?: RawRun }).run
       if (r && typeof r.id === 'string') run = r
@@ -822,15 +831,7 @@ export class OrcaCliCollector {
       warnings.push(`run-show 失败: ${runRes.error ?? 'unknown'}`)
     }
 
-    let tasks: RawTask[] = []
-    if (taskRes.ok && taskRes.result && typeof taskRes.result === 'object') {
-      const t = (taskRes.result as { tasks?: RawTask[] }).tasks
-      if (Array.isArray(t)) tasks = t
-    } else if (!taskRes.ok) {
-      warnings.push(`task-list 失败: ${taskRes.error ?? 'unknown'}`)
-    }
-
-    let gates: RawGate[] = []
+    let gates: RawGate[] = previous?.gates ?? []
     if (gateRes.ok && gateRes.result && typeof gateRes.result === 'object') {
       const g = (gateRes.result as { gates?: RawGate[] }).gates
       if (Array.isArray(g)) gates = g
@@ -857,19 +858,27 @@ export class OrcaCliCollector {
     }
 
     warnings.push(...runWorkersRes.warnings)
-    const workers = runWorkersRes.workers.filter((w) => !w.runId || w.runId === runId)
+    const byDispatch = new Map(previous?.workers.map(w => [w.dispatchId, w]))
+    for (const w of runWorkersRes.workers) {
+      if (!w.runId || w.runId === runId) byDispatch.set(w.dispatchId, w)
+    }
+    const workers = [...byDispatch.values()]
 
-    const tasksForDispatch = tasks.slice(0, MAX_DISPATCH_SHOW_TASKS)
-    if (tasks.length > MAX_DISPATCH_SHOW_TASKS) {
-      warnings.push(`任务数 ${tasks.length} 超过上限，仅采集前 ${MAX_DISPATCH_SHOW_TASKS} 条 dispatch-show`)
+    const toFetch = validateTasks ? changed : [...current.values()]
+    const tasksForDispatch = toFetch.slice(0, MAX_DISPATCH_SHOW_TASKS)
+    if (toFetch.length > MAX_DISPATCH_SHOW_TASKS) {
+      warnings.push(`任务数 ${toFetch.length} 超过上限，仅采集前 ${MAX_DISPATCH_SHOW_TASKS} 条 dispatch-show`)
     }
     const dispatchResults = await mapWithConcurrency(tasksForDispatch, MAX_CONCURRENCY, async (t) => {
-      const res = await this.runner(['orchestration', 'dispatch-show', '--task', t.id])
+      const res = await safeRun(['orchestration', 'dispatch-show', '--task', t.id])
+      // A successful lookup can legitimately have no dispatch. Only failures
+      // must keep the new task from becoming a permanent completed cache hit.
+      if (!res.ok) warnings.push(`dispatch-show 失败: ${t.id}`)
       if (!res.ok || !res.result || typeof res.result !== 'object') return null
       const d = (res.result as { dispatch?: RawDispatchDetail }).dispatch
       return d && typeof d.id === 'string' ? d : null
     })
-    const dispatchesByTask = new Map<string, RawDispatchDetail>()
+    const dispatchesByTask = new Map(previous?.dispatchesByTask)
     for (const d of dispatchResults) {
       if (d) dispatchesByTask.set(d.task_id, d)
     }
@@ -900,7 +909,8 @@ export class OrcaCliCollector {
     const workersToShow = failedWorkers.length > 0 ? [...activeWorkers, ...failedWorkers] : activeWorkers
 
     const workerShowResults = await mapWithConcurrency(workersToShow, MAX_CONCURRENCY, async (w) => {
-      const res = await this.runner(['orchestration', 'worker-show', '--dispatch', w.dispatchId])
+      const res = await safeRun(['orchestration', 'worker-show', '--dispatch', w.dispatchId])
+      if (!res.ok) warnings.push(`worker-show 失败: ${w.dispatchId}`)
       if (!res.ok || !res.result || typeof res.result !== 'object') return null
       const rec = res.result as Record<string, unknown>
       return {
@@ -915,7 +925,7 @@ export class OrcaCliCollector {
         lastError: typeof rec.lastError === 'string' ? rec.lastError : null,
       } satisfies RawWorkerDetail
     })
-    const workerDetailsByDispatch = new Map<string, RawWorkerDetail>()
+    const workerDetailsByDispatch = new Map(previous?.workerDetailsByDispatch)
     for (const wd of workerShowResults) {
       if (wd) workerDetailsByDispatch.set(wd.dispatchId, wd)
     }
@@ -932,7 +942,7 @@ export class OrcaCliCollector {
         if (creatorIds.length >= 4) break
       }
     }
-    const creatorsByOrcaSessionId = new Map<string, RawCreatorAgentInfo>()
+    const creatorsByOrcaSessionId = new Map(previous?.creatorsByOrcaSessionId)
     if (creatorIds.length > 0) {
       const creatorResults = await mapWithConcurrency(creatorIds, MAX_CONCURRENCY, (cid) =>
         this.getAgentInfo(cid, force)

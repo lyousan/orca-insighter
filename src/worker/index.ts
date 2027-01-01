@@ -70,7 +70,7 @@ import {
   makeRpcError,
   type InsighterRpcDispatcher,
 } from '../web/server'
-import { OrcaCliCollector, type RawWorktreeInfo } from './collectors/orca-cli'
+import { OrcaCliCollector, type RawWorktreeInfo, type RunSnapshot } from './collectors/orca-cli'
 import { getAgySqliteMode, probeAgySqliteMode } from './collectors/parsers/agy'
 import { PricingCatalogManager } from './collectors/pricing-catalog'
 import { WorktreeSpaceCollector } from './collectors/worktree-space'
@@ -1062,12 +1062,13 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     globalArchive.saveRunSnapshots(cli.exportCompletedSnapshots())
   }
 
-  async function resolveWorkerSessionLinks(force = false, nowMs?: number) {
+  async function resolveWorkerSessionLinks(force = false, nowMs?: number, knownSnapshot?: RunSnapshot) {
     const prevLinkRev = linkResolver.revision
     const resolved = await linkResolver.resolve({
       files: getEffectiveFiles(),
       bindings: tracker.snapshot(),
       pricing: getPricingEvalContext(),
+      knownSnapshot,
       force,
       ...(nowMs !== undefined ? { nowMs } : {}),
     })
@@ -1856,7 +1857,7 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
       const snap = await cli.getRunSnapshot(input.runId, Boolean(input.force))
       if (!linkResolver.getCachedGraphs()) {
         try {
-          await resolveWorkerSessionLinks(Boolean(input.force))
+          await resolveWorkerSessionLinks(Boolean(input.force), undefined, snap)
         } catch {
           // Fail-open if bounded listRuns / sibling snapshot resolution fails
         }

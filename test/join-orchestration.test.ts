@@ -14,6 +14,7 @@ import { querySessions } from '../src/domain/requests'
 import { resolveSessionLinks } from '../src/domain/session-links'
 import type { ParsedSessionFile } from '../src/domain/model'
 import { OrcaCliCollector } from '../src/worker/collectors/orca-cli'
+import { classifyOrcaSourceStatus, RuntimeLinkResolver } from '../src/worker/link-resolver'
 import { RuntimeTracker } from '../src/worker/store/runtime-tracker'
 
 function assertNoUndefinedValues(value: unknown, path = 'root'): void {
@@ -287,6 +288,128 @@ test('join builds 3-layer DAG, agy_sha256 exact match, subagent tree, anti-doubl
   assert.equal(summaries[0].source, 'orca')
   assert.deepEqual(summaries[0].workspacePaths, ['/workspace/lineage-child', '/workspace/demo-repo'])
 })
+
+test('a persisted run with unchanged updated_at picks up new tasks without losing or double-counting sessions', async () => {
+  const run = { id: 'run_live', updated_at: '2026-12-23T05:30:00Z' }
+  const task = (id: string) => ({ id, run_id: run.id, status: 'completed' })
+  let tasks = [task('archived'), task('shared')]
+  let offline = false
+  const calls: string[] = []
+  const createCollector = () => new OrcaCliCollector(async (args) => {
+    calls.push(args[1])
+    if (args[1] === 'run-list') return { ok: true, result: { runs: [run] } }
+    if (args[1] === 'run-show') return { ok: true, result: { run } }
+    if (args[1] === 'task-list') {
+      assert.deepEqual(args, ['orchestration', 'task-list', '--run', run.id, '--full'])
+      if (offline) throw new Error('offline')
+      return { ok: true, result: { tasks } }
+    }
+    if (args[1] === 'worker-list') {
+      const workers = tasks.map(({ id }) => ({ dispatchId: 'ctx_' + id, taskId: id, runId: run.id, workerState: 'settled' }))
+      return { ok: true, result: { workers } }
+    }
+    if (args[1] === 'dispatch-show') {
+      const id = args[3]
+      return { ok: true, result: { dispatch: {
+        id: 'ctx_' + id, task_id: id, run_id: run.id, assignee_orca_session_id: id === 'follow' ? 'shared' : id,
+      } } }
+    }
+    return { ok: true, result: {} }
+  })
+  const first = createCollector()
+  await first.getRunSnapshot(run.id)
+  const restored = createCollector()
+  assert.equal(restored.importCompletedSnapshots(JSON.parse(JSON.stringify(first.exportCompletedSnapshots()))), 1)
+  tasks = [task('shared'), task('follow'), task('fresh'), task('fresh')]
+  calls.length = 0
+  const files = ['archived', 'shared', 'fresh'].map(sessionId => makeSessionFile({ sessionId, provider: 'codex' }))
+  const resolved = await new RuntimeLinkResolver(restored).resolve({ files, bindings: new RuntimeTracker().snapshot() })
+  const graph = resolved.graphsByRunId.get(run.id)!
+  assert.equal(graph.summary.exactCount, 4)
+  assert.equal(graph.summary.tokens, 3 * 5200)
+  assert.equal(resolved.links.size, 3)
+  assert.equal(calls.filter(c => c === 'task-list').length, 1)
+  assert.equal(calls.filter(c => c === 'dispatch-show').length, 2)
+  const saved = restored.exportCompletedSnapshots()
+  assert.equal(saved.entries[0].snapshot.workers.length, 4)
+  assert.equal(saved.entries[0].snapshot.tasks.length, 4)
+  const opts = { expectedUpdatedAt: run.updated_at }
+  calls.length = 0
+  await Promise.all([restored.getRunSnapshot(run.id, false, opts), restored.getRunSnapshot(run.id, false, opts)])
+  assert.deepEqual(calls, ['task-list'])
+  assert.equal(restored.snapshotCacheVersion, 1)
+  tasks = [{ ...task('fresh'), status: 'failed' }, task('next')]
+  const changed = await restored.getRunSnapshot(run.id, false, opts)
+  assert.equal(changed.tasks.find(t => t.id === 'fresh')?.status, 'failed')
+  assert.ok(changed.workers.some(w => w.taskId === 'next'))
+  const before = restored.exportCompletedSnapshots()
+  offline = true
+  for (const force of [false, true]) {
+    const fallback = await restored.getRunSnapshot(run.id, force, opts)
+    assert.deepEqual(fallback.tasks, changed.tasks)
+    assert.ok(fallback.warnings.some(w => w.includes('task-list')))
+    assert.deepEqual(restored.exportCompletedSnapshots(), before)
+  }
+})
+
+for (const fault of ['dispatch-show', 'worker-show', 'limit']) {
+  test(`incomplete ${fault} enrichment must not persist over a usable run snapshot`, async () => {
+    const run = { id: 'run_fixed', updated_at: 42 }
+    const opts = { expectedUpdatedAt: 42 }
+    let ids = ['a']
+    let failing = false
+    const dispatchCalls: string[] = []
+    const collector = () => new OrcaCliCollector(async (args) => {
+      const id = args[3]
+      if (args[1] === 'run-show') return { ok: true, result: { run } }
+      if (args[1] === 'task-list') {
+        return { ok: true, result: { tasks: ids.map(id => ({ id, run_id: run.id, status: 'completed' })) } }
+      }
+      if (args[1] === 'worker-list') {
+        const workers = fault === 'worker-show' && ids.includes('b')
+          ? [{ runId: run.id, taskId: 'b', dispatchId: 'ctx_b', workerState: 'failed' }] : []
+        return { ok: true, result: { workers } }
+      }
+      if (args[1] === 'worker-show') {
+        if (failing) throw new Error('temporary')
+        return { ok: true, result: { lastError: 'recovered' } }
+      }
+      if (args[1] === 'dispatch-show') {
+        dispatchCalls.push(id)
+        if (failing && fault === 'dispatch-show' && id === 'b') return { ok: false, error: 'temporary' }
+        const dispatch = id === 'none' ? null : {
+          id: 'ctx_' + id, task_id: id, run_id: run.id, assignee_orca_session_id: 'sess_' + id,
+        }
+        return { ok: true, result: { dispatch } }
+      }
+      return { ok: true, result: {} }
+    })
+    const cli = collector()
+    await cli.getRunSnapshot(run.id, false, opts)
+    const usable = cli.exportCompletedSnapshots()
+    failing = true
+    if (fault === 'limit') ids.push(...Array.from({ length: 120 }, (_, i) => 'bulk_' + i))
+    ids.push('b')
+    dispatchCalls.length = 0
+    const partial = await cli.getRunSnapshot(run.id, false, opts)
+    assert.ok(partial.tasks.some(t => t.id === 'b'))
+    assert.equal(dispatchCalls.length, fault === 'limit' ? 120 : 1)
+    const restored = collector()
+    assert.equal(restored.importCompletedSnapshots(cli.exportCompletedSnapshots()), 1)
+    failing = false
+    ids = ['a', 'b', 'none']
+    const recovered = await restored.getRunSnapshot(run.id, false, opts)
+    assert.equal(recovered.dispatchesByTask.get('b')?.assignee_orca_session_id, 'sess_b')
+    if (fault === 'worker-show') assert.equal(recovered.workerDetailsByDispatch.get('ctx_b')?.lastError, 'recovered')
+    assert.deepEqual(recovered.warnings, [])
+    assert.deepEqual(cli.exportCompletedSnapshots(), usable)
+    assert.ok(partial.warnings.some(w => w.includes(fault === 'limit' ? '上限' : fault)))
+    assert.equal(classifyOrcaSourceStatus(partial.warnings), 'partial')
+    dispatchCalls.length = 0
+    await restored.getRunSnapshot(run.id, false, opts)
+    assert.deepEqual(dispatchCalls, [], 'a successful null dispatch is cacheable')
+  })
+}
 
 test('heuristic matching prefers root session over closer subagent session', () => {
   const baseMs = Date.parse('2026-12-24T01:00:00.000Z')

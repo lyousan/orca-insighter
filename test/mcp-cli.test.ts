@@ -28,7 +28,7 @@ function assertNoUndefined(value: unknown, p = 'root'): void {
   }
 }
 
-function makeFixtureService(tmp: string): InsighterService {
+function makeFixtureService(tmp: string, calls?: string[]): InsighterService {
   const codexDir = path.join(tmp, 'codex')
   const piDir = path.join(tmp, 'pi')
   const agyDir = path.join(tmp, 'agy', 'hash1', 'brain', 'conv1', '.system_generated', 'logs')
@@ -40,6 +40,7 @@ function makeFixtureService(tmp: string): InsighterService {
   fs.copyFileSync(path.join(FIXTURES, 'agy-transcript.jsonl'), path.join(agyDir, 'transcript.jsonl'))
 
   const mockCli = new OrcaCliCollector(async (args) => {
+    calls?.push(args[1])
     if (args[0] === 'worktree' && args[1] === 'list') {
       return {
         ok: true,
@@ -140,6 +141,23 @@ function makeFixtureService(tmp: string): InsighterService {
     refreshTtlMs: 60_000,
   })
 }
+
+test('a cold insight_run reuses the requested snapshot while resolving sibling runs', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-mcp-run-'))
+  try {
+    const calls: string[] = []
+    const mcp = createMcpDispatcher(makeFixtureService(tmp, calls))
+    const result = await mcp.handleMessage({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'insight_run', arguments: { runId: 'run_m1' } },
+    })
+    assert.equal((result?.result as { isError: boolean }).isError, false)
+    assert.ok(calls.includes('run-list'))
+    assert.equal(calls.filter(c => c === 'task-list').length, 1)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
 
 test('MCP dispatcher serves initialize, tools/list, all 11 read-only tools, and error envelopes cleanly', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-mcp-test-'))

@@ -81,7 +81,7 @@ import {
   makeRpcError,
   type InsighterRpcDispatcher,
 } from '../web/server'
-import { OrcaCliCollector, type RawWorktreeInfo } from '../worker/collectors/orca-cli'
+import { OrcaCliCollector, type RawWorktreeInfo, type RunSnapshot } from '../worker/collectors/orca-cli'
 import { getAgySqliteMode, probeAgySqliteMode } from '../worker/collectors/parsers/agy'
 import { defaultPricingDiskCachePath, PricingCatalogManager } from '../worker/collectors/pricing-catalog'
 import { WorktreeSpaceCollector } from '../worker/collectors/worktree-space'
@@ -526,11 +526,12 @@ export class InsighterService {
     }
   }
 
-  private async resolveSessionLinksForQueries(force = false, nowMs?: number) {
+  private async resolveSessionLinksForQueries(force = false, nowMs?: number, knownSnapshot?: RunSnapshot) {
     const resolved = await this.linkResolver.resolve({
       files: this.getEffectiveFiles(),
       bindings: this.tracker.snapshot(),
       pricing: { index: this.pricingCatalog.index, overrides: this.pricingOverrides },
+      knownSnapshot,
       force,
       ...(nowMs !== undefined ? { nowMs } : {}),
     })
@@ -1028,7 +1029,7 @@ export class InsighterService {
     if (!externalWorkerClaimedSessionIds) {
       if (!this.linkResolver.getCachedGraphs()) {
         try {
-          await this.resolveSessionLinksForQueries(Boolean(input.force), evalNowMs)
+          await this.resolveSessionLinksForQueries(Boolean(input.force), evalNowMs, snap)
         } catch {
           // Fail-open if bounded listRuns / sibling snapshot resolution fails
         }

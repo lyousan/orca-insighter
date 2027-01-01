@@ -45,7 +45,7 @@ const DEFAULT_CACHE_TTL_MS = 60_000
 const DEFAULT_MAX_RUNS = 50
 const SNAPSHOT_CONCURRENCY = 6
 const EMPTY_LINKS: ReadonlyMap<string, SessionLinkMeta> = new Map()
-const CLI_FAILURE_RE = /(?:run-show|task-list|gate-list|worker-list).*失败|getRunSnapshot\(/
+const CLI_FAILURE_RE = /(?:run-show|task-list|gate-list|worker-list|dispatch-show|worker-show).*失败|超过上限.*dispatch-show|getRunSnapshot\(/
 
 async function mapBounded<T, R>(
   items: readonly T[],
@@ -363,6 +363,7 @@ export class RuntimeLinkResolver {
     force?: boolean
     nowMs?: number
     maxRuns?: number
+    knownSnapshot?: RunSnapshot
   }): Promise<ResolvedSessionLinksResult> {
     const nowMs = opts.nowMs ?? Date.now()
     const maxRuns = opts.maxRuns ?? DEFAULT_MAX_RUNS
@@ -430,6 +431,7 @@ export class RuntimeLinkResolver {
       let partialFailures = runsRes.warnings.length > 0
 
       const fetched = await mapBounded(validRuns, SNAPSHOT_CONCURRENCY, async (r) => {
+        if (opts.knownSnapshot?.run.id === r.id) return opts.knownSnapshot
         try {
           return await this.cli.getRunSnapshot(r.id, Boolean(opts.force), {
             expectedUpdatedAt: r.updated_at,
