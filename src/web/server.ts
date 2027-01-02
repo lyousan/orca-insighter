@@ -15,7 +15,7 @@ const BIND_HOST = '127.0.0.1'
 const COOKIE_NAME = 'insighter_token'
 const DEFAULT_HEARTBEAT_MS = 25_000
 const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024 // 2 MiB
-const DEFAULT_VERSION = '0.9.0'
+const DEFAULT_VERSION = '0.10.0'
 
 const ALLOWED_WEB_MIME: Readonly<Record<string, string>> = {
   '.js': 'application/javascript; charset=utf-8',
