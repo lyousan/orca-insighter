@@ -1000,6 +1000,7 @@ export interface EventGraphSummaryDto {
 export type RoleBoardEdgeKind = 'dispatch' | 'handoff' | 'message' | 'rework' | 'retry' | 'subagent'
 
 export interface RoleBoardInstanceDto {
+  terminalId: string | null
   nodeId: string
   kind: TreeNodeKind
   title: string
@@ -1551,7 +1552,31 @@ export interface WebServerInfoResponse {
   openError?: string | null
 }
 
+export interface PageSync {
+  tab?: 'overview' | 'sessions' | 'flow' | 'requests' | 'settings'
+  workspacePath?: string | null
+  projectId?: string | null
+  rangeKey?: string | null
+}
+
+export interface FocusTargetInput {
+  terminalId?: string | null
+  sessionId?: string | null
+  workspacePath?: string | null
+}
+
+export interface FocusTargetResponse {
+  ok: boolean
+  mode: 'terminal' | 'workspace' | 'none'
+  terminalId?: string | null
+  workspaceId?: string | null
+  fallbackFromTerminal?: boolean
+  reason?: string | null
+}
+
 export interface PanelInfoResponse {
+  capabilities: { canFocusTerminal: boolean; canOpenWorkspace: boolean }
+  initialSync?: PageSync | null
   panelId: string
   placement: 'sidebar' | 'page'
 }
@@ -1575,7 +1600,11 @@ declare module 'orca' {
     'insight.pricing': { output: PricingStatusResponse }
     'insight.refreshPricing': { input: { force?: boolean } | undefined; output: PricingStatusResponse }
     'insight.panelInfo': { output: PanelInfoResponse }
-    'insight.openPage': { input: { panelId?: string } | undefined; output: OpenPageResponse }
+    'insight.openPage': {
+      input: { panelId?: string; sync?: Omit<PageSync, 'tab'> & { tab?: string } } | undefined
+      output: OpenPageResponse
+    }
+    'insight.focusTarget': { input: FocusTargetInput; output: FocusTargetResponse }
     'insight.openWeb': {
       input: { open?: boolean; target?: 'orca' | 'external' | 'none'; worktree?: string | null } | undefined
       output: WebServerInfoResponse
@@ -1618,6 +1647,7 @@ declare module 'orca' {
     'insight.worktreeSpace': { input: WorktreeSpaceQuery | undefined; output: WorktreeSpaceResponse }
   }
   interface PluginPanelEvents {
+    'insight.pageSync': PageSync
     'insight.updated': InsightUpdatedEvent
   }
 }

@@ -1238,7 +1238,13 @@ test('OrcaCliCollector.openPluginPanel resolves pluginKey, caches, retries stale
     const host = mockHost({
       settings: { historyDays: 14, language: 'en', pricingAutoSync: false, pricingOverridesJson: '{}' },
       results: {
-        'workspace.list': () => ({ workspaces: [], truncated: false }),
+        'workspace.list': () => ({ workspaces: [{ id: 'w', kind: 'worktree', hostId: null, name: 'repo', path: '/repo', branch: 'main', project: null }], truncated: false }),
+        'terminal.focus': ({ terminalId }: { terminalId: string }) => {
+          if (terminalId === 'denied') throw Object.assign(new Error('denied'), { code: 'not_permitted' })
+          return { focused: terminalId === 'alive' }
+        },
+        'agents.list': () => ({ agents: [{ terminalId: 'alive', sessionId: 'sid', title: 'test', agent: 'codex', state: 'working', stateStartedAt: 1 }] }),
+        'workspace.open': ({ workspaceId }: { workspaceId: string }) => ({ opened: workspaceId === 'w' }),
         'workspace.readContext': () => null,
         'statusBar.update': () => ({ ok: true }),
       },
@@ -1271,12 +1277,31 @@ test('OrcaCliCollector.openPluginPanel resolves pluginKey, caches, retries stale
 
     try {
       const sidebarInfo = await worker.request('insight.panelInfo', undefined, { panel: 'insight' })
-      assert.deepEqual(sidebarInfo, { panelId: 'insight', placement: 'sidebar' })
+      const capabilities = { canFocusTerminal: true, canOpenWorkspace: true }
+      assert.deepEqual(sidebarInfo, { panelId: 'insight', placement: 'sidebar', capabilities, initialSync: null })
+      const focus = (target: object) => worker.request('insight.focusTarget', target)
+      await worker.emit('agent.status.changed', {
+        workspaceId: 'w', paneKey: 'pane', state: 'working',
+        terminalId: 'alive', sessionId: 'tracked-session', receivedAt: Date.now(),
+      })
+      assert.deepEqual(await focus({ sessionId: 'tracked-session' }), { ok: true, mode: 'terminal', terminalId: 'alive' })
+      assert.deepEqual(await focus({ terminalId: 'alive' }), { ok: true, mode: 'terminal', terminalId: 'alive' })
+      assert.deepEqual(await focus({ sessionId: 'sid', workspacePath: '/repo' }), { ok: true, mode: 'terminal', terminalId: 'alive' })
+      assert.deepEqual(await focus({ terminalId: 'old', workspacePath: '/repo' }),
+        { ok: true, mode: 'workspace', workspaceId: 'w', fallbackFromTerminal: true })
+      assert.deepEqual(await focus({ terminalId: 'denied', workspacePath: '/repo' }),
+        { ok: false, mode: 'none', reason: 'not_permitted' })
+      assert.deepEqual(await focus({}), { ok: false, mode: 'none', reason: 'target_unavailable' })
 
       const pageInfo = await worker.request('insight.panelInfo', undefined, { panel: 'insight-page' })
-      assert.deepEqual(pageInfo, { panelId: 'insight-page', placement: 'page' })
+      assert.deepEqual(pageInfo, { panelId: 'insight-page', placement: 'page', capabilities, initialSync: null })
 
-      const openRes = await worker.request('insight.openPage', { panelId: 'insight-page' })
+      const sync = { tab: 'flow', workspacePath: '/repo', projectId: null, rangeKey: '7d' }
+      const openRes = await worker.request('insight.openPage', { panelId: 'insight-page', sync })
+      assert.deepEqual(worker.posts.find(post => post.event === 'insight.pageSync')?.payload, sync)
+      assert.deepEqual(await worker.request('insight.panelInfo', undefined, { panel: 'insight' }), sidebarInfo)
+      assert.deepEqual(await worker.request('insight.panelInfo', undefined, { panel: 'insight-page' }), { ...pageInfo, initialSync: sync })
+      assert.deepEqual(await worker.request('insight.panelInfo', undefined, { panel: 'insight-page' }), pageInfo)
       assert.deepEqual(openRes, {
         opened: true,
         pluginKey: 'local.insighter',

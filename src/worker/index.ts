@@ -49,6 +49,9 @@ import type {
   OverviewScope,
   OpenPageResponse,
   PanelInfoResponse,
+  PageSync,
+  FocusTargetInput,
+  FocusTargetResponse,
   PricingStatusResponse,
   ProjectOptionDto,
   RunsListResponse,
@@ -1546,10 +1549,86 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
     },
   }
 
+  let pendingPageSync: { sync: PageSync; expiresAt: number } | null = null
+  function panelCapabilities() {
+    const writable = orca.grantedCapabilities.includes('workspace:write')
+    return {
+      canFocusTerminal: writable && orca.host.has('terminal.focus'),
+      canOpenWorkspace: writable && orca.host.has('workspace.open'),
+    }
+  }
+
+  async function focusTarget(input: FocusTargetInput): Promise<FocusTargetResponse> {
+    const failed = (reason: string): FocusTargetResponse => ({ ok: false, mode: 'none', reason })
+    if (!orca.grantedCapabilities.includes('workspace:write')) return failed('capability_denied')
+    const { canFocusTerminal, canOpenWorkspace } = panelCapabilities()
+    const sid = typeof input?.sessionId === 'string' ? input.sessionId.trim() : ''
+    const path = typeof input?.workspacePath === 'string' ? normalizeWorktreePath(input.workspacePath) : null
+    const candidates = new Set<string>()
+    if (typeof input?.terminalId === 'string' && input.terminalId.trim()) candidates.add(input.terminalId.trim())
+    if (sid) {
+      for (const [terminal, session] of tracker.snapshot().terminalToSession) {
+        if (session === sid) candidates.add(terminal)
+      }
+    }
+    function denied(error: unknown) {
+      const code = (error as { code?: string })?.code
+      return code === 'capability_denied' || code === 'not_permitted' ? code : null
+    }
+    async function tryTerminal(terminalId: string): Promise<FocusTargetResponse | null> {
+      try {
+        const result = await orca.host.call('terminal.focus', { terminalId })
+        if (result.focused) return { ok: true, mode: 'terminal', terminalId }
+      } catch (error) {
+        const reason = denied(error)
+        if (reason) return failed(reason)
+      }
+      return null
+    }
+    try {
+      if (canFocusTerminal) {
+        for (const terminal of candidates) {
+          const focused = await tryTerminal(terminal)
+          if (focused) return focused
+        }
+      }
+      let workspaceId: string | undefined
+      if (path && orca.host.has('workspace.list')) {
+        const { workspaces } = await orca.host.call('workspace.list', {})
+        workspaceId = workspaces.find(w => normalizeWorktreePath(w.path) === path)?.id
+      }
+      if (sid && canFocusTerminal && orca.host.has('agents.list')) {
+        try {
+          const { agents } = await orca.host.call('agents.list', workspaceId ? { workspaceId } : {})
+          for (const agent of agents) {
+            if (agent.sessionId !== sid || agent.state === 'done' || !agent.terminalId || candidates.has(agent.terminalId)) continue
+            const focused = await tryTerminal(agent.terminalId)
+            if (focused) return focused
+          }
+        } catch (error) {
+          const reason = denied(error)
+          if (reason) return failed(reason)
+        }
+      }
+      if (workspaceId && canOpenWorkspace) {
+        const result = await orca.host.call('workspace.open', { workspaceId })
+        if (result.opened) return { ok: true, mode: 'workspace', workspaceId, fallbackFromTerminal: true }
+      }
+      return failed('target_unavailable')
+    } catch (error) {
+      return failed(denied(error) ?? 'target_unavailable')
+    }
+  }
+
   disposables.push(
+    orca.panels.handle('insight.focusTarget', focusTarget),
     handlePanel('insight.panelInfo', (_input, context): PanelInfoResponse => {
       const panelId = context.panel.contributionId || SIDEBAR_PANEL_ID
+      const pending = panelId === PAGE_PANEL_ID ? pendingPageSync : null
+      if (pending) pendingPageSync = null
       return {
+        capabilities: panelCapabilities(),
+        initialSync: pending && pending.expiresAt > Date.now() ? pending.sync : null,
         panelId,
         placement: panelId === PAGE_PANEL_ID ? 'page' : 'sidebar',
       }
@@ -1559,7 +1638,24 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
         typeof input?.panelId === 'string' && input.panelId.trim()
           ? input.panelId.trim()
           : PAGE_PANEL_ID
+      const raw = panelId === PAGE_PANEL_ID ? input?.sync : null
+      const sync: PageSync = {}
+      if (raw) {
+        if (raw.tab && ['overview', 'sessions', 'flow', 'requests', 'settings'].includes(raw.tab)) {
+          sync.tab = raw.tab as PageSync['tab']
+        }
+        for (const key of ['workspacePath', 'projectId', 'rangeKey'] as const) {
+          const value = raw[key]
+          if (value === null || typeof value === 'string') sync[key] = value
+        }
+      }
+      const pending = raw ? { sync, expiresAt: Date.now() + 15_000 } : null
+      if (panelId === PAGE_PANEL_ID) pendingPageSync = pending
       const res = await cli.openPluginPanel(panelId)
+      if (pending && pendingPageSync === pending) {
+        if (res.ok) orca.panels.post('insight.pageSync', sync)
+        else pendingPageSync = null
+      }
       if (res.ok) {
         orca.log(`Insighter native panel opened (${res.pluginKey ?? 'unknown'}#${res.panelId})`)
       } else {

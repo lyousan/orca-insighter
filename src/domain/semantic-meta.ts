@@ -7,10 +7,10 @@
 import type { SemanticMeta } from './model'
 
 const ROLE_ALTERNATION =
-  'Coordinator|Implementer|Reviewer|Fixer|Planner|Tester|Researcher|Explorer|Explore|Debugger|Architect|Writer|Verifier|Auditor'
+  'Coordinator|Scout|Implementer|Reviewer|Fixer|Planner|Tester|Researcher|Explorer|Explore|Debugger|Architect|Writer|Verifier|Auditor'
 
 const ROLE_PATTERN =
-  /\[(Coordinator|Implementer|Reviewer|Fixer|Planner|Tester|Researcher|Explorer|Explore|Debugger|Architect|Writer|Verifier|Lead|Coder|Auditor)(?:-R(\d+))?\]/i
+  /\[(Coordinator|Scout|Implementer|Reviewer|Fixer|Planner|Tester|Researcher|Explorer|Explore|Debugger|Architect|Writer|Verifier|Lead|Coder|Auditor)(?:-R(\d+))?\]/i
 
 const PLAIN_ROLE_PATTERN = new RegExp(`\\b(${ROLE_ALTERNATION})\\b`, 'i')
 
@@ -50,6 +50,7 @@ const GENERIC_ROLES = new Set(['default', 'worker', 'agent', 'subagent'])
 
 const CANONICAL_ROLES = new Set([
   'coordinator',
+  'scout',
   'implementer',
   'reviewer',
   'fixer',

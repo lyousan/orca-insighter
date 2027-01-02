@@ -3608,7 +3608,7 @@ export function buildRunGraph(
   }
   if (!opts?.skipEventGraph) {
     runGraphOut.eventGraph = buildEventGraph({ graph: runGraphOut, files, snapshot, nowMs, pricing: opts?.pricing })
-    runGraphOut.roleBoard = buildRoleBoard({ graph: runGraphOut, snapshot, nowMs })
+    runGraphOut.roleBoard = buildRoleBoard({ terminalToSession: bindings.terminalToSession, graph: runGraphOut, snapshot, nowMs })
   }
   return runGraphOut
 }
@@ -3858,7 +3858,7 @@ export function buildSessionSubagentGraph(
     nowMs,
     pricing: opts?.pricing,
   })
-  sessionGraphOut.roleBoard = buildRoleBoard({ graph: sessionGraphOut, snapshot: null, nowMs })
+  sessionGraphOut.roleBoard = buildRoleBoard({ terminalToSession: bindings.terminalToSession, graph: sessionGraphOut, snapshot: null, nowMs })
   return sessionGraphOut
 }
 

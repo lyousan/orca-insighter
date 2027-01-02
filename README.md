@@ -20,7 +20,7 @@
 
 ---
 
-Insighter for Orca turns raw local agent logs from **Codex**, **Antigravity (`agy`)**, and **Pi** into a unified, local-first observability sidebar inside **Orca** — plus a zero-dependency **MCP server** and standalone **CLI** so agents can inspect telemetry without re-parsing transcripts.
+Insighter for Orca turns raw local agent logs from **Codex**, **Antigravity (`agy`)**, and **Pi** into a unified, local-first observability dashboard inside **Orca** — plus a zero-dependency **MCP server** and standalone **CLI** so agents can inspect telemetry without re-parsing transcripts.
 
 ## Features at a Glance
 
@@ -34,13 +34,13 @@ Insighter for Orca turns raw local agent logs from **Codex**, **Antigravity (`ag
 
 - **Cross-Provider Coordinator & Role Resolution** — Recovers Codex/Pi coordinators via transcript `coordinatedRunIds` (from coordinator-only `orchestration` commands) and `orca agent show` enrichment, deduplicates dispatched workers on cold start via `RawWorker.resource.endpointIncarnation`, keeps live Run summary `endedAt`/`exactCount`/workspace accurate, and preserves worker dispatch roles (such as `implementer`) when workers spawn internal subagents; resolved roles propagate into `Sessions`.
 - **Deterministic Linkage, Cross-Run Allocation & Compact Summaries** — Adds order-invariant session-to-run link resolution, cross-run request allocation, compact `insight_run` / CLI `run` parity, and open-gate / multi-worktree commit SHA deduplication telemetry.
-- **Skill & MCP Telemetry, Live Flow Ticker & Codex Fork Baseline Fix** — Tracks Skill/MCP invocations (including error counts), adds a live branch flow ticker, ships standalone `skills/orca-insighter/SKILL.md`, and fixes Codex forked/continuation `token_count` baseline inflation (`PARSER_SCHEMA_VERSION = 4`).
+- **Skill & MCP Telemetry, Live Feed & Codex Fork Baseline Fix** — Tracks Skill/MCP invocations (including error counts), shows handoffs in the Flow dock, ships standalone `skills/orca-insighter/SKILL.md`, and fixes Codex forked/continuation `token_count` baseline inflation (`PARSER_SCHEMA_VERSION = 4`).
 
 ### Native Full-Page Plugin & Standalone Widescreen Dashboard (`v0.6.0+`, Orca `>=1.4.330`)
 
-- **Orca Native Full Page (`placement: "page"`)** — On Orca `>=1.4.330`, Insighter registers a native full-width **Insight** page in Orca's navigation rail with Back/Forward history, reusing Orca's live theme tokens and native IPC with zero local port required. Clicking the **Open Full Page** button in the right sidebar opens the native page directly (`Shift+Click` opens the local `127.0.0.1` dashboard in an external browser).
+- **Orca native page** — The sidebar follows the focused workspace. Overview shows tokens and cost, execution time and parallelism, and workspace size and changes. Sessions expands key metrics in place. Choose **Page ↗** to open or refocus `insight-page` with the same view, project, workspace and time range over native IPC.
 - **CLI Standalone Web Server (`127.0.0.1` only)** — Launch standalone outside the plugin panel via `node bin/orca-insighter.mjs web [--orca]`. Protected by per-instance random token, `HttpOnly; SameSite=Strict` cookies, strict `Host`/`Origin` validation, and live SSE updates.
-- **Powertools-Style Centered Top-Bar Layout** — Flat Orca-native Dark & Light neutral styling, responsive tab relocation into the top header on narrower widths, 2-column Sessions master-detail split, and side-by-side Flow Dynamic Breakdowns + Charts.
+- **Full-width navigation** — The native page and CLI Web share a 48 px rail. Press `1`–`5` for Overview, Sessions, Flow, Requests and Settings. The rail also holds language, export and refresh controls. Orca supplies the native theme. Web adds a theme switch and SSE indicator. Overview pairs activity with rankings, Sessions opens context details beside the list, and Requests combines sorting and filters above a compact ledger.
 - **Idle-Excluded Flow Timing & Calm Notice Diagnostics** — Excludes completely idle inter-turn gaps (human breaks and parked `swarm_wait`/`schedule` sleeps) from Flow `waitMs`, `wallMs`, Gantt tracks, and Retro diagnostics; unifies all diagnostic badges as calm `Notice` (`提醒`); renders Branch Graph zoom in razor-sharp native SVG vectors; and adds opt-in Run continuation guidance to the copyable Agent Best-Practice Prompt.
 
 ### Overview & Responsive Workspace Space Treemap
@@ -61,16 +61,17 @@ Insighter for Orca turns raw local agent logs from **Codex**, **Antigravity (`ag
 - **Lifecycle & Linkage Badges** showing `Active` / `Waiting` / `Done` / `Error` status alongside `Exact` / `Inferred` / `Unlinked` orchestration confidence.
 - **Peak Context Curve & SpaceSniffer Context Breakdown** visualizing prompts, tool definitions (built-in vs MCP), project rules, loaded skills, tool I/O, conversation turns, reasoning, compactions, and top tools — proportionally anchored to model-reported context with CJK-weighted token estimation.
 
-### Unified Flow Views & Inline Run Diagnostics
+### Flow and Mission Control Grid
 
-- **4 Synchronized Flow Views** sharing one filter bar and Run picker, enriched with root Run agent info, resolved semantic tags (`group` / `role` / `workItem` / `stage` / `round`), and native Codex / Pi / Antigravity (`/swarm` & `invoke_subagent`) subagent trees:
+- **Five Flow views** share a Run picker. Use **More** for Tree and Branch Graph.
+  - **Mission Control Grid** opens by default. The Coordinator bar shows progress, state filters and human gates. Role cards show up to three instances, prioritizing waiting and errors. Completed work folds into a count with the most recent summary when all are done. The context meter uses the highest known usage per role. Scout, Researcher, Explorer, Planner, Tester and Verifier remain distinct. Numbered shards such as `scout-1` and `scout_2` group under Scout.
   - **Tree** — Collapsible IDE-style hierarchy (`Run -> Task -> Dispatch -> Subagent`).
   - **Graph** — Left-to-right branching DAG topology with free 4-way pan, cursor-anchored pinch zoom, and distinct `Contains` / `Rework/Retry` / `Subagent` / `Dep` edges.
   - **Event Graph** — 2D vertical Event Flow Graph with Cycle/Unrolled modes, focus lenses, compact frozen left time axis, and L2 micro-event drill-down (replacing the legacy flat Feed).
   - **Gantt** — Zoomable swimlanes with pinned root Run envelope, striped wait/queued segments, and Ctrl/pinch zoom.
 - **Session Subagent Fallback** — When a workspace has no orchestration runs, Flow automatically falls back to showing the workspace's session-level subagent tree.
-- **Standalone Dynamic Breakdowns & Collapsed Run Diagnostics** — Inside Flow, a standalone **Dynamic Breakdowns** card sits between the duration overview and the charts (showing only populated dimensions: `bottlenecks`, `byAgent`, `byModel`, `topSessions`, plus `role`/`stage`/`workItem`/`group` when tagged), while the **Run Diagnostics** card stays pure diagnostics and defaults to collapsed with health summary badges and jump-to-evidence chips.
-- **Animated Bottom Detail Drawer** — Smooth slide-up/fade drawer with cross-tab jump buttons to filter Overview, switch between Tree/Timeline, or inspect linked Requests.
+- **Flow dock** — Click a role, Feed or Diagnostics to open details, live transfers, findings and breakdowns. Drag the left edge to resize. The sidebar expands roles in place and opens graph details in a bottom sheet.
+- **Orca navigation** — `workspace:write` enables terminal focus and workspace opening from the native page and sidebar. The arrow first tries the terminal, then the matching workspace if the terminal has ended. Missing permissions or unavailable targets leave the board usable. Older records can have a null terminal ID.
 
 <p align="center">
   <img src="docs/images/feature-flow-views.png" alt="Orchestration Flow showing Branch Topology Graph with Retrospective alongside Zoomable Gantt Swimlanes" width="100%" />
@@ -79,7 +80,7 @@ Insighter for Orca turns raw local agent logs from **Codex**, **Antigravity (`ag
 ### Per-Request Ledger, Full Bilingual UI & Diagnostics
 
 - **Cursor-Paginated Requests Tab** sortable by Latest, Tokens, Duration, or Context Spike, with drill-down pills from Flow tasks or Sessions.
-- **Full Bilingual Localization (`English` / `简体中文`)** covering every view, tab bar (`Overview · Sessions · Flow · Requests · Settings` / `概览 · 会话 · 编排 · 请求 · 设置`), ranking dimension tab, tooltip, drawer, and status bar tooltip. Defaults to following Orca's UI locale (`auto`), or pin `zh` / `en` directly in Settings.
+- **English and Simplified Chinese** cover all five views. Role labels use full English names in both languages.
 - **Settings & Runtime Diagnostics** exposing history window (`1–365d`), workspace poll interval (`15–3600s`), pricing sync & overrides, global archive retention, live SQLite mode, indexed files/sessions/requests, scan latency, worker RSS, one-click index rebuild, redacted JSON snapshot export, and an **Install Skill & MCP** guide card (`npx skills add lyousan/orca-insighter` + standalone MCP JSON).
 
 <p align="center">
@@ -124,7 +125,7 @@ Status page: <https://onorca.dev/plugins/lyousan/orca-insighter>
 | Item | Details |
 | --- | --- |
 | **Execution tier** | `trusted-worker` |
-| **Capabilities** | `workspace:read`, `agent:read`, `storage:own`, `settings:own` |
+| **Capabilities** | `workspace:read`, `workspace:write`, `agent:read`, `storage:own`, `settings:own` |
 | **Read-only hooks** | `agent.launch.before`, `agent.prompt.before` (both `onError: "pass"`) |
 | **Events** | `workspace.created`, `workspace.removed`, `workspace.changed`, `agent.status.changed` |
 | **Panels** | `Insight` sidebar (`whenHidden: "keep"`) + `Insight` full page (`placement: "page"`) |

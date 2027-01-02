@@ -25,7 +25,7 @@ import { sanitizeSingleLine } from './retro-signals'
 import { normalizeSemanticRole } from './semantic-meta'
 
 const SHARD_SUFFIX_RE =
-  /^(coordinator|implementer|reviewer|fixer|planner|tester|researcher|explorer|debugger|architect|writer|verifier|auditor|lead|coder)[-_]\d+$/i
+  /^(coordinator|scout|implementer|reviewer|fixer|planner|tester|researcher|explorer|debugger|architect|writer|verifier|auditor|lead|coder)[-_]\d+$/i
 const GENERIC_ROLE_KEYS = new Set(['default', 'worker', 'agent', 'subagent'])
 const ACTIVE_EDGE_RECENCY_MS = 90_000
 const MAX_EDGE_EVENTS = 20
@@ -52,6 +52,7 @@ const EDGE_KIND_PRIORITY: Record<RoleBoardEdgeKind, number> = {
 
 const CANONICAL_DISPLAY_LABELS: Record<string, string> = {
   coordinator: 'Coordinator',
+  scout: 'Scout',
   planner: 'Planner',
   architect: 'Architect',
   researcher: 'Researcher',
@@ -198,6 +199,7 @@ interface RoleBucket {
 export function buildRoleBoard(input: {
   graph: RunGraphResponse
   snapshot?: RunSnapshot | null
+  terminalToSession?: ReadonlyMap<string, string>
   nowMs?: number
 }): RoleBoardDto {
   const { graph, snapshot } = input
@@ -275,6 +277,10 @@ export function buildRoleBoard(input: {
     return { roleId: 'worker', label: 'Worker', isFallbackWorker: true }
   }
 
+  const terminalBySession = new Map<string, string>()
+  for (const [terminal, session] of input.terminalToSession ?? []) {
+    terminalBySession.set(session, terminal)
+  }
   const workerByDispatchId = new Map<string, NonNullable<RunSnapshot['workers']>[number]>()
   if (snapshot?.workers) {
     for (const w of snapshot.workers) {
@@ -315,7 +321,17 @@ export function buildRoleBoard(input: {
           ? Math.min(100, Math.max(0, Math.round((node.peakContextUsed / node.contextWindow) * 1000) / 10))
           : null
 
+    const worker = node.kind === 'dispatch' ? workerByDispatchId.get(node.id.replace(/^disp:/, '')) : null
+    const coordinatorHandle = node.kind === 'run'
+      ? snapshot?.run?.coordinator_handle || graph.run.coordinatorHandle || graph.run.coordinatorLink?.handle
+      : null
     const inst: RoleBoardInstanceDto = {
+      terminalId:
+        worker?.agentTerminalHandle ||
+        worker?.resource?.terminalHandle ||
+        (node.sessionId && terminalBySession.get(node.sessionId)) ||
+        coordinatorHandle ||
+        null,
       nodeId: node.id,
       kind: node.kind,
       title: sanitizeText(node.title, 80) ?? node.id,

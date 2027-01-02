@@ -1,28 +1,14 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { assert, test } from 'orca/testing'
+import { resolveSemanticMeta } from '../src/domain/semantic-meta'
 import { buildRoleBoard, normalizeRoleKey } from '../src/domain/role-board'
 import { buildRunGraph, buildSessionSubagentGraph } from '../src/domain/join'
 import type { ParsedSessionFile } from '../src/domain/model'
-import { computeRoleBoardLayout, type RoleBoardLayoutPill, type RoleBoardLayoutResult } from '../src/panel/role-board-layout'
+import { buildRoleBoardGridModel } from '../src/panel/role-board-layout'
 import type { RoleBoardDto, RoleBoardEdgeDto, RoleBoardNodeDto, RunGraphResponse, TreeNodeDto } from '../src/protocol'
 import { OrcaCliCollector, type RunSnapshot } from '../src/worker/collectors/orca-cli'
 import { RuntimeTracker } from '../src/worker/store/runtime-tracker'
-
-interface Rect {
-  x: number
-  y: number
-  w: number
-  h: number
-}
-
-function pillRect(p: RoleBoardLayoutPill): Rect {
-  return { x: p.x - p.w / 2, y: p.y - p.h / 2, w: p.w, h: p.h }
-}
-
-function rectsOverlap(a: Rect, b: Rect, eps = 0.01): boolean {
-  return a.x < b.x + b.w - eps && a.x + a.w > b.x + eps && a.y < b.y + b.h - eps && a.y + a.h > b.y + eps
-}
 
 function assertNoUndefinedKeys(obj: unknown, trail = 'root'): void {
   if (obj === null || typeof obj !== 'object') return
@@ -33,52 +19,6 @@ function assertNoUndefinedKeys(obj: unknown, trail = 'root'): void {
   for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
     assert.notEqual(v, undefined, `Expected no undefined own key at ${trail}.${k}`)
     assertNoUndefinedKeys(v, `${trail}.${k}`)
-  }
-}
-
-function assertLayoutInvariants(layout: RoleBoardLayoutResult, label: string): void {
-  const roleSet = new Set(layout.nodes.map((n) => n.roleId))
-  assert.equal(roleSet.size, layout.nodes.length, `[${label}] duplicate roleIds in layout`)
-
-  for (let i = 0; i < layout.nodes.length; i++) {
-    const a = layout.nodes[i]
-    assert.ok(Number.isFinite(a.x) && Number.isFinite(a.y) && a.w > 0 && a.h > 0, `[${label}] invalid node box ${a.roleId}`)
-    assert.ok(a.x >= -0.5 && a.y >= -0.5, `[${label}] negative coords for ${a.roleId}: (${a.x}, ${a.y})`)
-    assert.ok(a.x + a.w <= layout.stageWidth + 1, `[${label}] ${a.roleId} overflows stageWidth`)
-    assert.ok(a.y + a.h <= layout.stageHeight + 1, `[${label}] ${a.roleId} overflows stageHeight`)
-    for (let j = i + 1; j < layout.nodes.length; j++) {
-      const b = layout.nodes[j]
-      assert.ok(
-        !rectsOverlap(a, b),
-        `[${label}] node overlap: ${a.roleId}(${a.x},${a.y},${a.w},${a.h}) vs ${b.roleId}(${b.x},${b.y},${b.w},${b.h})`
-      )
-    }
-  }
-
-  for (let i = 0; i < layout.pills.length; i++) {
-    const p = layout.pills[i]
-    const pr = pillRect(p)
-    for (const n of layout.nodes) {
-      assert.ok(
-        !rectsOverlap(pr, n),
-        `[${label}] pill ${p.id}("${p.text}") overlaps node ${n.roleId}`
-      )
-    }
-    for (let j = i + 1; j < layout.pills.length; j++) {
-      const q = layout.pills[j]
-      assert.ok(
-        !rectsOverlap(pr, pillRect(q)),
-        `[${label}] pill overlap: ${p.id} vs ${q.id}`
-      )
-    }
-  }
-
-  for (const e of layout.edges) {
-    assert.ok(roleSet.has(e.fromRoleId), `[${label}] edge ${e.id} missing from=${e.fromRoleId}`)
-    assert.ok(roleSet.has(e.toRoleId), `[${label}] edge ${e.id} missing to=${e.toRoleId}`)
-    assert.notEqual(e.fromRoleId, e.toRoleId, `[${label}] self-edge emitted on board: ${e.id}`)
-    assert.ok(e.d.startsWith('M '), `[${label}] invalid SVG path on ${e.id}`)
-    assert.ok(e.arrowPoints.split(' ').length === 3, `[${label}] invalid arrow polygon on ${e.id}`)
   }
 }
 
@@ -200,6 +140,9 @@ function makeEdge(fromRoleId: string, toRoleId: string, overrides?: Partial<Role
 }
 
 test('normalizeRoleKey strips canonical shard suffixes, keeps custom roles, and falls back generic names to worker', () => {
+  assert.equal(resolveSemanticMeta({ title: '[Scout-R2] inspect' })?.role, 'scout')
+  assert.equal(resolveSemanticMeta({ title: 'Scout workspace' })?.role, 'scout')
+  assert.equal(resolveSemanticMeta({ nativeRole: 'SCOUT' })?.role, 'scout')
   assert.deepEqual(normalizeRoleKey('implementer-1'), { roleId: 'implementer', label: 'Implementer', isFallbackWorker: false })
   assert.deepEqual(normalizeRoleKey('Reviewer_2'), { roleId: 'reviewer', label: 'Reviewer', isFallbackWorker: false })
   assert.deepEqual(normalizeRoleKey('frontend'), { roleId: 'frontend', label: 'frontend', isFallbackWorker: false })
@@ -505,61 +448,52 @@ test('buildRoleBoard handles standalone single session, missing coordinator hub,
   assert.equal(leadBoard.isLive, false)
 })
 
-test('computeRoleBoardLayout satisfies zero-overlap invariants across 1, 2, 4, 6, 10, 14 roles and narrow/wide viewports', () => {
-  const roleLists = [
-    ['coordinator'],
-    ['coordinator', 'implementer'],
-    ['coordinator', 'planner', 'implementer', 'reviewer'],
-    ['coordinator', 'planner', 'implementer', 'reviewer', 'fixer', 'tester'],
-    ['coordinator', 'planner', 'architect', 'researcher', 'explorer', 'implementer', 'reviewer', 'fixer', 'tester', 'worker'],
-    ['coordinator', 'planner', 'architect', 'researcher', 'explorer', 'implementer', 'coder', 'reviewer', 'auditor', 'fixer', 'debugger', 'tester', 'verifier', 'worker'],
-  ]
-
-  for (const list of roleLists) {
-    const nodes = list.map((r) => makeRoleNode(r, { isHub: r === 'coordinator', isFallbackWorker: r === 'worker' }))
-    const edges: RoleBoardEdgeDto[] = []
-    for (let i = 1; i < list.length; i++) {
-      edges.push(makeEdge('coordinator', list[i], { count: i % 2 === 0 ? 2 : 1, isActive: i === 1 }))
-      if (i > 1) {
-        edges.push(makeEdge(list[i - 1], list[i], { kind: i % 3 === 0 ? 'rework' : 'handoff', reworkCount: i % 3 === 0 ? 1 : 0, count: 2 }))
-      }
-    }
-    if (list.length >= 4) {
-      edges.push(makeEdge(list[2], list[1], { kind: 'rework', reworkCount: 2, count: 3, strength: 'inferred' }))
-      edges.push(makeEdge(list[2], 'coordinator', { kind: 'handoff', count: 2, hasDone: true }))
-    }
-
-    const board: RoleBoardDto = {
-      subjectId: `run_${list.length}`,
-      isLive: true,
-      generatedAt: 100_000,
-      hubRoleId: 'coordinator',
-      nodes,
-      edges,
-      feed: [],
-      summary: { roleCount: list.length, instanceCount: list.length, working: 1, waiting: 0, parked: 0, done: list.length - 1, error: 0, openGates: 0 },
-    }
-
-    for (const [vpW, vpH] of [[380, 420], [1080, 600]] as const) {
-      const layout = computeRoleBoardLayout(board, { viewportWidth: vpW, viewportHeight: vpH, locale: 'zh' })
-      assertLayoutInvariants(layout, `n=${list.length}:${vpW}x${vpH}`)
-      if (list.length >= 4) {
-        const rev1 = layout.edges.find((e) => e.fromRoleId === list[1] && e.toRoleId === list[2])
-        const rev2 = layout.edges.find((e) => e.fromRoleId === list[2] && e.toRoleId === list[1])
-        if (rev1 && rev2) {
-          assert.notEqual(rev1.d, rev2.d, `Expected distinct bidirectional curve paths for n=${list.length}`)
-        }
-      }
-    }
+test('Mission Control orders roles independently of status, prioritizes attention and folds completed work', () => {
+  const tree = makeTreeNode({
+    kind: 'run', id: 'run:grid', title: 'Coordinator',
+    children: ['done', 'parked', 'error', 'waiting', 'working', 'done'].map((liveState, i) =>
+      makeTreeNode({
+        kind: 'dispatch', id: 'disp:' + i, title: 'Scout', sessionId: 'sid-' + i,
+        liveState: liveState as TreeNodeDto['liveState'], endedAt: liveState === 'done' ? i + 1 : null,
+        meta: { role: i % 2 ? 'scout-1' : 'Scout_2', source: 'native' },
+      })
+    ),
+  })
+  const board = buildRoleBoard({
+    graph: makeGraphFixture(tree),
+    terminalToSession: new Map([['mapped', 'sid-0'], ['fallback', 'sid-1'], ['secondary', 'sid-2']]),
+    snapshot: { workers: [
+      { dispatchId: '0', agentTerminalHandle: 'direct', resource: { terminalHandle: 'other' } },
+      { dispatchId: '1', resource: { terminalHandle: 'resource' } },
+    ] } as RunSnapshot,
+  })
+  const scout = board.nodes.find(n => n.roleId === 'scout')!
+  assert.equal(scout.label, 'Scout')
+  for (const [i, terminal] of ['direct', 'resource', 'secondary', null].entries()) {
+    assert.equal(scout.instances.find(n => n.nodeId === 'disp:' + i)?.terminalId, terminal)
   }
+  assertNoUndefinedKeys(board)
+  board.nodes.unshift(...['worker', 'explorer', 'researcher', 'custom', 'verifier', 'tester'].map(id => makeRoleNode(id)))
+  const before = JSON.stringify(board)
+  const grid = buildRoleBoardGridModel(board)
+  assert.equal(grid.hub?.roleId, board.hubRoleId)
+  assert.deepEqual(grid.cards.map(c => c.roleId), ['scout', 'researcher', 'explorer', 'tester', 'verifier', 'custom', 'worker'])
+  assert.deepEqual(grid.cards[0].visibleInstances.map(i => i.liveState), ['waiting', 'error', 'working'])
+  assert.equal(grid.cards[0].foldedDoneCount, 2)
+  assert.equal(grid.cards[0].foldedActiveCount, 1)
+  assert.equal(JSON.stringify(board), before)
+  const done = buildRoleBoardGridModel(board, 'done').cards
+  assert.equal(done.length, 1)
+  assert.deepEqual(done[0].visibleInstances.map(i => i.nodeId), ['disp:5'])
+  assert.equal(done[0].foldedDoneCount, 1)
 })
 
 test('inline HTML ROLE_BOARD_LAYOUT stays parity-accurate with src/panel/role-board-layout.ts', () => {
   const html = fs.readFileSync(path.join(process.cwd(), 'src/panel/index.html'), 'utf8')
   const m = html.match(/\/\/ BEGIN ROLE_BOARD_LAYOUT([\s\S]*?)\/\/ END ROLE_BOARD_LAYOUT/)
   assert.ok(m, 'Expected BEGIN/END ROLE_BOARD_LAYOUT markers in src/panel/index.html')
-  const inlineMod = Function(`${m![1]}\nreturn { computeRoleBoardLayout };`)() as {
-    computeRoleBoardLayout: typeof computeRoleBoardLayout
+  const inlineMod = Function(`${m![1]}\nreturn { buildRoleBoardGridModel };`)() as {
+    buildRoleBoardGridModel: typeof buildRoleBoardGridModel
   }
 
   const board: RoleBoardDto = {
@@ -580,12 +514,8 @@ test('inline HTML ROLE_BOARD_LAYOUT stays parity-accurate with src/panel/role-bo
     summary: { roleCount: 6, instanceCount: 6, working: 1, waiting: 0, parked: 0, done: 5, error: 0, openGates: 0 },
   }
 
-  for (const locale of ['zh', 'en'] as const) {
-    for (const [viewportWidth, viewportHeight] of [[380, 420], [1080, 620]] as const) {
-      const tsRes = computeRoleBoardLayout(board, { viewportWidth, viewportHeight, locale })
-      const htmlRes = inlineMod.computeRoleBoardLayout(board, { viewportWidth, viewportHeight, locale })
-      assert.deepEqual(htmlRes, tsRes, `Inline ROLE_BOARD_LAYOUT drifted for ${locale}:${viewportWidth}x${viewportHeight}`)
-    }
+  for (const filter of [null, 'waiting', 'done'] as const) {
+    assert.deepEqual(inlineMod.buildRoleBoardGridModel(board, filter), buildRoleBoardGridModel(board, filter))
   }
 })
 

@@ -39,8 +39,6 @@ test('top tab bar and ranking dimension tabs are wired for i18n with localized C
     ['overview', 'tabOverview'],
     ['sessions', 'tabSessions'],
     ['flow', 'tabFlow'],
-    ['requests', 'tabRequests'],
-    ['settings', 'tabSettings'],
   ] as const
 
   for (const [dataTab, key] of topTabs) {
@@ -187,22 +185,18 @@ test('sticky header isolates workspace+tabs, agents use non-semantic logos, and 
 
   const headerStart = html.indexOf('<header id="sticky-top"')
   const headerEnd = html.indexOf('</header>', headerStart)
-  const filterStripStart = html.indexOf('<div id="filter-strip"')
-  const mainStart = html.indexOf('<main class="content">')
-  assert.ok(headerStart >= 0 && headerEnd > headerStart, 'Expected <header id="sticky-top">')
-  assert.ok(filterStripStart > headerEnd && mainStart > filterStripStart, 'Expected #filter-strip between </header> and <main>')
-
   const headerHtml = html.slice(headerStart, headerEnd)
-  const filterStripHtml = html.slice(filterStripStart, mainStart)
-  assert.ok(headerHtml.includes('id="ws-context-bar"'), 'Expected #ws-context-bar inside #sticky-top')
-  assert.ok(headerHtml.includes('id="sel-project-mount"'), 'Expected #sel-project-mount inside #sticky-top')
-  assert.ok(headerHtml.includes('id="sel-workspace-mount"'), 'Expected #sel-workspace-mount inside #sticky-top')
-  assert.ok(headerHtml.includes('id="sel-daterange-mount"'), 'Expected #sel-daterange-mount inside #sticky-top')
-  assert.ok(headerHtml.includes('class="tab-header-row"'), 'Expected .tab-header-row inside #sticky-top')
-  for (const id of ['filter-bar', 'sess-filter-bar', 'orch-filter-bar', 'req-filter-bar']) {
-    assert.ok(!headerHtml.includes(`id="${id}"`), `Expected #${id} outside #sticky-top`)
-    assert.ok(filterStripHtml.includes(`id="${id}"`), `Expected #${id} inside #filter-strip`)
+  assert.ok(!html.includes('filter-strip'))
+  assert.deepEqual([...headerHtml.matchAll(/data-tab="([^"]+)"/g)].map(m => m[1]), ['overview', 'sessions', 'flow'])
+  for (const id of ['workspace-badge', 'sel-daterange-mount', 'btn-refresh', 'btn-open-standalone', 'orch-filter-bar']) {
+    assert.ok(headerHtml.includes(`id="${id}"`))
   }
+  for (const id of ['sel-project-mount', 'sel-workspace-mount', 'page-filters']) {
+    assert.ok(html.includes(`$('${id}').remove()`))
+  }
+  assert.ok(headerHtml.includes('<details class="filter-menu">'))
+  assert.ok(html.includes('if (!isStandalone()) {'))
+  assert.ok(html.includes("void openStandalonePage('sessions')"))
 
   const piColorMatch = html.match(/--c-pi:\s*([^;]+);/)
   assert.ok(piColorMatch, 'Expected --c-pi CSS variable')
@@ -285,10 +279,10 @@ test('context severity thresholds calibrate 200K out of red and Overview wires s
 
   const headerStart = html.indexOf('<header id="sticky-top"')
   const headerEnd = html.indexOf('</header>', headerStart)
-  const filterBarStart = html.indexOf('<div id="filter-bar"')
+  const filterBarStart = html.indexOf('<details id="filter-bar"')
   const filterBarEnd = html.indexOf('<div id="sess-filter-bar"', filterBarStart)
-  assert.ok(headerStart >= 0 && headerEnd > headerStart && filterBarStart > headerEnd && filterBarEnd > filterBarStart)
-  assert.ok(!html.slice(headerStart, headerEnd).includes('id="sel-session-mount"'))
+  assert.ok(headerStart >= 0 && headerEnd > headerStart && filterBarStart > headerStart && filterBarEnd > filterBarStart && headerEnd > filterBarEnd)
+  assert.ok(html.slice(filterBarStart, filterBarEnd).includes('class="filter-menu"'))
   assert.ok(html.slice(filterBarStart, filterBarEnd).includes('id="sel-session-mount"'))
   assert.ok(html.includes('const sessionSelect = createSearchableSelect('))
   assert.ok(!html.includes('session-pill-wrap'))
@@ -726,7 +720,7 @@ test('panel inline script parses cleanly, removes legacy preset/bodapi symbols, 
     'flow-retro-findings',
     'flow-tab-card',
     'flow-breakdown-panel',
-    'flowRetroCollapsed: true',
+    'flowRetroCollapsed: false',
     'hideFlowRetroCards',
     'insight.retro',
     'is-root',
@@ -739,38 +733,15 @@ test('panel inline script parses cleanly, removes legacy preset/bodapi symbols, 
     assert.ok(html.includes(sym), `Expected ${sym} in src/panel/index.html`)
   }
 
-  const runStripStart = html.indexOf('id="orch-run-strip"')
-  const retroCardStart = html.indexOf('id="flow-retro-card"')
-  const retroCardEnd = html.indexOf('id="view-flow"', retroCardStart)
-  assert.ok(runStripStart >= 0 && retroCardStart > runStripStart && retroCardEnd > retroCardStart, 'Expected #orch-run-strip and #flow-retro-card sections')
-  const runStripHtml = html.slice(runStripStart, retroCardStart)
-  assert.ok(runStripHtml.includes('id="tl-overview"'), 'Expected #tl-overview merged inside topmost #orch-run-strip card')
-  const retroCardHtml = html.slice(retroCardStart, retroCardEnd)
-  assert.ok(retroCardHtml.includes('id="flow-retro-findings"'), 'Expected findings inside #flow-retro-card')
-  assert.ok(!retroCardHtml.includes('id="flow-retro-dim-tabs"'), 'Expected #flow-retro-card to be pure diagnostics')
-  const retroOpenTag = html.slice(html.lastIndexOf('<div', retroCardStart), html.indexOf('>', retroCardStart) + 1)
-  assert.ok(!retroOpenTag.includes('hidden'), 'Expected #flow-retro-card not to start hidden (prevents layout shift)')
-  assert.ok(retroOpenTag.includes('is-loading'), 'Expected #flow-retro-card to start with is-loading placeholder')
-  assert.ok(retroCardHtml.includes('flow-retro-skel-summary') && retroCardHtml.includes('flow-retro-skel-badge'), 'Expected skeleton spans inside #flow-retro-card')
-
-  const flowStart = html.indexOf('id="view-flow"')
-  const flowEnd = html.indexOf('id="view-requests"', flowStart)
-  assert.ok(flowStart >= 0 && flowEnd > flowStart, 'Expected #view-flow section')
-  const flowHtml = html.slice(flowStart, flowEnd)
-  assert.ok(!flowHtml.includes('id="flow-main-grid"'), 'Expected obsolete 2-column #flow-main-grid to be removed')
-  assert.ok(flowHtml.includes('id="flow-tab-card"'), 'Expected unified #flow-tab-card inside #view-flow')
-  assert.ok(
-    /class="flow-card-tab active"[^>]*data-flowtab="chart"/.test(flowHtml),
-    'Expected chart tab to be active by default inside #flow-tab-card'
-  )
-  assert.ok(flowHtml.includes('data-flowtab="breakdown"'), 'Expected breakdown tab inside #flow-tab-card')
-  const chartPanelIdx = flowHtml.indexOf('id="flow-chart-panel"')
-  const bdPanelIdx = flowHtml.indexOf('id="flow-breakdown-panel"')
-  assert.ok(chartPanelIdx >= 0 && bdPanelIdx > chartPanelIdx, 'Expected #flow-chart-panel and #flow-breakdown-panel inside #flow-tab-card')
-  const bdSlice = flowHtml.slice(bdPanelIdx)
-  assert.ok(bdSlice.includes('id="flow-retro-dim-tabs"') && bdSlice.includes('id="flow-retro-dim-list"'), 'Expected breakdown tabs and list inside #flow-breakdown-panel')
-
-  assert.ok(html.includes('.drawer.open') && html.includes('translate3d(0, 100%, 0)') && html.includes('.drawer-backdrop.open'), 'Expected drawer slide/fade animation CSS')
+  const dock = html.slice(html.indexOf('<aside id="drawer"'), html.indexOf('<div id="toast"'))
+  for (const id of ['dock-resize', 'dock-details', 'dock-feed', 'dock-diagnostics', 'rb-feed-list',
+    'flow-retro-card', 'flow-retro-findings', 'flow-breakdown-panel', 'flow-retro-dim-tabs', 'flow-retro-dim-list']) {
+    assert.ok(dock.includes(`id="${id}"`), `Dock missing ${id}`)
+  }
+  assert.ok(!html.includes('drawer-backdrop'))
+  assert.ok(html.includes('translate3d(0, 100%, 0)'))
+  assert.ok(html.includes('dockResize.setPointerCapture'))
+  assert.ok(html.includes('flow-retro-skel-summary') && html.includes('flow-retro-skel-badge'))
   assert.ok(html.includes('function roleTagClass('), 'Expected roleTagClass helper')
   assert.ok(!html.includes('!isSub && lane.meta && lane.meta.role'), 'Expected Feed and Gantt to render role tags on subagents too')
 })
@@ -789,9 +760,11 @@ test('diagnostics unify severity labels into calm 提醒/Notice and standalone b
   assert.ok(!('retroSevCritical' in zh) && !('retroSevCritical' in en), 'Expected retroSevCritical removed')
   assert.ok(!('flowRetroCritBadge' in zh) && !('flowRetroCritBadge' in en), 'Expected flowRetroCritBadge removed')
 
-  // Normal click should show inline banner with explicit Open External button instead of silently popping open system browser
-  assert.ok(html.includes('btn-standalone-open-external'), 'Expected explicit Open External button in fallback banner')
-  assert.ok(html.includes("target: wantExternal ? 'external' : 'orca'"), 'Expected target selection on #btn-open-standalone')
+  assert.ok(!html.includes('insight.openWeb') && !html.includes('wantExternal'))
+  assert.ok(html.includes("orca.plugin.on('insight.pageSync'"))
+  assert.ok(html.includes('info.initialSync'))
+  assert.ok(html.includes('workspacePath: state.activeWorkspacePath'))
+  assert.ok(html.includes('rangeKey: state.dateRange'))
 
   // Branch graph uses crisp vector zoom (no CSS scale() bitmap upscaling)
   const applyBranchMatch = html.match(/function applyBranchTransform\(\)\s*\{[\s\S]*?\n      \}/)
@@ -811,8 +784,10 @@ test('diagnostics unify severity labels into calm 提醒/Notice and standalone b
     assert.ok(key in zh && key in en, `Expected idle-excluded i18n key ${key} in zh and en`)
   }
   const standaloneJs = fs.readFileSync(path.join(ROOT, 'src/web/standalone.js'), 'utf8')
-  assert.ok(standaloneJs.includes('function syncTabsPlacement('), 'Expected responsive syncTabsPlacement in standalone.js')
-  assert.ok(standaloneJs.includes('headerRight.insertBefore(tabsNav, utilsEl)'), 'Expected narrow-width docking before top-right utils')
+  assert.ok(!standaloneJs.includes('syncTabsPlacement'))
+  assert.ok(standaloneJs.includes("rail.id = 'icon-rail'"))
+  assert.ok(standaloneJs.includes("['overview', 'sessions', 'flow', 'requests', 'settings']"))
+  assert.ok(standaloneJs.includes('aria-keyshortcuts'))
 
   // Fix #5 & #7 regressions: clean up Branch Graph context on tab switch, guard 0-size viewport, notify hooks on filter/warning pill toggles
   const switchTabMatch = html.match(/function switchTab\(nextTab\)\s*\{[\s\S]*?\n      \}/)
@@ -959,7 +934,7 @@ test('diagnostics unify severity labels into calm 提醒/Notice and standalone b
   }
 })
 
-test('Swarm Board is wired as default first Flow view with crisp vector zoom and lifecycle cleanup', () => {
+test('Mission Control Grid is the default Flow view and keeps role names independent of locale', () => {
   const html = fs.readFileSync(PANEL_PATH, 'utf8')
   const { zh, en } = loadPanelDicts(html)
 
@@ -971,15 +946,25 @@ test('Swarm Board is wired as default first Flow view with crisp vector zoom and
   assert.ok(html.includes("flowMode: 'board'"), "Expected default flowMode: 'board'")
   assert.ok(html.includes('id="flow-board-pane"'), 'Expected #flow-board-pane container')
   assert.ok(html.includes('id="rb-viewport"'), 'Expected #rb-viewport canvas')
-  assert.ok(html.includes('id="rb-feed-card"'), 'Expected #rb-feed-card live feed')
+  assert.ok(html.includes('id="rb-feed-list"'), 'Expected #rb-feed-list live feed')
 
   const switchTabMatch = html.match(/function switchTab\(nextTab\)\s*\{[\s\S]*?\n      \}/)
   assert.ok(switchTabMatch && switchTabMatch[0].includes('destroyRoleBoardCtx()'), 'Expected switchTab to call destroyRoleBoardCtx() when leaving Flow')
 
-  const rbTransformMatch = html.match(/function applyRoleBoardTransform\(\)\s*\{[\s\S]*?\n      \}/)
-  assert.ok(rbTransformMatch, 'Expected applyRoleBoardTransform function')
-  assert.ok(rbTransformMatch![0].includes("svg.setAttribute('width'"), 'Expected applyRoleBoardTransform to scale native SVG dimensions')
-  assert.ok(!/stage\.style\.transform\s*=[^\n]*scale\(/.test(rbTransformMatch![0]), 'Expected applyRoleBoardTransform not to use CSS scale()')
+  assert.ok(!html.includes('computeRoleBoardLayout'))
+  for (const field of ['mission-command', 'mission-gate', 'mission-grid', 'mission-card', 'foldedDoneCount',
+    'state.rbExpanded', 'state.rbStateFilter', 'insight.focusTarget', 'ctx-meter']) {
+    assert.ok(html.includes(field), `Missing ${field}`)
+  }
+  const roles = html.match(/const ROLE_CARD_ORDER = \[[\s\S]*?\]/)![0]
+  const roleFn = html.match(/function roleLabel\(role\) \{[\s\S]*?\n      \}/)![0]
+  const label = Function(`${roles}\n${roleFn}\nreturn roleLabel`)()
+  for (const role of ['Coordinator', 'Scout', 'Implementer', 'Reviewer', 'Fixer', 'Researcher', 'Explorer',
+    'Planner', 'Tester', 'Verifier', 'Architect', 'Debugger', 'Auditor', 'Writer', 'Coder', 'Lead']) {
+    assert.equal(label(role.toLowerCase()), role)
+  }
+  assert.equal(label(null), 'Worker')
+  assert.equal(label('scout_2'), 'Scout')
 })
 
 test('native Orca full-page plugin manifest, dual-surface styling, and panel/shell guards are wired', () => {
@@ -1035,9 +1020,11 @@ test('native Orca full-page plugin manifest, dual-surface styling, and panel/she
     standaloneJs.includes("document.documentElement.dataset.hostSurface === 'orca-page'"),
     'Expected isOrcaPage check in standalone.js'
   )
-  const orcaPageBranch = standaloneJs.match(/if \(isOrcaPage\) \{[\s\S]*?\} else \{/)
-  assert.ok(orcaPageBranch, 'Expected explicit orca-page branch in standalone.js')
-  assert.ok(!orcaPageBranch![0].includes('standalone-header'), 'Expected orca-page branch not to create #standalone-header')
-  assert.ok(!orcaPageBranch![0].includes('st-sse-dot'), 'Expected orca-page branch not to create #st-sse-dot')
-  assert.ok(!orcaPageBranch![0].includes('st-btn-theme'), 'Expected orca-page branch not to create #st-btn-theme')
+  assert.ok(manifest.capabilities.some((c: { kind: string }) => c.kind === 'workspace:write'))
+  const webOnly = standaloneJs.slice(standaloneJs.indexOf('if (!isOrcaPage)'), standaloneJs.indexOf('rail.append(document'))
+  assert.ok(webOnly.includes('st-sse-dot') && webOnly.includes("railButton('theme'"))
+  assert.ok(!/1040px|1200px/.test(standaloneCss))
+  assert.ok(standaloneCss.includes('--rail-width: 48px') && standaloneCss.includes('--context-height: 38px'))
+  assert.ok(standaloneCss.includes('margin-right: var(--dock-size)'))
+  new Function(standaloneJs)
 })

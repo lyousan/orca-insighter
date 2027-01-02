@@ -104,6 +104,7 @@
         overflow-x: clip;
       }
 
+      html.theme-changing * { transition: none !important; }
       .num { font-variant-numeric: tabular-nums; }
       .hidden { display: none !important; }
 
@@ -163,15 +164,6 @@
       }
       .sticky-top.scrolled { box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22); }
       html.light .sticky-top.scrolled { box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08); }
-      .filter-strip {
-        padding: 6px 10px 7px;
-        border-bottom: 1px solid var(--border);
-        background: var(--bg);
-        display: flex;
-        flex-direction: column;
-        gap: 5px;
-      }
-
       .top-loader {
         position: absolute;
         left: 0;
@@ -1336,7 +1328,7 @@
         gap: 3px;
         cursor: pointer;
         min-width: 0;
-        transition: border-color 180ms ease, background-color 140ms ease;
+        transition: border-color 140ms ease;
       }
       .sess-card:hover { background: var(--surface-hover); }
       .sess-card.expanded { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
@@ -2047,7 +2039,7 @@
         gap: 2px;
         cursor: pointer;
         min-width: 0;
-        transition: border-color 180ms ease, background-color 140ms ease;
+        transition: border-color 140ms ease;
       }
       .req-card:hover { background: var(--surface-hover); }
       .req-card.expanded { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
@@ -2070,10 +2062,31 @@
       .req-pager { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 2px; font-size: 10.5px; color: var(--muted); }
 
       /* Bottom Detail Drawer */
-      .drawer-backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, 0.38); opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.22s; }
-      .drawer-backdrop.open { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s; }
-      .drawer { position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; max-height: 60vh; overflow-y: auto; background: var(--surface-elev); border-top: 1px solid var(--border-strong); border-radius: 12px 12px 0 0; padding: 10px 12px 14px; box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.28); display: flex; flex-direction: column; gap: 8px; transform: translate3d(0, 100%, 0); opacity: 0; visibility: hidden; pointer-events: none; transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, visibility 0s linear 0.24s; will-change: transform, opacity; }
-      .drawer.open { transform: translate3d(0, 0, 0); opacity: 1; visibility: visible; pointer-events: auto; transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, visibility 0s linear 0s; }
+      .drawer {
+        position: fixed;
+        inset: auto 0 0;
+        max-height: 48vh;
+        z-index: 50;
+        display: flex;
+        flex-direction: column;
+        background: var(--bg);
+        border-top: 1px solid var(--border-strong);
+        visibility: hidden;
+        transform: translate3d(0, 100%, 0);
+        transition: transform 140ms ease, visibility 140ms;
+      }
+      .drawer.open { visibility: visible; transform: translate3d(0, 0, 0); }
+      .dock-tabs {
+        display: flex;
+        align-items: center;
+        padding: 4px 6px;
+        border-bottom: 1px solid var(--border);
+      }
+      .dock-tabs button { min-width: 0; line-height: 1.2; }
+      .dock-tabs #drawer-close { margin-left: auto; }
+      .dock-pane { display: flex; flex-direction: column; gap: 8px; padding: 10px; overflow: auto; }
+      .dock-pane > * { flex-shrink: 0; }
+      #dock-resize { display: none; }
       .drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
       .drawer-title { font-size: 12.5px; font-weight: 600; line-height: 1.35; word-break: break-word; flex: 1; }
       .drawer-badges { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -2123,10 +2136,6 @@
       .diff-del { color: var(--c-err); font-weight: 600; }
       .toast { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 60; padding: 5px 11px; border-radius: 999px; background: var(--fg); color: var(--bg); font-size: 11px; font-weight: 600; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3); pointer-events: none; }
       html[data-surface="standalone"] #btn-open-standalone { display: none; }
-      .standalone-url-banner { display: flex; flex-direction: column; gap: 5px; border-color: color-mix(in srgb, var(--accent) 42%, var(--border)); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); color: var(--fg); }
-      .standalone-url-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-      .standalone-url-link { flex: 1; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
-      .standalone-url-link:hover { text-decoration: underline; }
 
       /* Semantic Meta Tags & Inline Flow Diagnostics Card */
       .meta-tag { flex: 0 0 auto; font-size: 9px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--fg) 7%, transparent); color: var(--muted); white-space: nowrap; }
@@ -2197,8 +2206,6 @@
         color: var(--fg);
         font-weight: 600;
       }
-      .flow-toolbar { display: flex; flex-direction: column; gap: 6px; }
-      .flow-toolbar-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
       .settings-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
       .setting-row { display: flex; flex-direction: column; gap: 5px; }
       .setting-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; }
@@ -2379,344 +2386,159 @@
       .rank-cost { font-size: 10px; color: var(--c-cost); margin-left: 5px; font-weight: 600; }
       .sess-cost { font-size: 10px; color: var(--c-cost); font-weight: 600; }
 
-      /* ---------- Swarm Board (Role-Centric Live Radial Status Graph) ---------- */
-      .rb-pane { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-      .rb-live-bar {
+      /* Shared compact controls */
+      body { font-variant-numeric: tabular-nums; }
+      .truncate { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #orch-filter-bar, .mission-head, .mission-row, .mission-meta, .session-line, .mission-progress, .ctx-meter {
         display: flex;
         align-items: center;
-        flex-wrap: wrap;
-        gap: 6px 8px;
-        padding: 5px 8px;
-        border-radius: var(--radius-sm);
-        border: 1px solid var(--border);
-        background: color-mix(in srgb, var(--surface) 92%, var(--bg));
-        font-size: 10.5px;
+        gap: 6px;
+        min-width: 0;
       }
-      .rb-live-pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        padding: 1px 7px;
-        border-radius: 999px;
-        font-size: 9.5px;
-        font-weight: 700;
-        letter-spacing: 0.04em;
-        background: color-mix(in srgb, var(--lvl-good) 14%, transparent);
-        color: var(--lvl-good);
-        border: 1px solid color-mix(in srgb, var(--lvl-good) 36%, transparent);
-      }
-      .rb-live-pill.is-history {
-        background: color-mix(in srgb, var(--fg) 6%, transparent);
-        color: var(--muted);
-        border-color: var(--border);
-      }
-      .rb-live-pill-dot {
+      #orch-filter-bar { white-space: nowrap; }
+      #run-picker-row { flex: 1; }
+      #run-picker-row .ss-trigger { height: 24px; }
+      #run-picker-row[data-status] .ss-trigger::before {
+        content: "";
         width: 6px;
         height: 6px;
-        border-radius: 999px;
-        background: var(--lvl-good);
+        flex-shrink: 0;
+        border-radius: 50%;
+        background: var(--subtle);
       }
-      .rb-live-pill.is-history .rb-live-pill-dot { background: var(--subtle); }
-      .rb-live-pill:not(.is-history) .rb-live-pill-dot {
-        animation: rb-dot-pulse 1.8s ease-in-out infinite;
-      }
-      .rb-live-counts { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
-      .rb-state-chip {
-        appearance: none;
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        padding: 2px 7px;
-        border-radius: 999px;
-        border: 1px solid var(--border);
-        background: var(--surface);
-        color: var(--fg);
-        font: inherit;
-        font-size: 10px;
-        font-weight: 500;
-        cursor: pointer;
-        transition: border-color 120ms ease, background-color 120ms ease, opacity 120ms ease;
-      }
-      .rb-state-chip:hover { border-color: var(--border-strong); background: var(--surface-hover); }
-      .rb-state-chip.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); font-weight: 600; }
-      .rb-state-chip.waiting.active { border-color: var(--lvl-warn); background: color-mix(in srgb, var(--lvl-warn) 14%, var(--surface)); }
-      .rb-state-chip.working.active { border-color: var(--lvl-good); background: color-mix(in srgb, var(--lvl-good) 14%, var(--surface)); }
-      .rb-state-chip.error.active { border-color: var(--lvl-err); background: color-mix(in srgb, var(--lvl-err) 14%, var(--surface)); }
-      .rb-layout { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-      .rb-stage-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
-      .branch-viewport.rb-viewport { height: clamp(380px, 56vh, 560px); }
-      @media (max-width: 480px) {
-        .branch-viewport.rb-viewport { height: 360px; }
-      }
-      .rb-orbit-guide {
-        fill: none;
-        stroke: color-mix(in srgb, var(--border-strong) 62%, transparent);
-        stroke-width: 1.2;
-        stroke-dasharray: 4 6;
-      }
-      .rb-edge-line {
-        fill: none;
-        transition: opacity 140ms ease, stroke-width 140ms ease;
-      }
-      .rb-edge-hit {
-        fill: none;
-        stroke: transparent;
-        stroke-width: 16;
-        cursor: pointer;
-        pointer-events: stroke;
-      }
-      .rb-edge-group.is-dim { opacity: 0.14 !important; }
-      .rb-edge-group.is-hot .rb-edge-line { stroke-width: 2.6 !important; }
-      .rb-edge-pill {
+      #run-picker-row[data-status="working"] .ss-trigger::before { background: var(--lvl-good); }
+      #run-picker-row[data-status="waiting"] .ss-trigger::before { background: var(--lvl-warn); }
+      #run-picker-row .ss-popover { width: min(410px, calc(100vw - 24px)); }
+      .flow-switch { flex: none; align-items: center; }
+      .flow-switch .dim-btn { font-size: 10.5px; padding: 3px 6px; }
+      .sticky-top details { position: relative; }
+      summary { cursor: pointer; }
+      .sticky-top summary { list-style: none; font-size: 11px; color: var(--muted); padding: 3px 6px; }
+      .sticky-top summary::after { content: " ▾"; }
+      .sticky-top details.active summary { background: var(--surface-hover); color: var(--fg); }
+      .more-options, .filter-options {
         position: absolute;
-        transform: translate(-50%, -50%);
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        height: calc(18px * var(--rbz, 1));
-        padding: 0 calc(6px * var(--rbz, 1));
-        border-radius: 999px;
-        border: 1px solid var(--border-strong);
-        background: var(--surface-elev, var(--surface));
-        color: var(--fg);
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-size: calc(9.5px * var(--rbz, 1));
-        font-weight: 600;
-        white-space: nowrap;
-        cursor: pointer;
-        z-index: 6;
-        pointer-events: auto;
-        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
-        transition: opacity 140ms ease, border-color 120ms ease;
-      }
-      .rb-edge-pill.rework {
-        border-color: color-mix(in srgb, var(--c-output) 58%, transparent);
-        background: color-mix(in srgb, var(--c-output) 14%, var(--surface));
-        color: var(--c-output);
-      }
-      .rb-edge-pill.inferred {
-        border-style: dashed;
-        border-color: color-mix(in srgb, var(--lvl-warn) 58%, transparent);
-        background: color-mix(in srgb, var(--lvl-warn) 12%, var(--surface));
-        color: var(--lvl-warn);
-      }
-      .rb-edge-pill.active {
-        border-color: color-mix(in srgb, var(--lvl-good) 58%, transparent);
-        background: color-mix(in srgb, var(--lvl-good) 12%, var(--surface));
-        color: var(--lvl-good);
-      }
-      .rb-edge-pill.is-dim { opacity: 0.15; }
-      .rb-edge-pill.is-hot { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent); }
-      .rb-node {
-        position: absolute;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-        padding: calc(7px * var(--rbz, 1)) calc(9px * var(--rbz, 1));
-        border-radius: calc(10px * var(--rbz, 1));
-        border: 1px solid var(--border-strong);
-        background: var(--surface-elev, var(--surface));
-        color: var(--fg);
-        cursor: pointer;
-        user-select: none;
-        box-sizing: border-box;
-        z-index: 5;
-        overflow: visible;
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.10);
-        transition: border-color 140ms ease, box-shadow 140ms ease, opacity 140ms ease;
-      }
-      .rb-node:hover { border-color: var(--accent); z-index: 8; }
-      .rb-node.is-hub {
-        border-width: 1.5px;
-        border-color: color-mix(in srgb, var(--accent) 62%, var(--border-strong));
-        background: color-mix(in srgb, var(--accent) 6%, var(--surface-elev, var(--surface)));
-      }
-      .rb-node.state-waiting {
-        border-color: color-mix(in srgb, var(--lvl-warn) 78%, var(--border-strong));
-        box-shadow: 0 0 0 calc(2px * var(--rbz, 1)) color-mix(in srgb, var(--lvl-warn) 22%, transparent), 0 3px 12px rgba(0, 0, 0, 0.12);
-        animation: rb-halo-wait 2.1s ease-in-out infinite;
-      }
-      .rb-node.state-working {
-        border-color: color-mix(in srgb, var(--lvl-good) 76%, var(--border-strong));
-        box-shadow: 0 0 0 calc(2px * var(--rbz, 1)) color-mix(in srgb, var(--lvl-good) 20%, transparent), 0 3px 12px rgba(0, 0, 0, 0.12);
-        animation: rb-halo-work 2.4s ease-in-out infinite;
-      }
-      .rb-node.state-error {
-        border-color: color-mix(in srgb, var(--lvl-err) 68%, var(--border-strong));
-        box-shadow: 0 0 0 calc(1.5px * var(--rbz, 1)) color-mix(in srgb, var(--lvl-err) 18%, transparent), 0 2px 10px rgba(0, 0, 0, 0.12);
-      }
-      .rb-node.state-parked {
-        border-color: color-mix(in srgb, var(--c-subagent) 46%, var(--border-strong));
-      }
-      .rb-node.state-done {
-        opacity: 0.92;
-      }
-      .rb-node.is-selected {
-        border-color: var(--accent) !important;
-        box-shadow: 0 0 0 calc(2.5px * var(--rbz, 1)) color-mix(in srgb, var(--accent) 32%, transparent), 0 4px 14px rgba(0, 0, 0, 0.16) !important;
-        opacity: 1 !important;
-        z-index: 9;
-      }
-      .rb-node.is-dim { opacity: 0.22 !important; }
-      .rb-gate-badge {
-        position: absolute;
-        top: calc(-9px * var(--rbz, 1));
-        right: calc(8px * var(--rbz, 1));
-        display: inline-flex;
-        align-items: center;
-        gap: calc(3px * var(--rbz, 1));
-        padding: calc(1px * var(--rbz, 1)) calc(6px * var(--rbz, 1));
-        border-radius: 999px;
-        background: var(--lvl-warn);
-        color: #1a1204;
-        font-size: calc(8.5px * var(--rbz, 1));
-        font-weight: 700;
-        line-height: 1.3;
-        white-space: nowrap;
-        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
-      }
-      .rb-node-head {
-        display: flex;
-        align-items: center;
-        gap: calc(5px * var(--rbz, 1));
-        min-width: 0;
-      }
-      .rb-node-title {
-        font-size: calc(11.5px * var(--rbz, 1));
-        font-weight: 700;
-        color: var(--fg);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        flex: 1;
-        min-width: 0;
-      }
-      .rb-mini-pill {
-        flex: 0 0 auto;
-        font-size: calc(8.5px * var(--rbz, 1));
-        font-weight: 700;
-        padding: 0 calc(4px * var(--rbz, 1));
-        border-radius: 999px;
-        line-height: 1.45;
-        background: color-mix(in srgb, var(--fg) 8%, transparent);
-        color: var(--muted);
-        white-space: nowrap;
-      }
-      .rb-mini-pill.err {
-        background: color-mix(in srgb, var(--lvl-err) 18%, transparent);
-        color: var(--lvl-err);
-      }
-      .rb-mini-pill.rework {
-        background: color-mix(in srgb, var(--c-output) 18%, transparent);
-        color: var(--c-output);
-      }
-      .rb-mini-pill.hub {
-        background: color-mix(in srgb, var(--accent) 16%, transparent);
-        color: var(--accent);
-      }
-      .rb-slots-row {
-        display: flex;
-        align-items: center;
-        gap: calc(5px * var(--rbz, 1));
-        min-width: 0;
-        font-size: calc(9.5px * var(--rbz, 1));
-        color: var(--muted);
-      }
-      .rb-slot-dots {
-        display: inline-flex;
-        align-items: center;
-        gap: calc(2.5px * var(--rbz, 1));
-        flex: 0 0 auto;
-      }
-      .rb-slot-dot {
-        width: calc(6px * var(--rbz, 1));
-        height: calc(6px * var(--rbz, 1));
-        border-radius: 999px;
-        background: color-mix(in srgb, var(--c-exact) 72%, var(--subtle));
-      }
-      .rb-slot-dot.working { background: var(--lvl-good); }
-      .rb-slot-dot.waiting { background: var(--lvl-warn); }
-      .rb-slot-dot.error { background: var(--lvl-err); }
-      .rb-slot-dot.parked { background: transparent; border: 1.5px solid var(--subtle); box-sizing: border-box; }
-      .rb-slot-txt {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        min-width: 0;
-      }
-      .rb-node-action {
-        font-size: calc(9.5px * var(--rbz, 1));
-        color: var(--fg);
-        opacity: 0.86;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        line-height: 1.25;
-      }
-      .rb-node.state-waiting .rb-node-action { color: var(--lvl-warn); font-weight: 600; opacity: 1; }
-      .rb-node-foot {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: calc(5px * var(--rbz, 1));
-        font-size: calc(9px * var(--rbz, 1));
-        color: var(--subtle);
-        min-width: 0;
-      }
-      .rb-foot-model {
-        display: inline-flex;
-        align-items: center;
-        gap: calc(3px * var(--rbz, 1));
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        min-width: 0;
-      }
-      .rb-foot-model .agent-logo { width: calc(10px * var(--rbz, 1)); height: calc(10px * var(--rbz, 1)); flex: 0 0 auto; }
-      .rb-foot-time {
-        flex: 0 0 auto;
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-weight: 600;
-        color: var(--muted);
-      }
-      .rb-node.state-working .rb-foot-time { color: var(--lvl-good); }
-      .rb-node.state-waiting .rb-foot-time { color: var(--lvl-warn); }
-      .rb-node .live-dot { width: calc(7px * var(--rbz, 1)); height: calc(7px * var(--rbz, 1)); flex: 0 0 auto; }
-      .rb-packet-halo { fill: var(--lvl-good); opacity: 0.24; }
-      .rb-packet-core { fill: var(--lvl-good); }
-      .rb-packet.is-rework .rb-packet-halo { fill: var(--c-output); }
-      .rb-packet.is-rework .rb-packet-core { fill: var(--c-output); }
-      .rb-packet.is-inferred .rb-packet-halo { fill: var(--lvl-warn); }
-      .rb-packet.is-inferred .rb-packet-core { fill: var(--lvl-warn); }
-      .rb-feed-card {
-        border: 1px solid var(--border);
-        border-radius: var(--radius-sm);
-        background: var(--surface);
-        overflow: hidden;
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-      }
-      .rb-feed-head {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
+        top: calc(100% + 5px);
+        right: 0;
+        z-index: 40;
+        display: grid;
         gap: 6px;
-        padding: 5px 9px;
-        background: color-mix(in srgb, var(--fg) 2.5%, transparent);
-        border-bottom: 1px solid var(--border);
-        cursor: pointer;
-        user-select: none;
-        font-size: 10.5px;
-        font-weight: 600;
-        color: var(--fg);
+        min-width: 156px;
+        padding: 7px;
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-sm);
+        background: var(--surface-elev);
       }
-      .rb-feed-card.is-collapsed .rb-feed-head { border-bottom: 0; }
-      .rb-feed-list {
-        display: flex;
-        flex-direction: column;
-        max-height: 220px;
-        overflow-y: auto;
+      .more-options button { text-align: left; }
+      .more-options .ms-popover { right: 0; left: auto; }
+      .dock-toggle, .dock-tabs button, .mission-chips button, .role-name, .focus-target, .page-link {
+        padding: 4px 6px;
+        font: inherit;
+        font-size: 11px;
+        color: var(--muted);
+        background: transparent;
+        border: 0;
+        border-radius: 4px;
+        cursor: pointer;
+        transition: color 140ms, background 140ms;
+      }
+      .dock-toggle, .mission-chips button { border: 1px solid var(--border); border-radius: 12px; }
+      .dock-toggle i { display: none; }
+      .dock-toggle b { font-weight: 500; }
+      .dock-toggle b::before { content: " ("; }
+      .dock-toggle b::after { content: ")"; }
+      .dock-toggle:hover, .dock-tabs button:hover, .focus-target:hover, .mission-chips button:hover,
+      .page-link:hover, button[data-dock][aria-pressed="true"], .mission-chips button[aria-pressed="true"] {
+        color: var(--fg);
+        background: var(--surface-hover);
+      }
+      .session-line { font-size: 11px; white-space: nowrap; }
+      .session-line .truncate, .mission-row .truncate, .mission-head .truncate { flex: 1; }
+      .session-meta { font-size: 10px; color: var(--muted); }
+      .session-meta .ctx-meter { width: 41%; }
+      .page-link { width: 100%; text-align: center; padding: 7px; }
+      #flow-tab-card { padding: 0; border: 0; background: transparent; }
+      #branch-live-bar, #branch-flow-ticker, .branch-legend, .tl-legend { display: none; }
+      #flow-chart-panel { gap: 0; }
+      #evg-options:empty { display: none; }
+      #evg-options { white-space: normal; }
+      #evg-options .evg-toolbar-card { width: min(280px, 66vw); }
+      .mission-command, .mission-card {
+        padding: 11px 12px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        background: var(--surface);
+      }
+      .mission-command { display: flex; gap: 8px 16px; align-items: center; flex-wrap: wrap; font-size: 11px; }
+      .mission-command [data-role] { cursor: pointer; max-width: 100%; }
+      .mission-command > .mission-row, .mission-gate { flex: 1 0 100%; }
+      .mission-progress { flex: 1; min-width: 94px; color: var(--muted); }
+      .mission-progress progress { flex: 1; height: 4px; min-width: 0; appearance: none; }
+      .mission-progress progress::-webkit-progress-bar { background: var(--border); border-radius: 2px; }
+      .mission-progress progress::-webkit-progress-value { background: var(--lvl-good); border-radius: 2px; }
+      .mission-chips { display: flex; gap: 4px; flex-wrap: wrap; }
+      .mission-chips button { padding: 3px 7px; font-size: 10.5px; }
+      .mission-chips [data-status="waiting"][aria-pressed="true"] { background: var(--warn-bg); }
+      .mission-total { color: var(--muted); }
+      .mission-gate {
+        min-width: 0;
+        text-align: left;
+        cursor: pointer;
+        border: 1px solid var(--warn-border);
+        background: var(--warn-bg);
+        color: var(--fg);
+        border-radius: 4px;
+        padding: 6px 8px;
+        font: inherit;
+        overflow-wrap: anywhere;
+      }
+      .mission-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 285px), 1fr)); gap: 10px; margin-top: 10px; }
+      .mission-card { min-width: 0; display: flex; flex-direction: column; gap: 8px; cursor: pointer; transition: border-color 140ms; }
+      .mission-card:hover { border-color: var(--border-strong); }
+      .mission-head .role-name { transition: none; text-align: left; font-size: 13px; font-weight: 600; color: var(--fg); padding: 0; }
+      .focus-target { font-size: 15px; line-height: 1; padding: 3px; }
+      .mission-rows { flex: 1; }
+      .mission-row { font-size: 11px; min-height: 22px; }
+      .mission-row time, .mission-fold, .mission-meta, .ctx-meter { color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+      .mission-meta { justify-content: space-between; }
+      .mission-row .live-dot { width: 5px; height: 5px; }
+      .mission-head .live-dot.waiting { animation: waiting-pulse 1.6s ease-in-out infinite; }
+      @keyframes waiting-pulse { 50% { opacity: .5; } }
+      .mission-head .live-dot.done, .mission-row .live-dot.done { background: var(--subtle); }
+      .ctx-meter i { flex: 1; height: 2px; background: var(--border); }
+      .ctx-meter b { display: block; height: 100%; }
+
+      /* Sidebar */
+      html:not([data-surface="standalone"]) {
+        .sticky-top { display: grid; grid-template-columns: minmax(0,1fr) auto; padding: 6px 8px 0; }
+        .tab-header-row { display: contents; }
+        .ws-context-bar { grid-template-columns: minmax(0,1fr) auto; }
+        .top-scope-select, #page-filters, #btn-export, #btn-clear-filters, #warn-toggle,
+        .card-drag-handle, [data-card-id="activity"], #card-invocations, #space-wt .dim-tabs,
+        #space-wt .wt-subpane, #sess-summary-strip, #drawer-jump-requests, #drawer-jump-overview,
+        .footer, #kpi-time-note, #kpi-tok-note { display: none; }
+        #workspace-badge { font-size: 11px; font-weight: 600; }
+        .tabs, #orch-filter-bar { grid-column: 1 / -1; }
+        .tabs { grid-row: 2; }
+        .top-actions { grid-row: 1; grid-column: 2; padding: 0; }
+        #btn-open-standalone { order: 2; width: auto; padding: 0 4px; font-size: 11px; }
+        #orch-filter-bar { padding: 4px 0 7px; gap: 3px; }
+        .flow-switch .dim-btn, .flow-switch summary { font-size: 10px; padding: 3px; }
+        .tree-toolbar-actions, .dock-toggle span, .dock-toggle b { display: none; }
+        .dock-toggle { padding: 0; border: 0; width: 19px; flex-shrink: 0; }
+        .dock-toggle i { display: block; font-style: normal; font-size: 16px; }
+        .mission-grid { grid-template-columns: minmax(0,1fr); gap: 7px; margin-top: 7px; }
+        .mission-command, .mission-card { padding: 8px; gap: 5px 8px; }
+        .mission-chips button { padding: 3px 5px; font-size: 10px; }
+        .mission-total { font-size: 10px; }
+        .more-options { max-width: calc(100vw - 62px); }
+        .mission-row, .mission-head { gap: 5px; }
+        .mission-head .role-name { font-size: 12px; }
+        .dock-tabs button { font-size: 10px; }
+        #run-select-mount .ss-trigger { padding-inline: 3px; }
+        #run-select-mount .ss-trigger .ss-badge { display: none; }
+        #run-select-mount .ss-trigger { gap: 2px; }
+        .wt-summary-btn { pointer-events: none; border-color: transparent; background: transparent; }
       }
       .rb-feed-row {
         appearance: none;
@@ -2732,7 +2554,7 @@
         cursor: pointer;
         font: inherit;
         font-size: 10px;
-        transition: background-color 110ms ease;
+        transition: color 120ms ease;
       }
       .rb-feed-row:last-child { border-bottom: 0; }
       .rb-feed-row:hover, .rb-feed-row.is-hot { background: var(--surface-hover); }
@@ -2753,7 +2575,7 @@
         border: 1px solid var(--border);
         background: var(--surface);
         cursor: pointer;
-        transition: border-color 110ms ease, background-color 110ms ease;
+        transition: border-color 120ms ease;
       }
       .rb-inst-card:hover { border-color: var(--accent); background: var(--surface-hover); }
       .rb-inst-head { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 10.5px; font-weight: 600; color: var(--fg); }
@@ -2772,29 +2594,11 @@
         cursor: pointer;
       }
       .rb-inst-act-btn:hover { border-color: var(--accent); color: var(--fg); }
-      .rb-leg-line { display: inline-block; width: 14px; height: 0; border-top: 2px solid var(--border-strong); vertical-align: middle; margin-right: 3px; }
-      .rb-leg-line.dispatch { border-top-color: var(--accent); }
-      .rb-leg-line.handoff { border-top-color: var(--lvl-good); }
-      .rb-leg-line.rework { border-top-color: var(--c-output); }
-      .rb-leg-line.dash { border-top-style: dashed; border-top-color: var(--lvl-warn); }
-      @keyframes rb-dot-pulse {
-        0%, 100% { opacity: 1; transform: scale(1); }
-        50% { opacity: 0.45; transform: scale(0.82); }
-      }
-      @keyframes rb-halo-work {
-        0%, 100% { box-shadow: 0 0 0 calc(2px * var(--rbz, 1)) color-mix(in srgb, var(--lvl-good) 20%, transparent), 0 3px 12px rgba(0, 0, 0, 0.12); }
-        50% { box-shadow: 0 0 0 calc(4px * var(--rbz, 1)) color-mix(in srgb, var(--lvl-good) 12%, transparent), 0 3px 14px rgba(0, 0, 0, 0.15); }
-      }
-      @keyframes rb-halo-wait {
-        0%, 100% { box-shadow: 0 0 0 calc(2px * var(--rbz, 1)) color-mix(in srgb, var(--lvl-warn) 26%, transparent), 0 3px 12px rgba(0, 0, 0, 0.12); }
-        50% { box-shadow: 0 0 0 calc(4.5px * var(--rbz, 1)) color-mix(in srgb, var(--lvl-warn) 14%, transparent), 0 3px 14px rgba(0, 0, 0, 0.15); }
-      }
-
       @media (prefers-reduced-motion: reduce) {
-        .collapsible, .dir-chev, .sub-chev, .req-card, .sess-card, .ov-card, .drawer, .drawer-backdrop {
+        .collapsible, .dir-chev, .sub-chev, .req-card, .sess-card, .ov-card, .drawer, .mission-card, .dock-toggle, .mission-chips button {
           transition: none !important;
         }
-        .req-card.is-new, .live-dot.working, .branch-flow-packet, .rb-live-pill-dot, .rb-node.state-working, .rb-node.state-waiting, .rb-packet { animation: none !important; }
+        .req-card.is-new, .live-dot.working, .live-dot.waiting, .branch-flow-packet, .skel { animation: none !important; }
       }
     </style>
     <script>
@@ -2810,31 +2614,24 @@
   <body>
     <div class="app">
       <header id="sticky-top" class="sticky-top">
-        <!-- Row 1: Cascading Project / Workspace / DateRange Selectors -->
         <div id="ws-context-bar" class="ws-context-bar">
+          <span id="workspace-badge" class="truncate"></span>
           <div id="sel-project-mount" class="ss-wrap top-scope-select"></div>
           <div id="sel-workspace-mount" class="ss-wrap top-scope-select"></div>
           <div id="sel-daterange-mount" class="ss-wrap top-range-select"></div>
         </div>
 
-        <!-- Row 2: Tab bar -->
         <div class="tab-header-row">
           <nav class="tabs" role="tablist">
             <button class="tab-btn active" data-tab="overview" type="button" role="tab" data-i18n="tabOverview">Overview</button>
             <button class="tab-btn" data-tab="sessions" type="button" role="tab" data-i18n="tabSessions">Sessions</button>
             <button class="tab-btn" data-tab="flow" type="button" role="tab" data-i18n="tabFlow">Flow</button>
-            <button class="tab-btn" data-tab="requests" type="button" role="tab" data-i18n="tabRequests">Requests</button>
-            <button class="tab-btn" data-tab="settings" type="button" role="tab" data-i18n="tabSettings">Settings</button>
           </nav>
           <div class="top-actions">
             <button id="btn-clear-filters" class="ws-clear-btn hidden" type="button" data-i18n="clearFilters">清除筛选</button>
             <button id="warn-toggle" class="warn-pill hidden" type="button" data-i18n-title="viewWarnings" title="查看提醒"></button>
             <button id="btn-open-standalone" class="icon-btn" type="button" data-i18n-title="openStandalone" data-i18n-aria="openStandaloneAria" title="独立大屏打开" aria-label="独立大屏打开">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M15 3h6v6" />
-                <path d="M10 14 21 3" />
-                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-              </svg>
+              <span data-i18n="nativeLink">独立页 ↗</span>
             </button>
             <button id="btn-export" class="icon-btn" type="button" data-i18n-title="exportSnapshot" data-i18n-aria="exportSnapshotAria" title="导出脱敏快照 (JSON)" aria-label="导出脱敏快照">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -2852,71 +2649,111 @@
           </div>
         </div>
 
+        <div id="page-filters">
+          <details id="filter-bar" class="filter-menu">
+            <summary data-i18n="filterMenu"></summary>
+            <div class="filter-options">
+              <div class="filter-grid-3">
+                <div id="ms-agent-mount" class="ms-wrap"></div>
+                <div id="sel-model-mount" class="ss-wrap"></div>
+                <div id="sel-worktree-mount" class="ss-wrap"></div>
+              </div>
+              <div id="sel-session-mount" class="ss-wrap"></div>
+            </div>
+          </details>
+
+          <div id="sess-filter-bar" class="filter-bar hidden">
+            <details class="filter-menu">
+              <summary data-i18n="filterMenu"></summary>
+              <div class="filter-options">
+                <div class="filter-grid-3">
+                  <div id="ms-sess-agent-mount" class="ms-wrap"></div>
+                  <div id="ms-sess-status-mount" class="ms-wrap"></div>
+                  <div id="ms-sess-conf-mount" class="ms-wrap"></div>
+                </div>
+                <div class="filter-grid-2">
+                  <div id="sel-sess-model-mount" class="ss-wrap"></div>
+                  <div id="sel-sess-worktree-mount" class="ss-wrap"></div>
+                </div>
+              </div>
+            </details>
+            <div class="session-tools">
+              <input id="sess-search" class="sess-search" type="text" data-i18n-placeholder="sessSearchPlaceholder" placeholder="搜索会话名称、ID、模型或分支…" />
+              <div class="dim-tabs" style="width:100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));" role="group" data-i18n-aria="sessSortAria" aria-label="会话排序">
+                <button class="dim-btn active" data-sesssort="time_desc" type="button" data-i18n="sortLatest">最新</button>
+                <button class="dim-btn" data-sesssort="tokens_desc" type="button" data-i18n="sortTokens">高消耗</button>
+                <button class="dim-btn" data-sesssort="cost_desc" type="button" data-i18n="sortCost">高费用</button>
+                <button class="dim-btn" data-sesssort="context_peak" type="button" data-i18n="sortCtxPeak">Ctx 峰值</button>
+                <button class="dim-btn" data-sesssort="requests_desc" type="button" data-i18n="sortRequests">高请求数</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="req-filter-bar" class="filter-bar hidden">
+            <div class="chip-row">
+              <div class="dim-tabs" style="width:100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));" role="group" data-i18n-aria="reqSortAria" aria-label="排序方式">
+                <button class="dim-btn active" data-reqsort="time_desc" type="button" data-i18n="sortLatest">最新</button>
+                <button class="dim-btn" data-reqsort="tokens_desc" type="button" data-i18n="sortTokens">高消耗</button>
+                <button class="dim-btn" data-reqsort="cost_desc" type="button" data-i18n="sortCost">高费用</button>
+                <button class="dim-btn" data-reqsort="duration_desc" type="button" data-i18n="sortDuration">高耗时</button>
+                <button class="dim-btn" data-reqsort="context_spike" type="button" data-i18n="sortCtxSpike">Ctx 突增</button>
+              </div>
+            </div>
+            <div id="req-drill-wrap" class="chip-row hidden">
+              <button id="req-drill-clear" class="req-drill-pill" type="button"></button>
+            </div>
+          </div>
+        </div>
+
+        <div id="orch-filter-bar" class="hidden">
+          <div id="run-picker-row" class="run-picker-row">
+            <div id="run-select-mount" class="ss-wrap"></div>
+          </div>
+          <div class="dim-tabs flow-switch" role="group" data-i18n-aria="orchViewAria">
+            <button class="dim-btn active" data-orchview="board" type="button" data-i18n="viewSwarmBoard">协作板</button>
+            <button class="dim-btn" data-orchview="eventgraph" type="button" data-i18n="viewEventGraph">事件图</button>
+            <button class="dim-btn" data-orchview="gantt" type="button" data-i18n="viewGantt">甘特图</button>
+            <details id="flow-more">
+              <summary data-i18n="moreViews"></summary>
+              <div class="more-options">
+                <button class="dim-btn" data-orchview="dir" type="button" data-i18n="viewDir">目录树</button>
+                <button class="dim-btn" data-orchview="branch" type="button" data-i18n="viewBranch">分支图</button>
+                <div id="evg-options"></div>
+                <div id="ms-orch-conf-mount" class="ms-wrap"></div>
+              </div>
+            </details>
+          </div>
+          <button class="dock-toggle" data-dock="feed" data-i18n-title="dockFeed" data-i18n-aria="dockFeed"><span data-i18n="feedLink"></span><i>≋</i><b id="feed-count">0</b></button>
+          <button class="dock-toggle" data-dock="diagnostics" data-i18n-title="dockDiagnostics" data-i18n-aria="dockDiagnostics"><span data-i18n="diagLink"></span><i>⌁</i><b id="diag-count">0</b></button>
+          <div id="tree-dir-actions" class="tree-toolbar-actions hidden">
+            <button id="btn-tree-expand" class="btn-xs" type="button" data-i18n="btnExpand">展开</button>
+            <button id="btn-tree-collapse" class="btn-xs" type="button" data-i18n="btnCollapse">收起</button>
+          </div>
+          <div id="tree-branch-actions" class="tree-toolbar-actions hidden">
+            <button id="btn-branch-out" class="btn-xs" type="button" data-i18n-aria="branchZoomOut" aria-label="缩小">−</button>
+            <span id="branch-zoom-pct" class="branch-zoom-pct num">100%</span>
+            <button id="btn-branch-in" class="btn-xs" type="button" data-i18n-aria="branchZoomIn" aria-label="放大">+</button>
+            <button id="btn-branch-fit" class="btn-xs" type="button" data-i18n="branchCamOverview">全貌</button>
+            <button id="btn-branch-expand" class="btn-xs" type="button" data-i18n="branchFoldAll">折叠</button>
+          </div>
+          <div id="tl-evg-actions" class="tree-toolbar-actions hidden">
+            <button id="btn-evg-out" class="btn-xs" type="button" data-i18n-aria="branchZoomOut" aria-label="缩小">−</button>
+            <span id="evg-zoom-pct" class="branch-zoom-pct num">100%</span>
+            <button id="btn-evg-in" class="btn-xs" type="button" data-i18n-aria="branchZoomIn" aria-label="放大">+</button>
+            <button id="btn-evg-fit" class="btn-xs" type="button" data-i18n="evgCamOverview">全貌</button>
+          </div>
+          <div id="tl-gantt-actions" class="tree-toolbar-actions hidden">
+            <button id="btn-gantt-out" class="btn-xs" type="button" data-i18n-aria="ganttZoomOut" aria-label="缩小时间轴">−</button>
+            <span id="gantt-zoom-pct" class="branch-zoom-pct num">100%</span>
+            <button id="btn-gantt-in" class="btn-xs" type="button" data-i18n-aria="ganttZoomIn" aria-label="放大时间轴">+</button>
+            <button id="btn-gantt-reset" class="btn-xs" type="button" data-i18n="btnFit">适配</button>
+          </div>
+        </div>
         <div id="top-loader" class="top-loader" aria-hidden="true"></div>
       </header>
 
-      <!-- Per-tab Context Filters (scroll beneath sticky workspace + tab bar) -->
-      <div id="filter-strip" class="filter-strip">
-        <div id="filter-bar" class="filter-bar">
-          <div class="filter-grid-3">
-            <div id="ms-agent-mount" class="ms-wrap"></div>
-            <div id="sel-model-mount" class="ss-wrap"></div>
-            <div id="sel-worktree-mount" class="ss-wrap"></div>
-          </div>
-          <div id="sel-session-mount" class="ss-wrap"></div>
-        </div>
-
-        <div id="sess-filter-bar" class="filter-bar hidden">
-          <div class="filter-grid-3">
-            <div id="ms-sess-agent-mount" class="ms-wrap"></div>
-            <div id="ms-sess-status-mount" class="ms-wrap"></div>
-            <div id="ms-sess-conf-mount" class="ms-wrap"></div>
-          </div>
-          <div class="filter-grid-2">
-            <div id="sel-sess-model-mount" class="ss-wrap"></div>
-            <div id="sel-sess-worktree-mount" class="ss-wrap"></div>
-          </div>
-          <div style="display:flex;flex-direction:column;gap:4px;">
-            <input id="sess-search" class="sess-search" type="text" data-i18n-placeholder="sessSearchPlaceholder" placeholder="搜索会话名称、ID、模型或分支…" />
-            <div class="dim-tabs" style="width:100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));" role="group" data-i18n-aria="sessSortAria" aria-label="会话排序">
-              <button class="dim-btn active" data-sesssort="time_desc" type="button" data-i18n="sortLatest">最新</button>
-              <button class="dim-btn" data-sesssort="tokens_desc" type="button" data-i18n="sortTokens">高消耗</button>
-              <button class="dim-btn" data-sesssort="cost_desc" type="button" data-i18n="sortCost">高费用</button>
-              <button class="dim-btn" data-sesssort="context_peak" type="button" data-i18n="sortCtxPeak">Ctx 峰值</button>
-              <button class="dim-btn" data-sesssort="requests_desc" type="button" data-i18n="sortRequests">高请求数</button>
-            </div>
-          </div>
-        </div>
-
-        <div id="orch-filter-bar" class="filter-bar hidden">
-          <div id="run-picker-row" class="run-picker-row">
-            <span class="run-picker-label" data-i18n="runPickerLabel">编排记录</span>
-            <div id="run-select-mount" class="ss-wrap"></div>
-          </div>
-          <div class="orch-row-2">
-            <div id="ms-orch-conf-mount" class="ms-wrap"></div>
-          </div>
-        </div>
-
-        <div id="req-filter-bar" class="filter-bar hidden">
-          <div class="chip-row">
-            <div class="dim-tabs" style="width:100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));" role="group" data-i18n-aria="reqSortAria" aria-label="排序方式">
-              <button class="dim-btn active" data-reqsort="time_desc" type="button" data-i18n="sortLatest">最新</button>
-              <button class="dim-btn" data-reqsort="tokens_desc" type="button" data-i18n="sortTokens">高消耗</button>
-              <button class="dim-btn" data-reqsort="cost_desc" type="button" data-i18n="sortCost">高费用</button>
-              <button class="dim-btn" data-reqsort="duration_desc" type="button" data-i18n="sortDuration">高耗时</button>
-              <button class="dim-btn" data-reqsort="context_spike" type="button" data-i18n="sortCtxSpike">Ctx 突增</button>
-            </div>
-          </div>
-          <div id="req-drill-wrap" class="chip-row hidden">
-            <button id="req-drill-clear" class="req-drill-pill" type="button"></button>
-          </div>
-        </div>
-      </div>
-
       <main class="content">
         <div id="warn-banner" class="banner hidden"></div>
-        <div id="standalone-url-banner" class="banner standalone-url-banner hidden"></div>
 
         <!-- Tab 1: Overview -->
         <section id="view-overview" style="display:flex;flex-direction:column;gap:8px;min-width:0;">
@@ -2993,6 +2830,7 @@
                   </div>
                 </div>
                 <div id="ov-panel-activity" class="ov-tab-panel" role="tabpanel">
+                  <span class="card-title" data-i18n="actCardTitle"></span>
                   <div class="act-controls">
                     <span id="act-summary" class="act-summary num">—</span>
                     <div class="dim-tabs" role="group" data-i18n-aria="actViewAria" aria-label="统计图视图">
@@ -3026,6 +2864,7 @@
                   </div>
                 </div>
                 <div id="ov-panel-rankings" class="ov-tab-panel hidden" role="tabpanel">
+                  <span class="card-title" data-i18n="rankingsTitle"></span>
                   <div class="ov-rank-controls">
                     <div class="dim-tabs" role="group" data-i18n-aria="rankingsAria" aria-label="排行维度">
                       <button class="dim-btn active" data-dim="agent" type="button" data-i18n="dimAgent">Agent</button>
@@ -3225,6 +3064,7 @@
               </div>
             </div>
 
+            <button id="overview-page" class="page-link" data-i18n="fullOverview"></button>
             <div class="footer num">
               <span id="footer-scan">—</span>
               <span id="footer-cache">—</span>
@@ -3241,111 +3081,12 @@
           </div>
         </section>
 
-        <!-- Shared header for Tree & Timeline: Run Summary (with merged Time Span) + Inline Diagnostics -->
-        <div id="orch-shared-head" class="orch-shared-head hidden">
-          <div id="orch-run-strip" class="run-strip num">
-            <div id="orch-run-strip-summary" class="run-strip-summary" data-i18n="orchDetecting">正在检测当前工作区的编排记录…</div>
-            <div id="tl-overview" class="tl-overview num hidden">
-              <div id="tl-ov-stats" class="tl-ov-stats"></div>
-              <svg id="tl-ov-svg" class="tl-ov-svg" viewBox="0 0 300 18" preserveAspectRatio="none"></svg>
-            </div>
-          </div>
-          <div id="flow-retro-card" class="card flow-retro-card is-loading" aria-busy="true">
-            <div id="flow-retro-head" class="flow-retro-head">
-              <div class="flow-retro-title-wrap">
-                <span id="flow-retro-chev" class="dir-chev">▸</span>
-                <span class="card-title" data-i18n="flowRetroTitle">运行诊断</span>
-                <span id="flow-retro-summary" class="note num" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span class="skel flow-retro-skel-summary" aria-hidden="true"></span></span>
-              </div>
-              <div id="flow-retro-badges" class="flow-retro-badges num"><span class="skel flow-retro-skel-badge" aria-hidden="true"></span></div>
-            </div>
-            <div id="flow-retro-collapse" class="collapsible" aria-hidden="true" inert>
-              <div class="collapsible-inner">
-                <div class="flow-retro-body">
-                  <div id="flow-retro-conf-note" class="retro-conf-note hidden"></div>
-                  <div id="flow-retro-findings" class="retro-finding-list"></div>
-                  <div id="flow-retro-code" class="note num hidden"></div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Tab 2: Flow (Merged Tree + Timeline + Breakdown tab card) -->
         <section id="view-flow" class="hidden" style="display:flex;flex-direction:column;gap:7px;min-width:0;">
           <div id="flow-tab-card" class="card tree-card flow-tab-card">
-            <div class="flow-card-tabs" role="tablist" data-i18n-aria="flowCardTabAria" aria-label="编排内容">
-              <button class="flow-card-tab active" data-flowtab="chart" role="tab" aria-selected="true" type="button" data-i18n="flowTabChart">图表</button>
-              <button id="flow-tab-breakdown" class="flow-card-tab" data-flowtab="breakdown" role="tab" aria-selected="false" type="button" data-i18n="flowTabBreakdown">维度拆解</button>
-            </div>
-            <div id="flow-chart-panel" class="flow-tab-panel" role="tabpanel">
-              <div class="flow-toolbar">
-                <div class="flow-toolbar-row">
-                  <div class="dim-tabs" role="group" data-i18n-aria="orchViewAria" aria-label="编排视图">
-                    <button class="dim-btn active" data-orchview="board" type="button" data-i18n="viewSwarmBoard">协作板</button>
-                    <button class="dim-btn" data-orchview="dir" type="button" data-i18n="viewDir">目录树</button>
-                    <button class="dim-btn" data-orchview="branch" type="button" data-i18n="viewBranch">分支图</button>
-                    <button class="dim-btn" data-orchview="eventgraph" type="button" data-i18n="viewEventGraph">事件图</button>
-                    <button class="dim-btn" data-orchview="gantt" type="button" data-i18n="viewGantt">甘特图</button>
-                  </div>
-                  <div id="rb-actions" class="tree-toolbar-actions">
-                    <button id="btn-rb-out" class="btn-xs" type="button" data-i18n-aria="branchZoomOut" aria-label="缩小">−</button>
-                    <span id="rb-zoom-pct" class="branch-zoom-pct num">100%</span>
-                    <button id="btn-rb-in" class="btn-xs" type="button" data-i18n-aria="branchZoomIn" aria-label="放大">+</button>
-                    <button id="btn-rb-fit" class="btn-xs" type="button" data-i18n="rbCamFit">全貌</button>
-                  </div>
-                  <div id="tree-dir-actions" class="tree-toolbar-actions hidden">
-                    <button id="btn-tree-expand" class="btn-xs" type="button" data-i18n="btnExpand">展开</button>
-                    <button id="btn-tree-collapse" class="btn-xs" type="button" data-i18n="btnCollapse">收起</button>
-                  </div>
-                  <div id="tree-branch-actions" class="tree-toolbar-actions hidden">
-                    <button id="btn-branch-out" class="btn-xs" type="button" data-i18n-aria="branchZoomOut" aria-label="缩小">−</button>
-                    <span id="branch-zoom-pct" class="branch-zoom-pct num">100%</span>
-                    <button id="btn-branch-in" class="btn-xs" type="button" data-i18n-aria="branchZoomIn" aria-label="放大">+</button>
-                    <button id="btn-branch-fit" class="btn-xs" type="button" data-i18n="branchCamOverview">全貌</button>
-                    <button id="btn-branch-expand" class="btn-xs" type="button" data-i18n="branchFoldAll">折叠</button>
-                  </div>
-                  <div id="tl-evg-actions" class="tree-toolbar-actions hidden">
-                    <button id="btn-evg-out" class="btn-xs" type="button" data-i18n-aria="branchZoomOut" aria-label="缩小">−</button>
-                    <span id="evg-zoom-pct" class="branch-zoom-pct num">100%</span>
-                    <button id="btn-evg-in" class="btn-xs" type="button" data-i18n-aria="branchZoomIn" aria-label="放大">+</button>
-                    <button id="btn-evg-fit" class="btn-xs" type="button" data-i18n="evgCamOverview">全貌</button>
-                  </div>
-                  <div id="tl-gantt-actions" class="tree-toolbar-actions hidden">
-                    <button id="btn-gantt-out" class="btn-xs" type="button" data-i18n-aria="ganttZoomOut" aria-label="缩小时间轴">−</button>
-                    <span id="gantt-zoom-pct" class="branch-zoom-pct num">100%</span>
-                    <button id="btn-gantt-in" class="btn-xs" type="button" data-i18n-aria="ganttZoomIn" aria-label="放大时间轴">+</button>
-                    <button id="btn-gantt-reset" class="btn-xs" type="button" data-i18n="btnFit">适配</button>
-                  </div>
-                </div>
-              </div>
-
+            <div id="flow-chart-panel" class="flow-tab-panel">
               <div id="flow-board-pane" class="rb-pane">
-                <div id="rb-live-bar" class="rb-live-bar num hidden">
-                  <span id="rb-live-badge" class="rb-live-pill is-history"><i class="rb-live-pill-dot"></i><span id="rb-live-badge-txt"></span></span>
-                  <div id="rb-live-counts" class="rb-live-counts"></div>
-                </div>
-                <div id="rb-layout" class="rb-layout">
-                  <div class="rb-stage-col">
-                    <div id="rb-viewport" class="branch-viewport rb-viewport" tabindex="0"></div>
-                    <div id="rb-legend" class="branch-legend hidden">
-                      <span><i class="rb-leg-line dispatch"></i><span data-i18n="rbLegDispatch">派工</span></span>
-                      <span><i class="rb-leg-line handoff"></i><span data-i18n="rbLegHandoff">交接/活跃</span></span>
-                      <span><i class="rb-leg-line rework"></i><span data-i18n="rbLegRework">返修/重试</span></span>
-                      <span><i class="rb-leg-line dash"></i><span data-i18n="rbLegInferred">推断</span></span>
-                      <span style="margin-left:auto;" data-i18n="rbLegHint">拖动 / 双指滑动平移 · 捏合 / Ctrl+滚轮缩放 · 点击角色或连线查看详情</span>
-                    </div>
-                  </div>
-                  <div id="rb-feed-card" class="rb-feed-card hidden">
-                    <div id="rb-feed-head" class="rb-feed-head">
-                      <span id="rb-feed-title"></span>
-                      <span id="rb-feed-chev" class="dir-chev open">▸</span>
-                    </div>
-                    <div id="rb-feed-list" class="rb-feed-list"></div>
-                  </div>
-                </div>
+                <div id="rb-viewport" class="num"></div>
               </div>
-
               <div id="flow-tree-pane" class="hidden">
                 <div id="branch-live-bar" class="branch-live-bar num hidden">
                   <div id="branch-live-counts" class="branch-live-counts"></div>
@@ -3387,10 +3128,6 @@
                   <span id="tl-gantt-hint" style="margin-left:auto;" data-i18n="legGanttHint">捏合 / Ctrl+滚轮缩放 · 拖动平移</span>
                 </div>
               </div>
-            </div>
-            <div id="flow-breakdown-panel" class="flow-tab-panel hidden" role="tabpanel">
-              <div id="flow-retro-dim-tabs" class="retro-dim-scroll" role="group" data-i18n-aria="retroDimAria" aria-label="复盘维度"></div>
-              <div id="flow-retro-dim-list" class="rank-list"></div>
             </div>
           </div>
         </section>
@@ -3476,12 +3213,12 @@
           <div id="guide-card" class="card guide-card">
             <div id="guide-head" class="guide-head">
               <div class="guide-title-wrap">
-                <span id="guide-chev" class="dir-chev open">▸</span>
+                <span id="guide-chev" class="dir-chev">▸</span>
                 <span class="card-title" data-i18n="guideTitle">安装 Skill 与 MCP</span>
                 <span class="badge">Skill · MCP</span>
               </div>
             </div>
-            <div id="guide-collapse" class="collapsible open" aria-hidden="false">
+            <div id="guide-collapse" class="collapsible" aria-hidden="true" inert>
               <div class="collapsible-inner guide-collapse-inner">
                 <div id="guide-body" class="guide-body">
                   <div class="guide-block">
@@ -3583,11 +3320,11 @@
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-head">
+          <details class="card about-card">
+            <summary class="card-head">
               <span class="card-title" data-i18n="aboutTitle">插件说明与数据口径</span>
               <span class="badge" data-i18n="badgeLocalReadOnly">本地只读</span>
-            </div>
+            </summary>
             <div class="about-list">
               <div class="about-item" data-i18n-html="aboutNavHtml"><b>视图导航：</b><code>概览</code>（消耗与工作区空间）、<code>会话</code>（父子嵌套会话与上下文构成）、<code>编排</code>（整合协作板 / 目录树 / 分支图 / 事件图 / 甘特图与共用筛选）、<code>请求</code>（逐请求明细）、<code>设置</code>（配置、诊断与说明）。</div>
               <div class="about-item" data-i18n-html="aboutSubagentHtml"><b>Subagent 关联：</b>Codex 解析 <code>parent_thread_id</code>、<code>source.subagent.thread_spawn.parent_thread_id</code> 与 <code>forked_from_id</code>；Antigravity（<code>agy</code>）同时读取 Orca <code>agy-sessions</code> 与独立 <code>~/.gemini/antigravity/brain</code> 下的 <code>conversation_summaries.db</code>（含 WAL 实时刷新）；无编排记录时 Flow 树视图会自动兜底展示会话内子代理树。</div>
@@ -3595,26 +3332,69 @@
               <div class="about-item" data-i18n-html="aboutTimeHtml"><b>时间与并行度：</b>按有效执行轮次统计「模型推理 / 工具执行 / 轮内等待」，剔除回答后未关闭工作区的轮间闲置；多 Agent 并行度通过活跃区间并集计算累计工时、去重墙钟与并行加速。</div>
               <div class="about-item" data-i18n-html="aboutPrivacyHtml"><b>隐私安全：</b>仅读取本机已有的 Agent 会话日志与 Orca 编排状态；仅在启用单价自动同步时拉取公开价格表，不上传任何会话内容。</div>
             </div>
-          </div>
+          </details>
         </section>
       </main>
     </div>
 
-    <!-- Bottom Detail Drawer -->
-    <div id="drawer-backdrop" class="drawer-backdrop" aria-hidden="true"></div>
-    <aside id="drawer" class="drawer" role="dialog" aria-hidden="true" inert data-i18n-aria="drawerAria" aria-label="任务详情">
-      <div class="drawer-head">
-        <div id="drawer-title" class="drawer-title">—</div>
-        <button id="drawer-close" class="icon-btn" type="button" data-i18n-aria="drawerCloseAria" aria-label="关闭详情">×</button>
+    <aside id="drawer" class="drawer" aria-hidden="true" inert data-i18n-aria="drawerAria">
+      <div id="dock-resize" role="separator" aria-orientation="vertical"></div>
+      <div class="dock-tabs">
+        <button data-dock="details" data-i18n="dockDetails"></button>
+        <button data-dock="feed" data-i18n="dockFeed"></button>
+        <button data-dock="diagnostics" data-i18n="dockDiagnostics"></button>
+        <button id="drawer-close" class="icon-btn" type="button" data-i18n-aria="drawerCloseAria">×</button>
       </div>
-      <div id="drawer-badges" class="drawer-badges"></div>
-      <div id="drawer-grid" class="drawer-grid num"></div>
-      <div id="drawer-extra" class="note"></div>
-      <div id="drawer-evg-section" class="drawer-evg-section hidden"></div>
-      <div class="drawer-actions">
-        <button id="drawer-jump-peer" class="btn primary" type="button">—</button>
-        <button id="drawer-jump-overview" class="btn" type="button" data-i18n="drawerJumpOverview">去概览筛选</button>
-        <button id="drawer-jump-requests" class="btn" type="button">—</button>
+      <div id="dock-details" class="dock-pane">
+        <div class="drawer-head">
+          <div id="drawer-title" class="drawer-title">—</div>
+        </div>
+        <div id="drawer-badges" class="drawer-badges"></div>
+        <div id="drawer-grid" class="drawer-grid num"></div>
+        <div id="drawer-extra" class="note"></div>
+        <div id="drawer-evg-section" class="drawer-evg-section hidden"></div>
+        <div class="drawer-actions">
+          <button id="drawer-jump-peer" class="btn primary" type="button">—</button>
+          <button id="drawer-jump-overview" class="btn" type="button" data-i18n="drawerJumpOverview">去概览筛选</button>
+          <button id="drawer-jump-requests" class="btn" type="button">—</button>
+        </div>
+      </div>
+      <div id="dock-feed" class="dock-pane hidden">
+        <div id="rb-feed-list"></div>
+      </div>
+      <div id="dock-diagnostics" class="dock-pane hidden">
+        <div id="orch-shared-head" class="orch-shared-head">
+          <div id="orch-run-strip" class="run-strip num">
+            <div id="orch-run-strip-summary" class="run-strip-summary" data-i18n="orchDetecting">正在检测当前工作区的编排记录…</div>
+            <div id="tl-overview" class="tl-overview num hidden">
+              <div id="tl-ov-stats" class="tl-ov-stats"></div>
+              <svg id="tl-ov-svg" class="tl-ov-svg" viewBox="0 0 300 18" preserveAspectRatio="none"></svg>
+            </div>
+          </div>
+          <div id="flow-retro-card" class="card flow-retro-card is-loading" aria-busy="true">
+            <div id="flow-retro-head" class="flow-retro-head">
+              <div class="flow-retro-title-wrap">
+                <span id="flow-retro-chev" class="dir-chev">▸</span>
+                <span class="card-title" data-i18n="flowRetroTitle">运行诊断</span>
+                <span id="flow-retro-summary" class="note num" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span class="skel flow-retro-skel-summary" aria-hidden="true"></span></span>
+              </div>
+              <div id="flow-retro-badges" class="flow-retro-badges num"><span class="skel flow-retro-skel-badge" aria-hidden="true"></span></div>
+            </div>
+            <div id="flow-retro-collapse" class="collapsible" aria-hidden="true" inert>
+              <div class="collapsible-inner">
+                <div class="flow-retro-body">
+                  <div id="flow-retro-conf-note" class="retro-conf-note hidden"></div>
+                  <div id="flow-retro-findings" class="retro-finding-list"></div>
+                  <div id="flow-retro-code" class="note num hidden"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div id="flow-breakdown-panel" class="flow-tab-panel">
+              <div id="flow-retro-dim-tabs" class="retro-dim-scroll" role="group" data-i18n-aria="retroDimAria" aria-label="复盘维度"></div>
+              <div id="flow-retro-dim-list" class="rank-list"></div>
+        </div>
       </div>
     </aside>
     <div id="toast" class="toast hidden"></div>
@@ -3665,17 +3445,22 @@
           dimWorktree: '工作区',
           dimSession: '会话',
           viewWarnings: '查看提醒',
-          openStandalone: '在 Orca 独立页打开大屏视图（Shift+点击在外部浏览器打开）',
+          openStandalone: '在 Orca 独立页打开',
+          nativeLink: '独立页 ↗',
+          fullOverview: '查看热力图、排行、SpaceSniffer 与 Skills / MCP ↗',
+          focusTerminal: '聚焦终端',
+          focusWorkspace: '打开工作区',
+          focusFailed: '终端或工作区不可用，请检查权限',
+          focusFallback: '已打开所在工作区',
+          filterMenu: '筛选',
+          moreViews: '更多',
+          dockDetails: '详情与跳转',
+          dockFeed: '实时动态',
+          dockDiagnostics: '诊断与拆解',
+          feedLink: '动态',
+          diagLink: '诊断',
           openStandaloneAria: '在 Orca 独立页打开大屏视图',
           openNativePageOpened: '已在 Orca 独立页打开',
-          openStandaloneOpening: '正在启动独立大屏…',
-          openStandaloneOpenedOrca: '已在 Orca 浏览器标签页打开',
-          openStandaloneOpened: '已在外部浏览器中打开独立宽屏页',
-          openStandaloneHint: '独立大屏地址已就绪（点击复制或在浏览器中打开）：',
-          openStandaloneOrcaFailed: '未能在 Orca 浏览器标签页中打开（{reason}）：',
-          openStandaloneCopied: '已复制独立大屏地址',
-          openStandaloneCopyBtn: '复制链接',
-          openStandaloneOpenExternalBtn: '外部浏览器打开',
           openStandaloneFailed: '打开独立大屏失败：{msg}',
           sessDetailEmpty: '点击左侧任意会话查看上下文 SpaceSniffer 与明细',
           exportSnapshot: '导出脱敏快照 (JSON)',
@@ -3833,32 +3618,18 @@
           orchViewAria: '编排视图',
           viewSwarmBoard: '协作板',
           viewDir: '目录树',
-          rbCamFit: '全貌',
-          rbLiveBadge: '实时',
-          rbHistoryBadge: '历史回放',
           rbStateWaiting: '{count} 等人工',
           rbStateWorking: '{count} 运行',
           rbStateParked: '{count} 待命',
           rbStateDone: '{count} 完成',
           rbStateError: '{count} 失败',
           rbGateBadge: '等人工',
-          rbFeedTitle: '实时协作流 ({count})',
           rbFeedEmpty: '暂无角色间协作动态',
-          rbLegDispatch: '派工',
-          rbLegHandoff: '交接/活跃',
-          rbLegRework: '返修/重试',
-          rbLegInferred: '推断',
-          rbLegHint: '拖动 / 双指滑动平移 · 捏合 / Ctrl+滚轮缩放 · 点击角色或连线查看详情',
           rbEmptyNoRuns: '当前工作区暂无编排记录或含子代理的会话',
           rbEmptyNoBoard: '当前运行暂无可展示的角色状态数据',
           rbHubBadge: '中心枢纽',
           rbFailBadge: '!{count} 失败',
           rbReworkBadge: '↻×{count}',
-          rbSlotWaiting: '{count} 等',
-          rbSlotWorking: '{count} 运行',
-          rbSlotParked: '{count} 待命',
-          rbSlotError: '{count} 败',
-          rbSlotDone: '{count} 完',
           rbKindDispatch: '派工',
           rbKindHandoff: '交接',
           rbKindMessage: '消息',
@@ -3902,14 +3673,14 @@
           evgLoopUnrolled: '↘ 线性展开',
           evgAxisTitle: '时间',
           evgLensAll: '全部',
-          evgLensFlow: '流转与协调',
+          evgLensFlow: '流转与 Coordinator',
           evgLensCritical: '关键路径',
           evgLensSuspicious: '可疑与循环',
           evgLensWait: '阻塞与等待',
-          evgCoordBadge: '◈ 协调者',
+          evgCoordBadge: '◈ Coordinator',
           evgCoordRelay: '接力×{count}',
-          evgCoordJump: '◈ 协调者',
-          evgCoordJumpTitle: '聚焦协调者并高亮调度链路',
+          evgCoordJump: '◈ Coordinator',
+          evgCoordJumpTitle: '聚焦 Coordinator 并高亮调度链路',
           evgHandoffDone: '✓ 回报完成',
           evgHandoffQuestion: '? 提问',
           evgHandoffInbox: '✉ 消息',
@@ -4349,23 +4120,6 @@
           tmOtherSubdirDetail: '其余子目录合并',
           tmRelPath: '相对路径: {path}',
           noChange: '无变化',
-          roleCoordinator: '协调',
-          roleImplementer: '实现',
-          roleReviewer: '审查',
-          roleFixer: '返修',
-          roleExplorer: '探索',
-          roleResearcher: '调研',
-          rolePlanner: '规划',
-          roleTester: '测试',
-          roleVerifier: '验证',
-          roleAuditor: '审计',
-          roleDebugger: '调试',
-          roleArchitect: '架构',
-          roleWriter: '文档',
-          roleLead: '主管',
-          roleCoder: '编码',
-          roleWorker: 'Worker',
-          roleOther: '其他',
           statusCompleted: '已完成',
           statusFailed: '失败',
           statusWaiting: '等待中',
@@ -4459,17 +4213,22 @@
           dimWorktree: 'Worktree',
           dimSession: 'Session',
           viewWarnings: 'View notices',
-          openStandalone: 'Open full-page dashboard in Orca (Shift+Click for external browser)',
+          openStandalone: 'Open in Orca',
+          nativeLink: 'Page ↗',
+          fullOverview: 'Heatmap, rankings, SpaceSniffer & Skills / MCP ↗',
+          focusTerminal: 'Focus terminal',
+          focusWorkspace: 'Open workspace',
+          focusFailed: 'Target unavailable or permission denied',
+          focusFallback: 'Opened the workspace',
+          filterMenu: 'Filters',
+          moreViews: 'More',
+          dockDetails: 'Details & links',
+          dockFeed: 'Live feed',
+          dockDiagnostics: 'Diagnostics & breakdown',
+          feedLink: 'Feed',
+          diagLink: 'Diagnostics',
           openStandaloneAria: 'Open full-page dashboard in Orca',
           openNativePageOpened: 'Opened in Orca full page',
-          openStandaloneOpening: 'Starting standalone page…',
-          openStandaloneOpenedOrca: 'Opened in Orca browser tab',
-          openStandaloneOpened: 'Opened standalone page in external browser',
-          openStandaloneHint: 'Standalone page URL ready (copy or open in browser):',
-          openStandaloneOrcaFailed: 'Could not open in an Orca browser tab ({reason}):',
-          openStandaloneCopied: 'Standalone URL copied',
-          openStandaloneCopyBtn: 'Copy URL',
-          openStandaloneOpenExternalBtn: 'Open External',
           openStandaloneFailed: 'Failed to open standalone page: {msg}',
           sessDetailEmpty: 'Select a session on the left to inspect Context SpaceSniffer and details',
           exportSnapshot: 'Export redacted snapshot (JSON)',
@@ -4625,34 +4384,20 @@
           sessBadgeAbort: '{count} abort',
           sessBadgeRework: '{count} rwk',
           orchViewAria: 'Flow view',
-          viewSwarmBoard: 'Swarm Board',
+          viewSwarmBoard: 'Board',
           viewDir: 'Tree',
-          rbCamFit: 'Fit',
-          rbLiveBadge: 'LIVE',
-          rbHistoryBadge: 'Replay',
           rbStateWaiting: '{count} waiting',
           rbStateWorking: '{count} working',
           rbStateParked: '{count} parked',
           rbStateDone: '{count} done',
           rbStateError: '{count} error',
           rbGateBadge: 'Needs human',
-          rbFeedTitle: 'Board Feed ({count})',
           rbFeedEmpty: 'No cross-role events yet',
-          rbLegDispatch: 'Dispatch',
-          rbLegHandoff: 'Handoff / Live',
-          rbLegRework: 'Rework / Retry',
-          rbLegInferred: 'Inferred',
-          rbLegHint: 'Drag / 2-finger scroll to pan · Pinch / Ctrl+wheel zoom · Click role or edge for details',
           rbEmptyNoRuns: 'No orchestration runs or subagent sessions in this workspace',
           rbEmptyNoBoard: 'No role status data available for this run',
           rbHubBadge: 'Hub',
           rbFailBadge: '!{count} err',
           rbReworkBadge: '↻×{count}',
-          rbSlotWaiting: '{count} wait',
-          rbSlotWorking: '{count} run',
-          rbSlotParked: '{count} park',
-          rbSlotError: '{count} err',
-          rbSlotDone: '{count} done',
           rbKindDispatch: 'Dispatch',
           rbKindHandoff: 'Handoff',
           rbKindMessage: 'Msg',
@@ -4696,7 +4441,7 @@
           evgLoopUnrolled: '↘ Unrolled',
           evgAxisTitle: 'Time',
           evgLensAll: 'All',
-          evgLensFlow: 'Flow & Coord',
+          evgLensFlow: 'Flow & Coordinator',
           evgLensCritical: 'Critical Path',
           evgLensSuspicious: 'Issues & Loops',
           evgLensWait: 'Wait & Blocked',
@@ -5143,23 +4888,6 @@
           tmOtherSubdirDetail: 'Remaining subdirectories combined',
           tmRelPath: 'Path: {path}',
           noChange: 'No change',
-          roleCoordinator: 'Coord',
-          roleImplementer: 'Impl',
-          roleReviewer: 'Review',
-          roleFixer: 'Fixer',
-          roleExplorer: 'Explore',
-          roleResearcher: 'Research',
-          rolePlanner: 'Plan',
-          roleTester: 'Test',
-          roleVerifier: 'Verify',
-          roleAuditor: 'Audit',
-          roleDebugger: 'Debug',
-          roleArchitect: 'Arch',
-          roleWriter: 'Docs',
-          roleLead: 'Lead',
-          roleCoder: 'Coder',
-          roleWorker: 'Worker',
-          roleOther: 'Other',
           statusCompleted: 'Done',
           statusFailed: 'Failed',
           statusWaiting: 'Waiting',
@@ -5309,20 +5037,11 @@
         branchCollapsed: new Set(),
         treeView: 'dir',
         flowMode: 'board',
-        flowCardTab: 'chart',
-        rbZoom: 1,
-        rbTx: 0,
-        rbTy: 0,
-        rbCameraMode: 'fit',
-        rbSelectedRoleId: null,
-        rbSelectedEdgeId: null,
-        rbHoverRoleId: null,
-        rbHoverEdgeId: null,
+        capabilities: null,
+        rbExpanded: new Set(),
         rbStateFilter: null,
-        rbFeedCollapsed: false,
         rbDrawerRoleId: null,
         rbDrawerEdgeId: null,
-        rbLastLayout: null,
         branchZoom: 1,
         branchTx: 0,
         branchTy: 0,
@@ -5383,7 +5102,7 @@
         spaceViewTouched: false,
         toastTimer: null,
         // Inline Flow diagnostics state
-        flowRetroCollapsed: true,
+        flowRetroCollapsed: false,
         flowRetroDim: 'bottlenecks',
         flowRetroSeq: 0,
         lastFlowRetro: null,
@@ -5961,26 +5680,13 @@
       }
 
       function roleLabel(role) {
-        if (!role) return ''
-        const r = String(role).toLowerCase()
-        if (r === 'coordinator') return t('roleCoordinator')
-        if (r === 'implementer') return t('roleImplementer')
-        if (r === 'reviewer') return t('roleReviewer')
-        if (r === 'fixer') return t('roleFixer')
-        if (r === 'explorer' || r === 'explore') return t('roleExplorer')
-        if (r === 'researcher' || r === 'research') return t('roleResearcher')
-        if (r === 'planner') return t('rolePlanner')
-        if (r === 'tester') return t('roleTester')
-        if (r === 'verifier') return t('roleVerifier')
-        if (r === 'auditor') return t('roleAuditor')
-        if (r === 'debugger') return t('roleDebugger')
-        if (r === 'architect') return t('roleArchitect')
-        if (r === 'writer') return t('roleWriter')
-        if (r === 'lead') return t('roleLead')
-        if (r === 'coder') return t('roleCoder')
-        if (r === 'worker') return t('roleWorker')
-        if (r === 'other') return t('roleOther')
-        return String(role)
+        const raw = String(role || '').trim()
+        const key = raw.toLowerCase().replace(/[-_]\d+$/, '')
+        if (!key || ['other', 'default', 'worker', 'agent', 'subagent'].includes(key)) return 'Worker'
+        if (key === 'explore') return 'Explorer'
+        if (key === 'research') return 'Researcher'
+        if (['coordinator', 'lead', ...ROLE_CARD_ORDER].includes(key)) return key[0].toUpperCase() + key.slice(1)
+        return raw[0].toUpperCase() + raw.slice(1)
       }
 
       function roleTagClass(role) {
@@ -6053,6 +5759,11 @@
 
       function syncTheme(colorScheme) {
         const isLight = colorScheme === 'light'
+        // Swap foreground and background together, including during host screenshots.
+        document.documentElement.classList.add('theme-changing')
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          document.documentElement.classList.remove('theme-changing')
+        }))
         document.documentElement.classList.toggle('light', isLight)
         document.documentElement.classList.toggle('dark', !isLight)
       }
@@ -6074,20 +5785,9 @@
       }
 
       function renderRoleBoardSkeleton() {
-        const vp = $('rb-viewport')
-        const leg = $('rb-legend')
-        const bar = $('rb-live-bar')
-        const feed = $('rb-feed-card')
-        if (leg) leg.classList.add('hidden')
-        if (bar) bar.classList.add('hidden')
-        if (feed) feed.classList.add('hidden')
-        if (!vp) return
-        vp.innerHTML =
-          `<div style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;padding:24px;">` +
-          `<div style="display:flex;gap:36px"><div class="skel" style="height:68px;width:140px;border-radius:10px"></div><div class="skel" style="height:68px;width:140px;border-radius:10px"></div></div>` +
-          `<div class="skel" style="height:78px;width:168px;border-radius:10px"></div>` +
-          `<div style="display:flex;gap:36px"><div class="skel" style="height:68px;width:140px;border-radius:10px"></div></div>` +
-          `</div>`
+        destroyRoleBoardCtx()
+        $('rb-viewport').innerHTML = '<div class="skel" style="height:44px"></div><div class="mission-grid">' +
+          '<div class="skel" style="height:132px"></div>'.repeat(3) + '</div>'
       }
 
       function renderTreeSkeleton() {
@@ -7080,6 +6780,13 @@
 
       function resetViewCachesForScope() {
         closeDrawer()
+        state.graphSeq++
+        state.runsSeq++
+        state.sessSeq++
+        state.reqSeq++
+        state.flowRetroSeq++
+        destroyRoleBoardCtx()
+        renderRoleBoardFeed(null)
         state.model = ''
         state.worktree = ''
         state.sessionId = ''
@@ -7091,6 +6798,7 @@
         state.selectedNodeId = null
         state.runs = []
         state.runsLoaded = false
+        delete $('run-picker-row').dataset.status
         state.totalRunsCount = 0
         state.lastGraph = null
         state.topoRoot = null
@@ -7236,6 +6944,9 @@
       })
 
       function syncScopeSelects() {
+        const badge = $('workspace-badge')
+        badge.textContent = state.activeWorkspaceName || (state.activeWorkspacePath && shortPath(state.activeWorkspacePath)) || t('scopeAllProjects')
+        badge.title = state.activeWorkspacePath || badge.textContent
         const projs = state.catalogProjects || []
         const wss = state.catalogWorkspaces || []
         const pItems = projs.map((p) => {
@@ -7608,9 +7319,9 @@
         state.activeWorkspaceName = (ws && ws.activeWorkspaceName) || null
         state.activeWorkspaceBranch = (ws && ws.activeWorkspaceBranch) || null
         state.activeWorkspaceKey = `${state.activeWorkspacePath || ''}|${state.activeWorkspaceName || ''}|${state.activeWorkspaceBranch || ''}`
-        if (state.scopeFollow && state.activeWorkspacePath) {
-          if (state.activeProjectId) state.selectedProjectId = state.activeProjectId
-          state.selectedWorkspacePath = state.activeWorkspacePath
+        if (state.scopeFollow) {
+          state.selectedProjectId = state.activeProjectId || ''
+          state.selectedWorkspacePath = state.activeWorkspacePath || ''
         }
         syncScopeSelects()
       }
@@ -8335,8 +8046,10 @@
           : escHtml(t('spaceNotGit'))
 
         syncWorktreeActionButtons()
-        renderSpacePane(ws)
-        renderChangesPane(ws)
+        if (isStandalone()) {
+          renderSpacePane(ws)
+          renderChangesPane(ws)
+        }
       }
 
       function resolveTargetSpacePath() {
@@ -8503,14 +8216,12 @@
         $('kpi-time-note').textContent = t('timeNote', { idle: fmtDuration(idleMs) })
 
         renderWarnings()
-        if (data.activity) {
-          state.lastActivity = data.activity
-          renderTokenActivity(data.activity)
-        } else if (state.lastActivity) {
-          renderTokenActivity(state.lastActivity)
+        if (isStandalone()) {
+          if (data.activity) state.lastActivity = data.activity
+          if (state.lastActivity) renderTokenActivity(state.lastActivity)
+          renderRankings(data)
+          renderInvocations(data?.invocations || null)
         }
-        renderRankings(data)
-        renderInvocations(data && data.invocations ? data.invocations : null)
         const targetWt = resolveTargetSpacePath()
         if (targetWt && targetWt !== state.wtLoadedPath) void loadWorktreeSpace(targetWt, false, false)
         else if (!targetWt) {
@@ -8681,7 +8392,7 @@
         const actPanel = $('ov-panel-activity')
         const rankPanel = $('ov-panel-rankings')
         if (actPanel) actPanel.classList.toggle('hidden', active !== 'activity')
-        if (rankPanel) rankPanel.classList.toggle('hidden', active !== 'rankings')
+        if (rankPanel) rankPanel.classList.toggle('hidden', !isStandalone() && active !== 'rankings')
       }
 
       function setOvInsightsTab(nextTab) {
@@ -9851,37 +9562,6 @@
         updateTreeSelectionInPlace()
       }
 
-      function syncFlowCardTabUI() {
-        const active = state.flowCardTab === 'breakdown' ? 'breakdown' : 'chart'
-        document.querySelectorAll('.flow-card-tab[data-flowtab]').forEach((btn) => {
-          const isAct = btn.dataset.flowtab === active
-          btn.classList.toggle('active', isAct)
-          btn.setAttribute('aria-selected', isAct ? 'true' : 'false')
-        })
-        const chartPanel = $('flow-chart-panel')
-        const bdPanel = $('flow-breakdown-panel')
-        if (chartPanel) chartPanel.classList.toggle('hidden', active !== 'chart')
-        if (bdPanel) bdPanel.classList.toggle('hidden', active !== 'breakdown')
-      }
-
-      function setFlowCardTab(nextTab) {
-        const resolved = nextTab === 'breakdown' ? 'breakdown' : 'chart'
-        state.flowCardTab = resolved
-        hideTmTooltip()
-        syncFlowCardTabUI()
-        if (resolved === 'chart' && state.tab === 'flow') {
-          if (state.flowMode === 'board' && rbViewCtx) {
-            requestAnimationFrame(() => applyRoleBoardCameraOrTransform())
-          } else if (state.flowMode === 'tree' && state.treeView === 'branch' && branchViewCtx) {
-            requestAnimationFrame(() => applyBranchCameraOrTransform())
-          } else if (state.flowMode === 'timeline' && state.tlView === 'eventgraph' && evgViewCtx) {
-            requestAnimationFrame(() => applyEvgCameraOrTransform())
-          } else if (state.flowMode === 'timeline' && state.tlView === 'gantt' && ganttViewCtx) {
-            requestAnimationFrame(() => renderGanttScale(ganttViewCtx, true))
-          }
-        }
-      }
-
       function computeBranchLiveSummary(topoRoot, graph) {
         if (graph && graph.liveSummary && typeof graph.liveSummary.working === 'number') {
           return graph.liveSummary
@@ -10889,7 +10569,10 @@
         const isTree = state.flowMode === 'tree'
         const isEvg = state.flowMode === 'timeline' && state.tlView === 'eventgraph'
         const isGantt = state.flowMode === 'timeline' && state.tlView === 'gantt'
+        if (!isEvg) $('evg-options').replaceChildren()
         const activeView = currentOrchView()
+        $('flow-more').classList.toggle('active', isTree)
+        $('flow-more').querySelector('summary').textContent = isTree ? t(activeView === 'dir' ? 'viewDir' : 'viewBranch') : t('moreViews')
         document.querySelectorAll('.dim-btn[data-orchview]').forEach((b) => {
           b.classList.toggle('active', b.dataset.orchview === activeView)
         })
@@ -10898,8 +10581,6 @@
         $('flow-tree-pane').classList.toggle('hidden', !isTree)
         $('flow-tl-pane').classList.toggle('hidden', isBoard || isTree)
         $('tl-overview').classList.toggle('hidden', !state.hasFlowOverview)
-        const rbAct = $('rb-actions')
-        if (rbAct) rbAct.classList.toggle('hidden', !isBoard)
         $('tree-dir-actions').classList.toggle('hidden', !isTree || state.treeView !== 'dir')
         $('tree-branch-actions').classList.toggle('hidden', !isTree || state.treeView !== 'branch')
         const evgAct = $('tl-evg-actions')
@@ -10910,7 +10591,7 @@
         const ganttLeg = $('tl-gantt-legend')
         if (evgLeg) evgLeg.classList.toggle('hidden', !isEvg)
         if (ganttLeg) ganttLeg.classList.toggle('hidden', !isGantt)
-        syncFlowCardTabUI()
+
         if (!isBoard) destroyRoleBoardCtx()
         if (!isTree) destroyBranchCtx()
         if (isTree && state.treeView === 'branch') syncBranchToolbarButtons()
@@ -10920,555 +10601,58 @@
       }
 
       // BEGIN ROLE_BOARD_LAYOUT
-      const ORBIT_ROLE_ORDER = [
-        'planner',
-        'architect',
-        'researcher',
-        'explorer',
-        'implementer',
-        'coder',
-        'reviewer',
-        'auditor',
-        'fixer',
-        'debugger',
-        'tester',
-        'verifier',
-        'writer',
+      const ROLE_CARD_ORDER = [
+        'scout', 'planner', 'architect', 'researcher', 'explorer', 'implementer', 'coder',
+        'reviewer', 'auditor', 'fixer', 'debugger', 'tester', 'verifier', 'writer',
       ]
+      const INSTANCE_ORDER = ['waiting', 'error', 'working', 'parked', 'done']
 
-      function rbCmpStr(a, b) {
-        return a < b ? -1 : a > b ? 1 : 0
+      function roleCardRank(node) {
+        if (node.isFallbackWorker || node.roleId === 'worker') return ROLE_CARD_ORDER.length + 1
+        const index = ROLE_CARD_ORDER.indexOf(node.roleId)
+        return index < 0 ? ROLE_CARD_ORDER.length : index
       }
 
-      function rbClamp(lo, hi, v) {
-        return v < lo ? lo : v > hi ? hi : v
-      }
-
-      function rbRound1(v) {
-        return Math.round(v * 10) / 10
-      }
-
-      function rbRectOverlaps(a, b, pad) {
-        return (
-          a.x - pad < b.x + b.w &&
-          a.x + a.w + pad > b.x &&
-          a.y - pad < b.y + b.h &&
-          a.y + a.h + pad > b.y
+      function roleCard(node, filter) {
+        const instances = node.instances.slice().sort((a, b) =>
+          INSTANCE_ORDER.indexOf(a.liveState) - INSTANCE_ORDER.indexOf(b.liveState) ||
+          (b.endedAt ?? b.lastActiveAt ?? 0) - (a.endedAt ?? a.lastActiveAt ?? 0) ||
+          a.nodeId.localeCompare(b.nodeId)
         )
-      }
-
-      function rbEstimatePillWidth(text) {
-        let w = 0
-        for (let i = 0; i < text.length; i++) {
-          w += text.charCodeAt(i) > 0x7f ? 10.2 : 6.1
-        }
-        return rbClamp(38, 136, Math.ceil(w) + 14)
-      }
-
-      function rbIntersectRect(cx, cy, w, h, tx, ty) {
-        const dx = tx - cx
-        const dy = ty - cy
-        if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) return { x: cx, y: cy }
-        const hw = w / 2
-        const hh = h / 2
-        const sx = Math.abs(dx) > 0.001 ? hw / Math.abs(dx) : Infinity
-        const sy = Math.abs(dy) > 0.001 ? hh / Math.abs(dy) : Infinity
-        const s = Math.min(sx, sy)
-        return { x: cx + dx * s, y: cy + dy * s }
-      }
-
-      function rbArrowPolygon(tipX, tipY, fromX, fromY, size) {
-        const dx = tipX - fromX
-        const dy = tipY - fromY
-        const len = Math.hypot(dx, dy) || 1
-        const ux = dx / len
-        const uy = dy / len
-        const px = -uy
-        const py = ux
-        const backX = tipX - ux * size
-        const backY = tipY - uy * size
-        const wing = size * 0.56
-        const x1 = backX + px * wing
-        const y1 = backY + py * wing
-        const x2 = backX - px * wing
-        const y2 = backY - py * wing
-        return `${rbRound1(tipX)},${rbRound1(tipY)} ${rbRound1(x1)},${rbRound1(y1)} ${rbRound1(x2)},${rbRound1(y2)}`
-      }
-
-      function rbQuadPoint(x0, y0, cx, cy, x1, y1, t) {
-        const mt = 1 - t
+        const matching = filter ? instances.filter(i => i.liveState === filter) : instances
+        const active = matching.filter(i => i.liveState !== 'done')
+        const visibleInstances = active.length ? active.slice(0, 3) : matching.slice(0, 1)
         return {
-          x: mt * mt * x0 + 2 * mt * t * cx + t * t * x1,
-          y: mt * mt * y0 + 2 * mt * t * cy + t * t * y1,
+          ...node,
+          instances,
+          visibleInstances,
+          foldedDoneCount: matching.length - active.length - (active.length ? 0 : visibleInstances.length),
+          foldedActiveCount: Math.max(0, active.length - visibleInstances.length),
         }
       }
 
-      function computeRoleBoardLayout(board, options) {
-        const locale = options && options.locale === 'zh' ? 'zh' : 'en'
-        const vpW = Math.max(320, Math.round((options && options.viewportWidth) ?? 640))
-        const vpH = Math.max(240, Math.round((options && options.viewportHeight) ?? 440))
-
-        if (!board || !board.nodes || board.nodes.length === 0) {
-          return {
-            stageWidth: vpW,
-            stageHeight: vpH,
-            centerX: vpW / 2,
-            centerY: vpH / 2,
-            orbitRx: 0,
-            orbitRy: 0,
-            showOrbitGuide: false,
-            nodes: [],
-            edges: [],
-            pills: [],
-          }
-        }
-
-        const isNarrow = vpW < 460
-        const hubW = isNarrow ? 168 : 192
-        const hubH = isNarrow ? 88 : 94
-        const orbitW = isNarrow ? 152 : 174
-        const orbitH = isNarrow ? 80 : 84
-        const PAD = 38
-        const NODE_GAP = 18
-        const PILL_H = 18
-        const PILL_NODE_PAD = 5
-        const PILL_PILL_PAD = 4
-
-        const hubData = board.nodes.find((n) => n.isHub || n.roleId === board.hubRoleId) ?? board.nodes[0]
-        const orbitData = board.nodes.filter((n) => n.roleId !== hubData.roleId)
-
-        orbitData.sort((a, b) => {
-          if (a.isFallbackWorker !== b.isFallbackWorker) return a.isFallbackWorker ? 1 : -1
-          const ia = ORBIT_ROLE_ORDER.indexOf(a.roleId)
-          const ib = ORBIT_ROLE_ORDER.indexOf(b.roleId)
-          if (ia >= 0 && ib >= 0) return ia - ib
-          if (ia >= 0) return -1
-          if (ib >= 0) return 1
-          const ta = a.startedAt ?? Number.MAX_SAFE_INTEGER
-          const tb = b.startedAt ?? Number.MAX_SAFE_INTEGER
-          if (ta !== tb) return ta - tb
-          return rbCmpStr(a.roleId, b.roleId)
-        })
-
-        const rawNodes = []
-        let cx = 0
-        let cy = 0
-        let orbitRx = 0
-        let orbitRy = 0
-        let showOrbitGuide = false
-
-        if (orbitData.length === 0) {
-          rawNodes.push({
-            roleId: hubData.roleId,
-            label: hubData.label,
-            isHub: true,
-            isFallbackWorker: hubData.isFallbackWorker,
-            x: -hubW / 2,
-            y: -hubH / 2,
-            w: hubW,
-            h: hubH,
-            cx: 0,
-            cy: 0,
-            angle: 0,
-            data: hubData,
-          })
-        } else if (orbitData.length === 1) {
-          const horiz = vpW >= 520
-          const gap = horiz ? Math.max(88, Math.round((hubW + orbitW) * 0.25)) : 68
-          const dist = horiz ? (hubW + orbitW) / 2 + gap : (hubH + orbitH) / 2 + gap
-          const hx = horiz ? -dist / 2 : 0
-          const hy = horiz ? 0 : -dist / 2
-          const ox = horiz ? dist / 2 : 0
-          const oy = horiz ? 0 : dist / 2
-          rawNodes.push({
-            roleId: hubData.roleId,
-            label: hubData.label,
-            isHub: true,
-            isFallbackWorker: hubData.isFallbackWorker,
-            x: hx - hubW / 2,
-            y: hy - hubH / 2,
-            w: hubW,
-            h: hubH,
-            cx: hx,
-            cy: hy,
-            angle: 0,
-            data: hubData,
-          })
-          const o = orbitData[0]
-          rawNodes.push({
-            roleId: o.roleId,
-            label: o.label,
-            isHub: false,
-            isFallbackWorker: o.isFallbackWorker,
-            x: ox - orbitW / 2,
-            y: oy - orbitH / 2,
-            w: orbitW,
-            h: orbitH,
-            cx: ox,
-            cy: oy,
-            angle: horiz ? 0 : Math.PI / 2,
-            data: o,
-          })
-        } else {
-          showOrbitGuide = true
-          const count = orbitData.length
-          const minRx = (hubW + orbitW) / 2 + 46
-          const minRy = (hubH + orbitH) / 2 + 44
-          const aspect = vpW / Math.max(240, vpH)
-          let rx = minRx
-          let ry = minRy
-          if (aspect > 1.2) {
-            rx = Math.max(minRx, Math.round(minRy * Math.min(1.65, aspect * 0.92)))
-          } else if (aspect < 0.92) {
-            ry = Math.max(minRy, Math.round(minRx * 1.12))
-          }
-
-          const startAngle = count <= 4 ? -Math.PI * 5 / 6 : -Math.PI / 2
-          const computeOrbitBoxes = (curRx, curRy) => {
-            const arr = []
-            for (let i = 0; i < count; i++) {
-              const ang = startAngle + (i * Math.PI * 2) / count
-              const ncx = Math.cos(ang) * curRx
-              const ncy = Math.sin(ang) * curRy
-              const o = orbitData[i]
-              arr.push({
-                roleId: o.roleId,
-                label: o.label,
-                isHub: false,
-                isFallbackWorker: o.isFallbackWorker,
-                x: ncx - orbitW / 2,
-                y: ncy - orbitH / 2,
-                w: orbitW,
-                h: orbitH,
-                cx: ncx,
-                cy: ncy,
-                angle: ang,
-                data: o,
-              })
-            }
-            return arr
-          }
-
-          const hubBox = { x: -hubW / 2, y: -hubH / 2, w: hubW, h: hubH }
-          let orbitNodes = computeOrbitBoxes(rx, ry)
-          for (let iter = 0; iter < 30; iter++) {
-            let hasOverlap = false
-            for (let i = 0; i < orbitNodes.length; i++) {
-              if (rbRectOverlaps(orbitNodes[i], hubBox, NODE_GAP)) {
-                hasOverlap = true
-                break
-              }
-              for (let j = i + 1; j < orbitNodes.length; j++) {
-                if (rbRectOverlaps(orbitNodes[i], orbitNodes[j], NODE_GAP)) {
-                  hasOverlap = true
-                  break
-                }
-              }
-              if (hasOverlap) break
-            }
-            if (!hasOverlap) break
-            rx *= 1.08
-            ry *= 1.08
-            orbitNodes = computeOrbitBoxes(rx, ry)
-          }
-
-          orbitRx = rbRound1(rx)
-          orbitRy = rbRound1(ry)
-          rawNodes.push({
-            roleId: hubData.roleId,
-            label: hubData.label,
-            isHub: true,
-            isFallbackWorker: hubData.isFallbackWorker,
-            x: -hubW / 2,
-            y: -hubH / 2,
-            w: hubW,
-            h: hubH,
-            cx: 0,
-            cy: 0,
-            angle: 0,
-            data: hubData,
-          })
-          for (let i = 0; i < orbitNodes.length; i++) rawNodes.push(orbitNodes[i])
-        }
-
-        const chordPad = orbitData.length >= 2 ? 56 : 0
-        let minX = -vpW / 2
-        let maxX = vpW / 2
-        let minY = -vpH / 2
-        let maxY = vpH / 2
-        for (let i = 0; i < rawNodes.length; i++) {
-          const n = rawNodes[i]
-          if (n.x - PAD - chordPad < minX) minX = n.x - PAD - chordPad
-          if (n.x + n.w + PAD + chordPad > maxX) maxX = n.x + n.w + PAD + chordPad
-          if (n.y - PAD - chordPad < minY) minY = n.y - PAD - chordPad
-          if (n.y + n.h + PAD + chordPad > maxY) maxY = n.y + n.h + PAD + chordPad
-        }
-
-        const stageWidth = Math.max(vpW, Math.ceil(maxX - minX))
-        const stageHeight = Math.max(vpH, Math.ceil(maxY - minY))
-        const shiftX = (stageWidth - (minX + maxX)) / 2
-        const shiftY = (stageHeight - (minY + maxY)) / 2
-        cx = rbRound1(shiftX)
-        cy = rbRound1(shiftY)
-
-        const nodeByRole = new Map()
-        const nodes = rawNodes.map((n) => {
-          const shifted = {
-            ...n,
-            x: rbRound1(n.x + shiftX),
-            y: rbRound1(n.y + shiftY),
-            cx: rbRound1(n.cx + shiftX),
-            cy: rbRound1(n.cy + shiftY),
-          }
-          nodeByRole.set(shifted.roleId, shifted)
-          return shifted
-        })
-
-        const validEdges = (board.edges || []).filter(
-          (e) => e.fromRoleId !== e.toRoleId && nodeByRole.has(e.fromRoleId) && nodeByRole.has(e.toRoleId)
-        )
-        const pairSet = new Set(validEdges.map((e) => `${e.fromRoleId}=>${e.toRoleId}`))
-        const placedPills = []
-        const edges = []
-        const pills = []
-
-        const placePill = (edge, midX, midY, normX, normY) => {
-          const needsPill =
-            edge.count > 1 ||
-            edge.reworkCount > 0 ||
-            edge.kind === 'rework' ||
-            edge.kind === 'retry' ||
-            edge.strength === 'inferred'
-          if (!needsPill) return null
-
-          const infTag = locale === 'zh' ? '推断' : 'inf'
-          const baseTxt =
-            edge.kind === 'rework' || edge.kind === 'retry'
-              ? `↻ ×${Math.max(1, edge.count)}`
-              : edge.reworkCount > 0
-                ? `↻${edge.reworkCount} · ×${edge.count}`
-                : edge.count > 1
-                  ? `×${edge.count}`
-                  : infTag
-          const text =
-            edge.strength === 'inferred' && baseTxt !== infTag
-              ? `${baseTxt} · ${infTag}`
-              : baseTxt
-          const w = rbEstimatePillWidth(text)
-          const h = PILL_H
-          const tone =
-            edge.kind === 'rework' || edge.kind === 'retry' || edge.reworkCount > 0
-              ? 'rework'
-              : edge.strength === 'inferred'
-                ? 'inferred'
-                : edge.isActive
-                  ? 'active'
-                  : ''
-
-          const candidateOffsets = [0, 14, -14, 28, -28, 42, -42, 56, -56]
-          let chosenX = rbClamp(w / 2 + 4, stageWidth - w / 2 - 4, midX)
-          let chosenY = rbClamp(h / 2 + 4, stageHeight - h / 2 - 4, midY)
-
-          for (let k = 0; k < candidateOffsets.length; k++) {
-            const off = candidateOffsets[k]
-            const tx = rbClamp(w / 2 + 4, stageWidth - w / 2 - 4, midX + normX * off)
-            const ty = rbClamp(h / 2 + 4, stageHeight - h / 2 - 4, midY + normY * off)
-            const box = { x: tx - w / 2, y: ty - h / 2, w, h }
-            let collides = false
-            for (let i = 0; i < nodes.length; i++) {
-              if (rbRectOverlaps(box, nodes[i], PILL_NODE_PAD)) {
-                collides = true
-                break
-              }
-            }
-            if (!collides) {
-              for (let i = 0; i < placedPills.length; i++) {
-                if (rbRectOverlaps(box, placedPills[i], PILL_PILL_PAD)) {
-                  collides = true
-                  break
-                }
-              }
-            }
-            if (!collides) {
-              chosenX = tx
-              chosenY = ty
-              break
-            }
-          }
-
-          const finalBox = { x: chosenX - w / 2, y: chosenY - h / 2, w, h }
-          let stillHits = false
-          for (let i = 0; i < nodes.length; i++) {
-            if (rbRectOverlaps(finalBox, nodes[i], PILL_NODE_PAD)) stillHits = true
-          }
-          for (let i = 0; i < placedPills.length; i++) {
-            if (rbRectOverlaps(finalBox, placedPills[i], PILL_PILL_PAD)) stillHits = true
-          }
-          if (stillHits) {
-            let found = false
-            const stepY = PILL_H + PILL_PILL_PAD + 2
-            for (let ring = 1; ring <= 14 && !found; ring++) {
-              for (let dir = -1; dir <= 1 && !found; dir += 2) {
-                const ty = rbClamp(h / 2 + 4, stageHeight - h / 2 - 4, chosenY + dir * ring * stepY)
-                const cand = { x: chosenX - w / 2, y: ty - h / 2, w, h }
-                let bad = false
-                for (let i = 0; i < nodes.length; i++) {
-                  if (rbRectOverlaps(cand, nodes[i], PILL_NODE_PAD)) {
-                    bad = true
-                    break
-                  }
-                }
-                if (!bad) {
-                  for (let i = 0; i < placedPills.length; i++) {
-                    if (rbRectOverlaps(cand, placedPills[i], PILL_PILL_PAD)) {
-                      bad = true
-                      break
-                    }
-                  }
-                }
-                if (!bad) {
-                  chosenY = ty
-                  found = true
-                }
-              }
-            }
-          }
-
-          const placed = { x: chosenX - w / 2, y: chosenY - h / 2, w, h }
-          placedPills.push(placed)
-          const pill = {
-            id: `rbp_${edge.id}`,
-            edgeId: edge.id,
-            text,
-            tone,
-            x: rbRound1(chosenX),
-            y: rbRound1(chosenY),
-            w,
-            h,
-          }
-          pills.push(pill)
-          return pill
-        }
-
-        for (let i = 0; i < validEdges.length; i++) {
-          const edge = validEdges[i]
-          const fromNode = nodeByRole.get(edge.fromRoleId)
-          const toNode = nodeByRole.get(edge.toRoleId)
-          const isHubEdge = fromNode.isHub || toNode.isHub
-          const isBidirectional = pairSet.has(`${edge.toRoleId}=>${edge.fromRoleId}`)
-
-          const dx = toNode.cx - fromNode.cx
-          const dy = toNode.cy - fromNode.cy
-          const dist = Math.hypot(dx, dy) || 1
-          const ux = dx / dist
-          const uy = dy / dist
-          const nx = -uy
-          const ny = ux
-
-          let ctrlX = (fromNode.cx + toNode.cx) / 2
-          let ctrlY = (fromNode.cy + toNode.cy) / 2
-          let pillNx = nx
-          let pillNy = ny
-
-          if (isHubEdge) {
-            const bow = isBidirectional ? 28 : 0
-            ctrlX += nx * bow
-            ctrlY += ny * bow
-          } else {
-            const midX = ctrlX
-            const midY = ctrlY
-            let outX = midX - cx
-            let outY = midY - cy
-            const outLen = Math.hypot(outX, outY)
-            if (outLen > 0.001) {
-              outX /= outLen
-              outY /= outLen
-            } else {
-              outX = nx
-              outY = ny
-            }
-            const dot = nx * outX + ny * outY
-            const outNx = dot >= 0 ? nx : -nx
-            const outNy = dot >= 0 ? ny : -ny
-            const baseBow = isBidirectional
-              ? (rbCmpStr(edge.fromRoleId, edge.toRoleId) < 0 ? 34 : 74)
-              : 44
-            const nearHub =
-              Math.abs((toNode.cx - fromNode.cx) * (cy - fromNode.cy) - (toNode.cy - fromNode.cy) * (cx - fromNode.cx)) / dist <
-              Math.max(hubW, hubH) * 0.72
-            const finalBow = nearHub ? Math.max(baseBow, Math.max(orbitRx, orbitRy) * 0.56 + 42) : baseBow
-            ctrlX = midX + outNx * finalBow
-            ctrlY = midY + outNy * finalBow
-            pillNx = outNx
-            pillNy = outNy
-          }
-
-          const startPt = rbIntersectRect(fromNode.cx, fromNode.cy, fromNode.w, fromNode.h, ctrlX, ctrlY)
-          const endPt = rbIntersectRect(toNode.cx, toNode.cy, toNode.w, toNode.h, ctrlX, ctrlY)
-          const midPt = rbQuadPoint(startPt.x, startPt.y, ctrlX, ctrlY, endPt.x, endPt.y, 0.5)
-          const prevPt = rbQuadPoint(startPt.x, startPt.y, ctrlX, ctrlY, endPt.x, endPt.y, 0.88)
-
-          const d = `M ${rbRound1(startPt.x)} ${rbRound1(startPt.y)} Q ${rbRound1(ctrlX)} ${rbRound1(ctrlY)} ${rbRound1(endPt.x)} ${rbRound1(endPt.y)}`
-          const arrowPoints = rbArrowPolygon(endPt.x, endPt.y, prevPt.x, prevPt.y, 7.5)
-          const pill = placePill(edge, midPt.x, midPt.y, pillNx, pillNy)
-
-          edges.push({
-            id: edge.id,
-            fromRoleId: edge.fromRoleId,
-            toRoleId: edge.toRoleId,
-            kind: edge.kind,
-            strength: edge.strength,
-            isActive: edge.isActive,
-            isBidirectional,
-            isHubEdge,
-            d,
-            arrowPoints,
-            pill,
-            data: edge,
-          })
-        }
-
+      function buildRoleBoardGridModel(board, filter = null) {
+        const nodes = board.nodes
+        const hub = nodes.find(n => n.roleId === board.hubRoleId) ?? nodes.find(n => n.isHub)
+        const cards = nodes
+          .filter(n => n !== hub)
+          .sort((a, b) => roleCardRank(a) - roleCardRank(b) || a.roleId.localeCompare(b.roleId))
+          .map(n => roleCard(n, filter))
+          .filter(card => !filter || card.visibleInstances.length > 0)
         return {
-          stageWidth,
-          stageHeight,
-          centerX: cx,
-          centerY: cy,
-          orbitRx,
-          orbitRy,
-          showOrbitGuide,
-          nodes,
-          edges,
-          pills,
+          hub: hub ? roleCard(hub, null) : null,
+          cards,
+          summary: board.summary,
+          totalTokens: nodes.reduce((sum, n) => sum + n.totalTokens, 0),
+          progress: board.summary.done / Math.max(1, board.summary.instanceCount),
         }
       }
       // END ROLE_BOARD_LAYOUT
 
-      // ---------- Swarm Board (Role-Centric Live Radial Status Graph) ----------
-      let rbViewCtx = null
-      let rbDrag = null
-      let rbPinch = null
-      const rbTouchPointers = new Map()
-      let rbGestureBaseZoom = 1
-      let rbSuppressClickUntil = 0
-
+      let rbTimer = null
       function destroyRoleBoardCtx() {
-        if (rbViewCtx) {
-          if (rbViewCtx.tickTimer) {
-            clearInterval(rbViewCtx.tickTimer)
-            rbViewCtx.tickTimer = null
-          }
-          if (rbViewCtx.resizeObs) {
-            try {
-              rbViewCtx.resizeObs.disconnect()
-            } catch {
-              // ignore
-            }
-          }
-        }
-        rbViewCtx = null
-        rbDrag = null
-        rbPinch = null
-        rbTouchPointers.clear()
+        clearInterval(rbTimer)
+        rbTimer = null
       }
 
       function rbKindLabel(kind) {
@@ -11481,11 +10665,8 @@
         return kind || ''
       }
 
-      function rbDisplayRoleLabel(roleNode) {
-        if (!roleNode) return ''
-        const mapped = roleLabel(roleNode.roleId)
-        if (mapped && mapped.toLowerCase() !== String(roleNode.roleId).toLowerCase()) return mapped
-        return roleNode.label || mapped || roleNode.roleId
+      function rbDisplayRoleLabel(node) {
+        return roleLabel(node?.label || node?.roleId)
       }
 
       function rbStateText(st, count) {
@@ -11496,16 +10677,6 @@
         return t('rbStateDone', { count })
       }
 
-      function rbSlotSummary(sc) {
-        const parts = []
-        if (sc.waiting > 0) parts.push(t('rbSlotWaiting', { count: sc.waiting }))
-        if (sc.working > 0) parts.push(t('rbSlotWorking', { count: sc.working }))
-        if (sc.error > 0) parts.push(t('rbSlotError', { count: sc.error }))
-        if (sc.parked > 0) parts.push(t('rbSlotParked', { count: sc.parked }))
-        if (sc.done > 0) parts.push(t('rbSlotDone', { count: sc.done }))
-        return parts.join(' · ')
-      }
-
       function rbDefaultAction(st) {
         if (st === 'waiting') return t('rbActionWaiting')
         if (st === 'working') return t('rbActionWorking')
@@ -11514,231 +10685,11 @@
         return t('rbActionDone')
       }
 
-      function rbEdgeStroke(edge) {
-        if (edge.kind === 'rework' || edge.kind === 'retry' || (edge.data && edge.data.reworkCount > 0)) {
-          return 'var(--c-output)'
-        }
-        if (edge.strength === 'inferred') return 'var(--lvl-warn)'
-        if (edge.isActive || edge.kind === 'handoff') return 'var(--lvl-good)'
-        if (edge.kind === 'subagent') return 'var(--c-subagent)'
-        if (edge.kind === 'message') return 'var(--c-flow)'
-        return 'color-mix(in srgb, var(--accent) 76%, var(--border-strong))'
-      }
-
-      function rbUpdateLiveTimers() {
-        if (!rbViewCtx || !rbViewCtx.vp) return
-        const now = Date.now()
-        rbViewCtx.vp.querySelectorAll('[data-rb-since]').forEach((el) => {
-          const since = Number(el.dataset.rbSince)
-          if (Number.isFinite(since) && since > 0) {
-            el.textContent = fmtDuration(Math.max(0, now - since))
-          }
-        })
-      }
-
-      function applyRoleBoardTransform() {
-        const z = Math.max(0.4, Math.min(2.6, state.rbZoom || 1))
-        state.rbZoom = z
-        const zoomTxt = $('rb-zoom-pct')
-        if (zoomTxt) zoomTxt.textContent = Math.round(z * 100) + '%'
-        if (!rbViewCtx) return
-        const { vp, stage, svg, nodes, pills, totalW, totalH } = rbViewCtx
-        const vw = vp.clientWidth || 320
-        const vh = vp.clientHeight || 360
-        const tx = Math.max(vw * 0.1 - totalW * z, Math.min(vw * 0.9, state.rbTx))
-        const ty = Math.max(vh * 0.1 - totalH * z, Math.min(vh * 0.9, state.rbTy))
-        state.rbTx = tx
-        state.rbTy = ty
-
-        if (rbViewCtx.appliedZoom !== z) {
-          const sw = (totalW * z).toFixed(1)
-          const sh = (totalH * z).toFixed(1)
-          stage.style.width = sw + 'px'
-          stage.style.height = sh + 'px'
-          stage.style.setProperty('--rbz', z.toFixed(4))
-          svg.setAttribute('width', sw)
-          svg.setAttribute('height', sh)
-          for (const it of nodes) {
-            it.el.style.left = (it.x * z).toFixed(1) + 'px'
-            it.el.style.top = (it.y * z).toFixed(1) + 'px'
-            it.el.style.width = (it.w * z).toFixed(1) + 'px'
-            it.el.style.height = (it.h * z).toFixed(1) + 'px'
-          }
-          for (const p of pills) {
-            p.el.style.left = (p.x * z).toFixed(1) + 'px'
-            p.el.style.top = (p.y * z).toFixed(1) + 'px'
-          }
-          rbViewCtx.appliedZoom = z
-        }
-        stage.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0)`
-        vp.style.backgroundPosition = `${Math.round(tx)}px ${Math.round(ty)}px`
-      }
-
-      function fitRoleBoardView() {
-        if (!rbViewCtx) return
-        const { vp, totalW, totalH } = rbViewCtx
-        const vw = vp.clientWidth
-        const vh = vp.clientHeight
-        if (!vw || !vh) return
-        const pad = 16
-        const zFit = Math.min((vw - pad * 2) / Math.max(1, totalW), (vh - pad * 2) / Math.max(1, totalH))
-        const z = Math.max(0.45, Math.min(1.08, Number.isFinite(zFit) ? zFit : 1))
-        state.rbZoom = z
-        state.rbTx = (vw - totalW * z) / 2
-        state.rbTy = (vh - totalH * z) / 2
-        rbViewCtx.appliedZoom = null
-        applyRoleBoardTransform()
-      }
-
-      function applyRoleBoardCameraOrTransform() {
-        if (!rbViewCtx) return
-        if (state.rbCameraMode === 'fit') fitRoleBoardView()
-        else applyRoleBoardTransform()
-      }
-
-      function applyRoleBoardZoom(nextZoom, anchorClientX, anchorClientY) {
-        const prevZ = state.rbZoom || 1
-        const z = Math.max(0.4, Math.min(2.6, Number.isFinite(nextZoom) ? nextZoom : 1))
-        if (rbViewCtx) {
-          const rect = rbViewCtx.vp.getBoundingClientRect()
-          const relX = typeof anchorClientX === 'number' ? anchorClientX - rect.left : rect.width / 2
-          const relY = typeof anchorClientY === 'number' ? anchorClientY - rect.top : rect.height / 2
-          const worldX = (relX - state.rbTx) / prevZ
-          const worldY = (relY - state.rbTy) / prevZ
-          state.rbTx = relX - worldX * z
-          state.rbTy = relY - worldY * z
-        }
-        state.rbZoom = z
-        applyRoleBoardTransform()
-      }
-
-      function updateRoleBoardHighlight() {
-        if (!rbViewCtx) return
-        const { nodes, edgeRefs, pills } = rbViewCtx
-        const activeEdgeId = state.rbHoverEdgeId || state.rbSelectedEdgeId
-        const activeRoleId = state.rbHoverRoleId || state.rbSelectedRoleId
-        const stateFilter = state.rbStateFilter
-        const board = state.lastGraph && state.lastGraph.roleBoard
-
-        const litRoles = new Set()
-        const litEdges = new Set()
-        let hasFocus = false
-
-        if (activeEdgeId) {
-          hasFocus = true
-          litEdges.add(activeEdgeId)
-          const er = edgeRefs.find((x) => x.id === activeEdgeId)
-          if (er) {
-            litRoles.add(er.fromRoleId)
-            litRoles.add(er.toRoleId)
-          }
-        } else if (activeRoleId) {
-          hasFocus = true
-          litRoles.add(activeRoleId)
-          for (const er of edgeRefs) {
-            if (er.fromRoleId === activeRoleId || er.toRoleId === activeRoleId) {
-              litEdges.add(er.id)
-              litRoles.add(er.fromRoleId)
-              litRoles.add(er.toRoleId)
-            }
-          }
-        } else if (stateFilter) {
-          hasFocus = true
-          for (const it of nodes) {
-            if (it.liveState === stateFilter || (it.stateCounts && it.stateCounts[stateFilter] > 0)) {
-              litRoles.add(it.roleId)
-            }
-          }
-          for (const er of edgeRefs) {
-            if (litRoles.has(er.fromRoleId) && litRoles.has(er.toRoleId)) litEdges.add(er.id)
-          }
-        }
-
-        for (const it of nodes) {
-          const isSel = state.rbSelectedRoleId === it.roleId
-          it.el.classList.toggle('is-selected', isSel)
-          it.el.classList.toggle('is-dim', hasFocus && !litRoles.has(it.roleId))
-        }
-        for (const er of edgeRefs) {
-          const isHot = litEdges.has(er.id) && hasFocus
-          er.grp.classList.toggle('is-hot', isHot)
-          er.grp.classList.toggle('is-dim', hasFocus && !litEdges.has(er.id))
-        }
-        for (const p of pills) {
-          const isHot = litEdges.has(p.edgeId) && hasFocus
-          p.el.classList.toggle('is-hot', isHot)
-          p.el.classList.toggle('is-dim', hasFocus && !litEdges.has(p.edgeId))
-        }
-
-        document.querySelectorAll('#rb-live-counts .rb-state-chip').forEach((chip) => {
-          chip.classList.toggle('active', Boolean(stateFilter && chip.dataset.rbState === stateFilter))
-        })
-        document.querySelectorAll('#rb-feed-list .rb-feed-row').forEach((row) => {
-          const hit =
-            (activeEdgeId && row.dataset.edgeId === activeEdgeId) ||
-            (!activeEdgeId && activeRoleId && (row.dataset.fromRole === activeRoleId || row.dataset.toRole === activeRoleId))
-          row.classList.toggle('is-hot', Boolean(hit))
-        })
-        void board
-      }
-
-      function renderRoleBoardLiveBar(board) {
-        const bar = $('rb-live-bar')
-        const badge = $('rb-live-badge')
-        const badgeTxt = $('rb-live-badge-txt')
-        const counts = $('rb-live-counts')
-        if (!bar || !badge || !badgeTxt || !counts) return
-        if (!board || !board.nodes || board.nodes.length === 0) {
-          bar.classList.add('hidden')
-          return
-        }
-        badge.classList.toggle('is-history', !board.isLive)
-        badgeTxt.textContent = board.isLive ? t('rbLiveBadge') : t('rbHistoryBadge')
-        counts.innerHTML = ''
-        const order = ['waiting', 'working', 'error', 'parked', 'done']
-        for (const st of order) {
-          const cnt = board.summary && typeof board.summary[st] === 'number' ? board.summary[st] : 0
-          if (cnt <= 0) continue
-          const btn = document.createElement('button')
-          btn.type = 'button'
-          btn.className = `rb-state-chip ${st}${state.rbStateFilter === st ? ' active' : ''}`
-          btn.dataset.rbState = st
-          btn.innerHTML = `<span class="live-dot ${st}"></span><span>${escHtml(rbStateText(st, cnt))}</span>`
-          btn.addEventListener('click', () => {
-            state.rbStateFilter = state.rbStateFilter === st ? null : st
-            state.rbSelectedRoleId = null
-            state.rbSelectedEdgeId = null
-            updateRoleBoardHighlight()
-          })
-          counts.appendChild(btn)
-        }
-        bar.classList.remove('hidden')
-      }
-
       function renderRoleBoardFeed(board) {
-        const layoutEl = $('rb-layout')
-        const card = $('rb-feed-card')
-        const titleEl = $('rb-feed-title')
-        const chevEl = $('rb-feed-chev')
         const listEl = $('rb-feed-list')
-        if (!card || !titleEl || !listEl) return
-        const feed = board && Array.isArray(board.feed) ? board.feed : []
-        if (!board || !board.nodes || board.nodes.length === 0) {
-          card.classList.add('hidden')
-          if (layoutEl) layoutEl.classList.add('is-feed-hidden')
-          return
-        }
-        card.classList.remove('hidden')
-        if (layoutEl) {
-          layoutEl.classList.remove('is-feed-hidden')
-          layoutEl.classList.toggle('is-feed-collapsed', Boolean(state.rbFeedCollapsed))
-        }
-        card.classList.toggle('is-collapsed', Boolean(state.rbFeedCollapsed))
-        if (chevEl) chevEl.classList.toggle('open', !state.rbFeedCollapsed)
-        titleEl.textContent = t('rbFeedTitle', { count: feed.length })
-        listEl.classList.toggle('hidden', Boolean(state.rbFeedCollapsed))
+        const feed = board?.feed || []
+        $('feed-count').textContent = feed.length
         listEl.innerHTML = ''
-
         if (feed.length === 0) {
           const empty = document.createElement('div')
           empty.className = 'note'
@@ -11770,497 +10721,152 @@
             `<span class="rb-feed-route">${escHtml(routeTxt)}</span>` +
             `</div>` +
             `<div class="rb-feed-sum" title="${escHtml(item.summary || '')}">${escHtml(item.summary || '')}</div>`
-          row.addEventListener('pointerenter', () => {
-            if (edgeObj) {
-              state.rbHoverEdgeId = edgeObj.id
-              state.rbHoverRoleId = null
-            } else {
-              state.rbHoverRoleId = item.fromRoleId
-              state.rbHoverEdgeId = null
-            }
-            updateRoleBoardHighlight()
-          })
-          row.addEventListener('pointerleave', () => {
-            state.rbHoverEdgeId = null
-            state.rbHoverRoleId = null
-            updateRoleBoardHighlight()
-          })
           row.addEventListener('click', () => {
-            if (edgeObj) {
-              state.rbSelectedEdgeId = edgeObj.id
-              state.rbSelectedRoleId = null
-              updateRoleBoardHighlight()
-              openRoleBoardEdgeDrawer(edgeObj, board)
-            } else {
-              const roleNode = board.nodes.find((n) => n.roleId === item.fromRoleId)
-              if (roleNode) {
-                state.rbSelectedRoleId = roleNode.roleId
-                state.rbSelectedEdgeId = null
-                updateRoleBoardHighlight()
-                openRoleBoardNodeDrawer(roleNode)
-              }
-            }
+            if (edgeObj) openRoleBoardEdgeDrawer(edgeObj, board)
+            else openRoleBoardNodeDrawer(board.nodes.find(n => n.roleId === item.fromRoleId))
           })
           listEl.appendChild(row)
         }
       }
 
-      function renderRoleBoard(graph) {
-        const prevZoom = state.rbZoom
-        const prevTx = state.rbTx
-        const prevTy = state.rbTy
-        const prevMode = state.rbCameraMode
-        destroyRoleBoardCtx()
-        syncFlowToolbar()
-        const vp = $('rb-viewport')
-        const leg = $('rb-legend')
-        if (!vp) return
-        const board = graph && graph.roleBoard
-        if (!graph || !board || !Array.isArray(board.nodes) || board.nodes.length === 0) {
-          renderRoleBoardLiveBar(null)
-          renderRoleBoardFeed(null)
-          if (leg) leg.classList.add('hidden')
-          state.rbLastLayout = null
-          vp.innerHTML = `<div class="empty-state">${escHtml(state.selectedRunId ? t('rbEmptyNoBoard') : t('rbEmptyNoRuns'))}</div>`
-          return
-        }
+      function focusButton(inst) {
+        if (!inst) return ''
+        const caps = state.capabilities
+        const terminal = caps?.canFocusTerminal && (inst.terminalId || inst.sessionId)
+        if (!terminal && !(caps?.canOpenWorkspace && inst.workspacePath)) return ''
+        const label = escHtml(t(terminal ? 'focusTerminal' : 'focusWorkspace'))
+        return `<button class="focus-target" data-focus-id="${escHtml(inst.nodeId)}" title="${label}" aria-label="${label}">↗</button>`
+      }
 
-        renderRoleBoardLiveBar(board)
-        renderRoleBoardFeed(board)
-        if (leg) leg.classList.remove('hidden')
-
-        const layout = computeRoleBoardLayout(board, {
-          viewportWidth: vp.clientWidth || 640,
-          viewportHeight: vp.clientHeight || 400,
-          locale: state.lang,
-        })
-        state.rbLastLayout = layout
-
-        vp.innerHTML = ''
-        const stage = document.createElement('div')
-        stage.className = 'branch-stage'
-        stage.style.width = layout.stageWidth + 'px'
-        stage.style.height = layout.stageHeight + 'px'
-
-        const SVG_NS = 'http://www.w3.org/2000/svg'
-        const svg = document.createElementNS(SVG_NS, 'svg')
-        svg.setAttribute('class', 'branch-svg')
-        svg.setAttribute('width', String(layout.stageWidth))
-        svg.setAttribute('height', String(layout.stageHeight))
-        svg.setAttribute('viewBox', `0 0 ${layout.stageWidth} ${layout.stageHeight}`)
-        svg.style.zIndex = '2'
-
-        if (layout.showOrbitGuide && layout.orbitRx > 0 && layout.orbitRy > 0) {
-          const guide = document.createElementNS(SVG_NS, 'ellipse')
-          guide.setAttribute('class', 'rb-orbit-guide')
-          guide.setAttribute('cx', String(layout.centerX))
-          guide.setAttribute('cy', String(layout.centerY))
-          guide.setAttribute('rx', String(layout.orbitRx))
-          guide.setAttribute('ry', String(layout.orbitRy))
-          svg.appendChild(guide)
-        }
-
-        const edgeRefs = []
-        const packetLayer = document.createElementNS(SVG_NS, 'g')
-        packetLayer.setAttribute('class', 'rb-packet-layer')
-        packetLayer.style.pointerEvents = 'none'
-
-        const allowAnim = !(REDUCED_MOTION_MQ && REDUCED_MOTION_MQ.matches)
-
-        for (const e of layout.edges) {
-          const stroke = rbEdgeStroke(e)
-          const grp = document.createElementNS(SVG_NS, 'g')
-          grp.setAttribute('class', 'rb-edge-group')
-          grp.dataset.edgeId = e.id
-          grp.setAttribute('opacity', e.isActive ? '0.96' : '0.82')
-
-          const line = document.createElementNS(SVG_NS, 'path')
-          line.setAttribute('class', 'rb-edge-line')
-          line.setAttribute('d', e.d)
-          line.setAttribute('stroke', stroke)
-          line.setAttribute('stroke-width', e.isActive ? '2.2' : e.kind === 'rework' || e.kind === 'retry' ? '2' : '1.6')
-          if (e.strength === 'inferred') line.setAttribute('stroke-dasharray', '5 4')
-          grp.appendChild(line)
-
-          const arrow = document.createElementNS(SVG_NS, 'polygon')
-          arrow.setAttribute('points', e.arrowPoints)
-          arrow.setAttribute('fill', stroke)
-          grp.appendChild(arrow)
-
-          const hit = document.createElementNS(SVG_NS, 'path')
-          hit.setAttribute('class', 'rb-edge-hit')
-          hit.setAttribute('d', e.d)
-          hit.addEventListener('pointerenter', () => {
-            state.rbHoverEdgeId = e.id
-            state.rbHoverRoleId = null
-            updateRoleBoardHighlight()
+      async function focusInstance(button) {
+        const nodes = state.lastGraph?.roleBoard?.nodes || []
+        const inst = nodes.flatMap(n => n.instances).find(i => i.nodeId === button.dataset.focusId)
+        if (!inst) return
+        button.disabled = true
+        try {
+          const result = await orca.plugin.request('insight.focusTarget', {
+            terminalId: inst.terminalId ?? null,
+            sessionId: inst.sessionId ?? null,
+            workspacePath: inst.workspacePath ?? null,
           })
-          hit.addEventListener('pointerleave', () => {
-            if (state.rbHoverEdgeId === e.id) {
-              state.rbHoverEdgeId = null
-              updateRoleBoardHighlight()
-            }
-          })
-          hit.addEventListener('click', (ev) => {
-            ev.stopPropagation()
-            if (Date.now() < rbSuppressClickUntil) return
-            state.rbSelectedEdgeId = e.id
-            state.rbSelectedRoleId = null
-            updateRoleBoardHighlight()
-            openRoleBoardEdgeDrawer(e.data, board)
-          })
-          grp.appendChild(hit)
-          svg.appendChild(grp)
-          edgeRefs.push({ id: e.id, fromRoleId: e.fromRoleId, toRoleId: e.toRoleId, grp })
-
-          if (e.isActive && allowAnim) {
-            const pk = document.createElementNS(SVG_NS, 'g')
-            const pkMod = e.kind === 'rework' || e.kind === 'retry' ? ' is-rework' : e.strength === 'inferred' ? ' is-inferred' : ''
-            pk.setAttribute('class', 'rb-packet' + pkMod)
-            const halo = document.createElementNS(SVG_NS, 'circle')
-            halo.setAttribute('class', 'rb-packet-halo')
-            halo.setAttribute('r', '6.5')
-            const core = document.createElementNS(SVG_NS, 'circle')
-            core.setAttribute('class', 'rb-packet-core')
-            core.setAttribute('r', '3.4')
-            const anim = document.createElementNS(SVG_NS, 'animateMotion')
-            anim.setAttribute('path', e.d)
-            anim.setAttribute('dur', '1.9s')
-            anim.setAttribute('repeatCount', 'indefinite')
-            pk.append(halo, core, anim)
-            packetLayer.appendChild(pk)
-          }
-        }
-        svg.appendChild(packetLayer)
-        stage.appendChild(svg)
-
-        const pillRefs = []
-        for (const p of layout.pills) {
-          const el = document.createElement('button')
-          el.type = 'button'
-          el.className = 'rb-edge-pill' + (p.tone ? ' ' + p.tone : '')
-          el.textContent = p.text
-          el.style.left = p.x + 'px'
-          el.style.top = p.y + 'px'
-          el.addEventListener('pointerenter', () => {
-            state.rbHoverEdgeId = p.edgeId
-            state.rbHoverRoleId = null
-            updateRoleBoardHighlight()
-          })
-          el.addEventListener('pointerleave', () => {
-            if (state.rbHoverEdgeId === p.edgeId) {
-              state.rbHoverEdgeId = null
-              updateRoleBoardHighlight()
-            }
-          })
-          el.addEventListener('click', (ev) => {
-            ev.stopPropagation()
-            if (Date.now() < rbSuppressClickUntil) return
-            const eObj = (board.edges || []).find((x) => x.id === p.edgeId)
-            if (eObj) {
-              state.rbSelectedEdgeId = eObj.id
-              state.rbSelectedRoleId = null
-              updateRoleBoardHighlight()
-              openRoleBoardEdgeDrawer(eObj, board)
-            }
-          })
-          stage.appendChild(el)
-          pillRefs.push({ el, edgeId: p.edgeId, x: p.x, y: p.y })
-        }
-
-        const nodeRefs = []
-        const now = Date.now()
-        for (const n of layout.nodes) {
-          const d = n.data
-          const card = document.createElement('div')
-          card.className = `rb-node state-${d.liveState}${n.isHub ? ' is-hub' : ''}`
-          card.dataset.roleId = n.roleId
-          card.style.left = n.x + 'px'
-          card.style.top = n.y + 'px'
-          card.style.width = n.w + 'px'
-          card.style.height = n.h + 'px'
-
-          let gateHtml = ''
-          if (d.openGateCount > 0 || d.humanWaitText) {
-            const gateCnt = d.openGateCount > 1 ? ` ×${d.openGateCount}` : ''
-            gateHtml = `<span class="rb-gate-badge">⚠ ${escHtml(t('rbGateBadge') + gateCnt)}</span>`
-          }
-
-          const titleTxt = rbDisplayRoleLabel(d)
-          const instPill = d.instanceCount > 1 ? `<span class="rb-mini-pill">×${d.instanceCount}</span>` : ''
-          const hubPill = n.isHub ? `<span class="rb-mini-pill hub">◈</span>` : ''
-          const failPill = d.liveState === 'working' && d.failedCount > 0
-            ? `<span class="rb-mini-pill err">${escHtml(t('rbFailBadge', { count: d.failedCount }))}</span>`
-            : ''
-          const reworkPill = d.reworkTotal > 0
-            ? `<span class="rb-mini-pill rework">${escHtml(t('rbReworkBadge', { count: d.reworkTotal }))}</span>`
-            : ''
-
-          const slotDots = []
-          const maxDots = 6
-          const dotOrder = ['waiting', 'working', 'error', 'parked', 'done']
-          for (const st of dotOrder) {
-            const cnt = d.stateCounts[st] || 0
-            for (let k = 0; k < cnt && slotDots.length < maxDots; k++) {
-              slotDots.push(`<i class="rb-slot-dot ${st}"></i>`)
-            }
-          }
-          const slotSum = rbSlotSummary(d.stateCounts)
-          const actionTxt = (d.liveState === 'waiting' && d.humanWaitText)
-            ? d.humanWaitText
-            : (d.currentAction || rbDefaultAction(d.liveState))
-          const shortModel = d.primaryModel
-            ? String(d.primaryModel).replace(/^(?:claude-|gpt-|gemini-)/i, '').slice(0, 18)
-            : (d.primaryProvider ? providerLabel(d.primaryProvider) : t('rbModelUnknown'))
-          const modelHtml = d.primaryProvider
-            ? `${agentIconHtml(d.primaryProvider, 10)}<span>${escHtml(shortModel)}</span>`
-            : `<span>${escHtml(shortModel)}</span>`
-
-          const isTicking = (d.liveState === 'working' || d.liveState === 'waiting') && typeof d.activeSinceMs === 'number' && d.activeSinceMs > 0
-          const timeHtml = isTicking
-            ? `<span class="rb-foot-time" data-rb-since="${d.activeSinceMs}">${escHtml(fmtDuration(Math.max(0, now - d.activeSinceMs)))}</span>`
-            : `<span class="rb-foot-time">${escHtml(d.totalWallMs > 0 ? fmtDuration(d.totalWallMs) : '—')}</span>`
-
-          card.innerHTML =
-            gateHtml +
-            `<div class="rb-node-head">` +
-            `<span class="live-dot ${d.liveState}"></span>` +
-            `<span class="rb-node-title" title="${escHtml(titleTxt)}">${escHtml(titleTxt)}</span>` +
-            hubPill + instPill + failPill + reworkPill +
-            `</div>` +
-            `<div class="rb-slots-row"><span class="rb-slot-dots">${slotDots.join('')}</span><span class="rb-slot-txt">${escHtml(slotSum)}</span></div>` +
-            `<div class="rb-node-action" title="${escHtml(actionTxt)}">${escHtml(actionTxt)}</div>` +
-            `<div class="rb-node-foot"><span class="rb-foot-model">${modelHtml}</span>${timeHtml}</div>`
-
-          card.addEventListener('pointerenter', () => {
-            state.rbHoverRoleId = n.roleId
-            state.rbHoverEdgeId = null
-            updateRoleBoardHighlight()
-          })
-          card.addEventListener('pointerleave', () => {
-            if (state.rbHoverRoleId === n.roleId) {
-              state.rbHoverRoleId = null
-              updateRoleBoardHighlight()
-            }
-          })
-          card.addEventListener('click', (ev) => {
-            ev.stopPropagation()
-            if (Date.now() < rbSuppressClickUntil) return
-            state.rbSelectedRoleId = n.roleId
-            state.rbSelectedEdgeId = null
-            updateRoleBoardHighlight()
-            openRoleBoardNodeDrawer(d)
-          })
-
-          stage.appendChild(card)
-          nodeRefs.push({
-            el: card,
-            roleId: n.roleId,
-            liveState: d.liveState,
-            stateCounts: d.stateCounts,
-            x: n.x,
-            y: n.y,
-            w: n.w,
-            h: n.h,
-          })
-        }
-
-        vp.appendChild(stage)
-
-        let lastVpW = vp.clientWidth || 0
-        const resizeObs = typeof ResizeObserver === 'function'
-          ? new ResizeObserver(() => {
-              if (!rbViewCtx || rbViewCtx.vp !== vp || !vp.clientWidth || !vp.clientHeight) return
-              const nw = vp.clientWidth
-              if (state.rbCameraMode === 'fit' || Math.abs(nw - lastVpW) > 24) {
-                lastVpW = nw
-                applyRoleBoardCameraOrTransform()
-              } else {
-                applyRoleBoardTransform()
-              }
-            })
-          : null
-        if (resizeObs) resizeObs.observe(vp)
-
-        const tickTimer = board.isLive ? setInterval(rbUpdateLiveTimers, 1000) : null
-        rbViewCtx = {
-          vp,
-          stage,
-          svg,
-          nodes: nodeRefs,
-          edgeRefs,
-          pills: pillRefs,
-          totalW: layout.stageWidth,
-          totalH: layout.stageHeight,
-          appliedZoom: null,
-          resizeObs,
-          tickTimer,
-        }
-
-        state.rbZoom = prevZoom
-        state.rbTx = prevTx
-        state.rbTy = prevTy
-        state.rbCameraMode = prevMode
-        updateRoleBoardHighlight()
-        if (state.rbCameraMode === 'fit') {
-          requestAnimationFrame(() => applyRoleBoardCameraOrTransform())
-        } else {
-          applyRoleBoardTransform()
-        }
-
-        // Bind viewport pan / wheel / pinch (once per recreated innerHTML? vp itself persists — use guard!)
-        if (!vp.dataset.rbBound) {
-          vp.dataset.rbBound = '1'
-          vp.addEventListener(
-            'wheel',
-            (e) => {
-              if (!rbViewCtx) return
-              e.preventDefault()
-              if (e.ctrlKey || e.metaKey) {
-                const clamped = Math.max(-80, Math.min(80, e.deltaY))
-                const factor = Math.exp(-clamped * 0.008)
-                state.rbCameraMode = 'manual'
-                applyRoleBoardZoom(state.rbZoom * factor, e.clientX, e.clientY)
-              } else {
-                const { dx, dy } = normalizeCanvasWheelDelta(e, vp)
-                if (dx !== 0 || dy !== 0) {
-                  state.rbCameraMode = 'manual'
-                  state.rbTx -= dx
-                  state.rbTy -= dy
-                  applyRoleBoardTransform()
-                }
-              }
-            },
-            { passive: false }
-          )
-          vp.addEventListener('gesturestart', (e) => {
-            if (!rbViewCtx) return
-            e.preventDefault()
-            rbGestureBaseZoom = state.rbZoom
-          })
-          vp.addEventListener('gesturechange', (e) => {
-            if (!rbViewCtx) return
-            e.preventDefault()
-            if (typeof e.scale === 'number' && Number.isFinite(e.scale)) {
-              state.rbCameraMode = 'manual'
-              const ax = typeof e.clientX === 'number' && Number.isFinite(e.clientX) ? e.clientX : undefined
-              const ay = typeof e.clientY === 'number' && Number.isFinite(e.clientY) ? e.clientY : undefined
-              applyRoleBoardZoom(rbGestureBaseZoom * e.scale, ax, ay)
-            }
-          })
-          vp.addEventListener('pointerdown', (e) => {
-            if (!rbViewCtx) return
-            if (e.pointerType === 'touch') {
-              rbTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
-              if (rbTouchPointers.size === 2) {
-                const pts = [...rbTouchPointers.values()]
-                const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
-                if (dist > 1) {
-                  if (rbDrag) {
-                    if (rbDrag.captured) {
-                      try { vp.releasePointerCapture(rbDrag.id) } catch { /* ignore */ }
-                    }
-                    rbDrag = null
-                  }
-                  rbPinch = {
-                    startDist: dist,
-                    startZoom: state.rbZoom,
-                    startTx: state.rbTx,
-                    startTy: state.rbTy,
-                    startMidX: (pts[0].x + pts[1].x) / 2,
-                    startMidY: (pts[0].y + pts[1].y) / 2,
-                  }
-                  return
-                }
-              }
-            }
-            if (e.button !== 0 && e.pointerType !== 'touch') return
-            if (e.target.closest('.rb-node, .rb-edge-pill, .rb-edge-hit')) return
-            rbDrag = {
-              id: e.pointerId,
-              startX: e.clientX,
-              startY: e.clientY,
-              startTx: state.rbTx,
-              startTy: state.rbTy,
-              moved: false,
-              captured: false,
-            }
-          })
-          vp.addEventListener('pointermove', (e) => {
-            if (!rbViewCtx) return
-            if (e.pointerType === 'touch' && rbTouchPointers.has(e.pointerId)) {
-              rbTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
-              if (rbPinch && rbTouchPointers.size >= 2) {
-                const pts = [...rbTouchPointers.values()]
-                const curDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
-                if (curDist > 1) {
-                  const rect = vp.getBoundingClientRect()
-                  const startZ = rbPinch.startZoom || 1
-                  const nextZ = Math.max(0.4, Math.min(2.6, startZ * (curDist / rbPinch.startDist)))
-                  const midX = (pts[0].x + pts[1].x) / 2
-                  const midY = (pts[0].y + pts[1].y) / 2
-                  const worldX = (rbPinch.startMidX - rect.left - rbPinch.startTx) / startZ
-                  const worldY = (rbPinch.startMidY - rect.top - rbPinch.startTy) / startZ
-                  state.rbCameraMode = 'manual'
-                  rbSuppressClickUntil = Date.now() + 120
-                  state.rbZoom = nextZ
-                  state.rbTx = midX - rect.left - worldX * nextZ
-                  state.rbTy = midY - rect.top - worldY * nextZ
-                  applyRoleBoardTransform()
-                }
-                return
-              }
-            }
-            if (!rbDrag || e.pointerId !== rbDrag.id) return
-            const dx = e.clientX - rbDrag.startX
-            const dy = e.clientY - rbDrag.startY
-            if (!rbDrag.moved) {
-              if (Math.hypot(dx, dy) < 4) return
-              rbDrag.moved = true
-              state.rbCameraMode = 'manual'
-              try {
-                vp.setPointerCapture(rbDrag.id)
-                rbDrag.captured = true
-              } catch {
-                // ignore
-              }
-              vp.classList.add('panning')
-            }
-            state.rbTx = rbDrag.startTx + dx
-            state.rbTy = rbDrag.startTy + dy
-            applyRoleBoardTransform()
-          })
-          const finishRbDrag = (e) => {
-            if (e && e.pointerType === 'touch') {
-              rbTouchPointers.delete(e.pointerId)
-              if (rbTouchPointers.size < 2) rbPinch = null
-            }
-            if (!rbDrag || (e && e.pointerId !== rbDrag.id)) return
-            if (rbDrag.moved) rbSuppressClickUntil = Date.now() + 80
-            if (rbDrag.captured) {
-              try { vp.releasePointerCapture(rbDrag.id) } catch { /* ignore */ }
-            }
-            rbDrag = null
-            vp.classList.remove('panning')
-          }
-          vp.addEventListener('pointerup', finishRbDrag)
-          vp.addEventListener('pointercancel', finishRbDrag)
-          vp.addEventListener('click', (e) => {
-            if (Date.now() < rbSuppressClickUntil) return
-            if (e.target.closest('.rb-node, .rb-edge-pill, .rb-edge-hit')) return
-            if (state.rbSelectedRoleId || state.rbSelectedEdgeId || state.rbStateFilter) {
-              state.rbSelectedRoleId = null
-              state.rbSelectedEdgeId = null
-              state.rbStateFilter = null
-              updateRoleBoardHighlight()
-            }
-          })
+          if (!result?.ok) showToast(t('focusFailed'))
+          else if (result.mode === 'workspace') showToast(t('focusFallback'))
+        } catch {
+          showToast(t('focusFailed'))
+        } finally {
+          button.disabled = false
         }
       }
 
+      function contextMeter(pct) {
+        const value = Number.isFinite(pct) ? Math.min(100, Math.max(0, pct)) : null
+        const tone = contextUsageLevel(value, null) || 'good'
+        return `<span class="ctx-meter"><i><b style="width:${value || 0}%;background:var(--lvl-${tone})"></b></i>Ctx ${value === null ? '—' : Math.round(value) + '%'}</span>`
+      }
+
+      function instanceRow(inst, live) {
+        const action = inst.liveState === 'done'
+          ? inst.title || rbDefaultAction('done')
+          : [inst.waitingOnHuman, inst.currentAction].find(value => value && value !== 'unknown') || rbDefaultAction(inst.liveState)
+        const running = live && inst.startedAt && ['working', 'waiting'].includes(inst.liveState)
+        return `<div class="mission-row" title="${escHtml(inst.title)}">
+          <i class="live-dot ${inst.liveState}"></i>
+          <span class="truncate">${escHtml(action)}</span>
+          <time ${running ? `data-rb-since="${inst.startedAt}"` : ''}>${fmtDuration(inst.wallMs)}</time>
+          ${focusButton(inst)}
+        </div>`
+      }
+
+      function roleHeader(card) {
+        const rework = card.reworkTotal ? `<span class="badge warn">↻ ${card.reworkTotal}</span>` : ''
+        const target = card.visibleInstances[0] || card.instances[0]
+        return `<div class="mission-head">
+          <i class="live-dot ${card.liveState}"></i>
+          <button class="role-name truncate" type="button" aria-expanded="${isStandalone() ? state.rbDrawerRoleId === card.roleId : state.rbExpanded.has(card.roleId)}">${escHtml(rbDisplayRoleLabel(card))}</button>
+          <span class="badge">×${card.instanceCount}</span>${rework}${focusButton(target)}
+        </div>`
+      }
+
+      function renderRoleBoard(graph) {
+        destroyRoleBoardCtx()
+        syncFlowToolbar()
+        const vp = $('rb-viewport')
+        const board = graph?.roleBoard
+        if (!board?.nodes?.length) {
+          vp.innerHTML = `<div class="empty-state">${escHtml(state.selectedRunId ? t('rbEmptyNoBoard') : t('rbEmptyNoRuns'))}</div>`
+          return
+        }
+        const { hub, cards, summary, totalTokens, progress } = buildRoleBoardGridModel(board, state.rbStateFilter)
+        const chips = ['waiting', 'working', 'error', 'done'].map(key =>
+          `<button data-status="${key}" aria-pressed="${state.rbStateFilter === key}">${escHtml(rbStateText(key, summary[key]))}</button>`
+        ).join('')
+        const gates = board.nodes.filter(n => n.openGateCount).map(n =>
+          `<button class="mission-gate" data-role="${escHtml(n.roleId)}">${escHtml(rbDisplayRoleLabel(n))} · ${escHtml(t('rbGateBadge'))} ×${n.openGateCount} ${escHtml(n.humanWaitText === 'unknown' ? '' : n.humanWaitText || '')}</button>`
+        ).join('')
+        const hubInstances = hub?.instances.filter(i =>
+          state.rbExpanded.has(hub.roleId) || i.liveState === state.rbStateFilter
+        ) || []
+        const hubRows = hubInstances.map(i => instanceRow(i, board.isLive)).join('')
+        const header = `<div class="mission-command">
+          ${hub ? `<div data-role="${escHtml(hub.roleId)}">${roleHeader(hub)}</div>` : ''}
+          <div class="mission-progress"><progress max="1" value="${progress}"></progress>${summary.done}/${summary.instanceCount}</div>
+          <div class="mission-chips">${chips}</div>
+          <span class="mission-total">${fmtDuration(graph.summary.wallMs)} · ${fmtTokens(graph.summary.tokens ?? totalTokens)} tok</span>
+          ${hubRows}${gates}
+        </div>`
+        const body = cards.map(card => {
+          const expanded = state.rbExpanded.has(card.roleId)
+          const rows = expanded ? card.instances : card.visibleInstances
+          const done = !expanded && card.foldedDoneCount ? `✓ ${card.foldedDoneCount} done` : ''
+          const more = !expanded && card.foldedActiveCount ? `+${card.foldedActiveCount}` : ''
+          const model = [card.primaryModel, card.primaryProvider && providerLabel(card.primaryProvider)].filter(Boolean).join(' · ')
+          return `<article class="mission-card" data-role="${escHtml(card.roleId)}">
+            ${roleHeader(card)}
+            <div class="mission-rows">${rows.map(i => instanceRow(i, board.isLive)).join('')}</div>
+            ${more || done ? `<span class="mission-fold">${more} ${done}</span>` : ''}
+            ${contextMeter(card.maxUsedPct)}
+            <div class="mission-meta"><span class="truncate" title="${escHtml(model)}">${escHtml(model || '—')}</span>
+              <span>${fmtTokens(card.totalTokens)} tok · ${fmtDuration(card.totalWallMs)}</span>
+            </div>
+          </article>`
+        }).join('')
+        vp.innerHTML = header + `<div class="mission-grid">${body}</div>`
+        if (board.isLive) {
+          const tick = () => {
+            const now = Date.now()
+            vp.querySelectorAll('[data-rb-since]').forEach(el => {
+              el.textContent = fmtDuration(Math.max(0, now - Number(el.dataset.rbSince)))
+            })
+          }
+          tick()
+          rbTimer = setInterval(tick, 1000)
+        }
+      }
+
+      $('rb-viewport').addEventListener('click', event => {
+        if (event.target.closest('[data-focus-id]')) return
+        const chip = event.target.closest('[data-status]')
+        const id = event.target.closest('[data-role]')?.dataset.role
+        if (chip) {
+          state.rbStateFilter = state.rbStateFilter === chip.dataset.status ? null : chip.dataset.status
+          state.rbExpanded.clear()
+        } else if (id) {
+          if (isStandalone()) {
+            openRoleBoardNodeDrawer(state.lastGraph.roleBoard.nodes.find(n => n.roleId === id))
+            return
+          }
+          if (state.rbExpanded.has(id)) state.rbExpanded.delete(id)
+          else state.rbExpanded.add(id)
+        } else return
+        renderRoleBoard(state.lastGraph)
+      })
+      document.addEventListener('click', event => {
+        const button = event.target.closest('[data-focus-id]')
+        if (button) void focusInstance(button)
+      })
+
       function jumpToInstanceView(inst, viewTarget) {
         const treeNode = inst && inst.nodeId ? state.nodeById.get(inst.nodeId) : null
-        setFlowCardTab('chart')
         closeDrawer()
         if (viewTarget === 'gantt') {
           state.flowMode = 'timeline'
@@ -12348,12 +10954,12 @@
           .map(([k, v]) => `<div class="drawer-kv"><span class="drawer-k">${escHtml(k)}</span><span class="drawer-v">${escHtml(v)}</span></div>`)
           .join('')
 
-        $('drawer-extra').textContent = roleNode.humanWaitText
+        $('drawer-extra').textContent = roleNode.humanWaitText && roleNode.humanWaitText !== 'unknown'
           ? t('rbDrawerOpenGate', { text: roleNode.humanWaitText })
           : ''
 
         const sec = $('drawer-evg-section')
-        const insts = roleNode.instances || []
+        const insts = roleCard(roleNode, null).instances
         if (insts.length > 0) {
           sec.classList.remove('hidden')
           sec.innerHTML = `<div class="drawer-evg-sec-lbl">${escHtml(t('rbDrawerInstancesTitle', { count: insts.length }))}</div><div class="rb-inst-list"></div>`
@@ -12364,13 +10970,13 @@
             const roundTag = typeof inst.round === 'number' ? `<span class="badge warn">${escHtml(t('rbDrawerRoundTag', { round: inst.round }))}</span>` : ''
             const wiTag = inst.workItem ? `<span class="badge">${escHtml(inst.workItem)}</span>` : ''
             const modelTxt = inst.model ? String(inst.model).slice(0, 24) : (inst.provider ? providerLabel(inst.provider) : '')
-            const actTxt = inst.waitingOnHuman || inst.currentAction || rbDefaultAction(inst.liveState)
+            const actTxt = [inst.waitingOnHuman, inst.currentAction].find(value => value && value !== 'unknown') || rbDefaultAction(inst.liveState)
             const ctxTxt = typeof inst.usedPct === 'number' ? ` · Ctx ${inst.usedPct.toFixed(0)}%` : ''
             card.innerHTML =
               `<div class="rb-inst-head">` +
               `<span class="live-dot ${inst.liveState}"></span>` +
               `<span class="rb-inst-title" title="${escHtml(inst.title)}">${escHtml(localizeJoinTitle(inst.title))}</span>` +
-              roundTag + wiTag +
+              roundTag + wiTag + focusButton(inst) +
               `</div>` +
               `<div class="rb-inst-meta num">` +
               `<span>${escHtml(actTxt)}</span>` +
@@ -12418,13 +11024,7 @@
           ? t('rbJumpRequestsRole', { count: sids.length })
           : t('drawerNoLinkedSess')
 
-        const drawerEl = $('drawer')
-        const backdropEl = $('drawer-backdrop')
-        drawerEl.removeAttribute('inert')
-        drawerEl.setAttribute('aria-hidden', 'false')
-        backdropEl.setAttribute('aria-hidden', 'false')
-        backdropEl.classList.add('open')
-        drawerEl.classList.add('open')
+        openDock('details')
       }
 
       function openRoleBoardEdgeDrawer(edge, board) {
@@ -12503,13 +11103,7 @@
           ? t('rbJumpRequestsRole', { count: targetSids.length })
           : t('drawerNoLinkedSess')
 
-        const drawerEl = $('drawer')
-        const backdropEl = $('drawer-backdrop')
-        drawerEl.removeAttribute('inert')
-        drawerEl.setAttribute('aria-hidden', 'false')
-        backdropEl.setAttribute('aria-hidden', 'false')
-        backdropEl.classList.add('open')
-        drawerEl.classList.add('open')
+        openDock('details')
       }
 
       function renderTreeView() {
@@ -15201,7 +13795,7 @@
           }
           toolbarCard.appendChild(issuesRow)
         }
-        root.appendChild(toolbarCard)
+        $('evg-options').replaceChildren(toolbarCard)
 
         // Critical-path inferred notice banner (strictly shown on critical lens when inferred segments exist)
         if (lens === 'critical' && eg.criticalPath && eg.criticalPath.hasInferredSegments) {
@@ -16172,6 +14766,9 @@
           if (state.runs.length === 0) {
             state.selectedRunId = ''
             state.lastGraph = null
+            delete $('run-picker-row').dataset.status
+            renderRoleBoardFeed(null)
+            closeDrawer()
             state.topoRoot = null
             runSelect.setState({
               items: [],
@@ -16249,15 +14846,12 @@
           const target = state.nodeById.get(ev.nodeId)
           state.selectedNodeId = target.id
           if (switchToChart) {
-            setFlowCardTab('chart')
             if (state.flowMode === 'board' && state.lastGraph && state.lastGraph.roleBoard) {
               const rb = state.lastGraph.roleBoard
               const matchedRole = (rb.nodes || []).find((rn) =>
                 (rn.instances || []).some((inst) => inst.nodeId === target.id || inst.nodeId === target._mergedDispatchId)
               )
               if (matchedRole) {
-                state.rbSelectedRoleId = matchedRole.roleId
-                state.rbSelectedEdgeId = null
                 renderRoleBoard(state.lastGraph)
                 openRoleBoardNodeDrawer(matchedRole)
                 return
@@ -16298,6 +14892,7 @@
       }
 
       function hideFlowRetroCards() {
+        $('diag-count').textContent = '0'
         const retroCard = $('flow-retro-card')
         if (retroCard) {
           retroCard.classList.remove('is-loading')
@@ -16314,6 +14909,7 @@
       }
 
       function renderFlowRetroSkeleton() {
+        $('diag-count').textContent = '0'
         const card = $('flow-retro-card')
         if (card) {
           card.classList.remove('hidden')
@@ -16372,6 +14968,7 @@
         })
 
         const noticeCnt = Array.isArray(report.findings) ? report.findings.length : 0
+        $('diag-count').textContent = noticeCnt
         const badges = $('flow-retro-badges')
         if (noticeCnt > 0) {
           badges.innerHTML = `<span class="badge notice">${escHtml(t('flowRetroNoticeBadge', { count: noticeCnt }))}</span>`
@@ -16582,18 +15179,11 @@
             state.evgSelectedId = null
             state.evgDrawerNodeId = null
             state.evgLastLayout = null
-            state.rbZoom = 1
-            state.rbTx = 0
-            state.rbTy = 0
-            state.rbCameraMode = 'fit'
-            state.rbSelectedRoleId = null
-            state.rbSelectedEdgeId = null
-            state.rbHoverRoleId = null
-            state.rbHoverEdgeId = null
+            state.rbExpanded.clear()
+            closeDrawer()
             state.rbStateFilter = null
             state.rbDrawerRoleId = null
             state.rbDrawerEdgeId = null
-            state.rbLastLayout = null
             state.dirExpanded.add(state.topoRoot.id)
             const focusTargets = findBranchFocusTargets(state.topoRoot, graph)
             const keepExpanded = new Set([state.topoRoot.id])
@@ -16619,6 +15209,9 @@
           }
           renderFlowDurationOverview()
           renderRunStrip(graph)
+          renderRoleBoardFeed(graph.roleBoard)
+          $('run-picker-row').dataset.status = graph.roleBoard?.summary?.waiting ? 'waiting' :
+            graph.roleBoard?.isLive ? 'working' : 'done'
           const nowRetro = Date.now()
           if (!silent || isNewRun || force || nowRetro - (state.lastFlowRetroAt || 0) >= 15000) {
             state.lastFlowRetroAt = nowRetro
@@ -16629,7 +15222,7 @@
             else if (state.flowMode !== 'timeline') renderTreeView()
             else renderTimeline(graph)
           }
-          if (!isNewRun && graph.roleBoard) {
+          if (!isNewRun && graph.roleBoard && $('drawer').dataset.active === 'details') {
             if (state.rbDrawerRoleId) {
               const rn = (graph.roleBoard.nodes || []).find((n) => n.roleId === state.rbDrawerRoleId)
               if (rn) openRoleBoardNodeDrawer(rn)
@@ -16658,7 +15251,7 @@
 
       function scheduleFlowAutoRefresh() {
         if (state.tab !== 'flow' || !state.selectedRunId || document.hidden) return
-        if (branchDrag || evgDrag || ganttDrag || rbDrag) {
+        if (branchDrag || evgDrag || ganttDrag) {
           if (!state.flowAutoTimer) {
             state.flowAutoTimer = setTimeout(() => {
               state.flowAutoTimer = null
@@ -16798,13 +15391,7 @@
         const subSessions = collectSubtreeSessionIds(node)
         $('drawer-jump-requests').disabled = subSessions.length === 0
         $('drawer-jump-requests').textContent = subSessions.length > 0 ? t('drawerJumpReqs', { count: subSessions.length }) : t('drawerNoLinkedSess')
-        const drawerEl = $('drawer')
-        const backdropEl = $('drawer-backdrop')
-        drawerEl.removeAttribute('inert')
-        drawerEl.setAttribute('aria-hidden', 'false')
-        backdropEl.setAttribute('aria-hidden', 'false')
-        backdropEl.classList.add('open')
-        drawerEl.classList.add('open')
+        openDock('details')
       }
 
       function renderDrawerRuleAndL2Html(flags, l2Items, timingSplit, loopToggleBtnHtml, causalHtml) {
@@ -16903,6 +15490,8 @@
       }
 
       function openEventDrawer(evNode) {
+        state.rbDrawerRoleId = null
+        state.rbDrawerEdgeId = null
         if (!evNode) return
         state.evgDrawerNodeId = evNode.id
         state.evgSelectedId = evNode.id
@@ -17110,13 +15699,7 @@
         $('drawer-jump-requests').disabled = subSessions.length === 0
         $('drawer-jump-requests').textContent = subSessions.length > 0 ? t('drawerJumpReqs', { count: subSessions.length }) : t('drawerNoLinkedSess')
 
-        const drawerEl = $('drawer')
-        const backdropEl = $('drawer-backdrop')
-        drawerEl.removeAttribute('inert')
-        drawerEl.setAttribute('aria-hidden', 'false')
-        backdropEl.setAttribute('aria-hidden', 'false')
-        backdropEl.classList.add('open')
-        drawerEl.classList.add('open')
+        openDock('details')
       }
 
       function collectSubtreeSessionIds(node) {
@@ -17198,7 +15781,6 @@
         }
         const target = path[path.length - 1]
         state.selectedNodeId = target.id
-        setFlowCardTab('chart')
         renderTreeView()
         if (state.treeView === 'branch') {
           requestAnimationFrame(() => focusBranchNodes([target.id], { setMode: 'manual' }))
@@ -17222,7 +15804,7 @@
         return (
           document.documentElement.dataset.surface === 'standalone' &&
           typeof window !== 'undefined' &&
-          window.innerWidth >= 980
+          window.innerWidth >= 680
         )
       }
 
@@ -17506,6 +16088,18 @@
         }
 
         function buildSessionDetailEl(item) {
+          if (!isStandalone()) {
+            const detail = document.createElement('div')
+            detail.className = 'req-detail num'
+            const cache = item.cacheHitRate == null ? '—' : Math.round(item.cacheHitRate * 100) + '%'
+            detail.innerHTML = `<span>${escHtml(t('sessShortDur'))} ${fmtDuration(item.wallMs)} · ${item.requestCount}r · ${escHtml(t('sessShortCache'))} ${cache}</span>
+              <button class="page-link">${escHtml(t('nativeLink'))}</button>`
+            detail.querySelector('button').addEventListener('click', event => {
+              event.stopPropagation()
+              void openStandalonePage('sessions')
+            })
+            return detail
+          }
           const st = item.status || 'completed'
           const ctxLvl = contextUsageLevel(item.peakContextPct, item.peakContextUsed)
           const ctxCls = lvlCls(ctxLvl)
@@ -17769,38 +16363,16 @@
                   : ''
 
           const l1 = document.createElement('div')
-          l1.className = 'req-l1'
-          l1.innerHTML =
-            `<div class="req-l1-left"><span class="status-pill ${st}"><span class="status-dot ${st}"></span>${escHtml(sessionStatusLabel(st))}</span>${agentTagHtml(item.provider, item.primaryModel || '', true)}<span class="sess-id">${escHtml(item.sessionId.slice(0, 8))}</span>${relPill}<span class="req-time num">${escHtml(item.endedAt ? fmtDateShort(item.endedAt) : '—')}</span></div>` +
-            `<div class="req-l1-right num"><span>${escHtml(fmtTokens(item.totalTokens))}</span>${typeof item.estimatedCostUsd === 'number' ? `<span class="sess-cost">~${escHtml(fmtUsd(item.estimatedCostUsd))}</span>` : ''}<span class="req-k">${item.requestCount}r</span><span class="conf-dot ${item.confidence}" title="${escHtml(linkSourceLabel(item.linkSource))}"></span><span class="req-k" style="font-size:9px;">${escHtml(confShortLabel(item.confidence))}</span></div>`
-
-          const cachePctStr = item.cacheHitRate !== null ? `${(item.cacheHitRate * 100).toFixed(0)}%` : '—'
-          const cacheCls = lvlCls(cacheHitLevel(item.cacheHitRate))
-          const ctxStr =
-            item.peakContextUsed !== null
-              ? fmtTokens(item.peakContextUsed) + (item.peakContextPct !== null ? ` (${Math.round(item.peakContextPct)}%)` : '')
-              : '—'
-          const ctxCls = lvlCls(contextUsageLevel(item.peakContextPct, item.peakContextUsed))
-          const durCls = lvlCls(sessionDurationLevel(item.wallMs))
-
+          l1.className = 'session-line num'
+          const cost = typeof item.estimatedCostUsd === 'number' ? ' · ~' + fmtUsd(item.estimatedCostUsd) : ''
+          l1.innerHTML = `<i class="status-dot ${st}" title="${escHtml(sessionStatusLabel(st))}"></i>
+            <strong class="truncate">${escHtml(item.title || item.sessionId.slice(0, 12))}</strong>${relPill}
+            <span>${fmtTokens(item.totalTokens)}${cost}</span>`
           const l2 = document.createElement('div')
-          l2.className = 'sess-row-inline num'
-          l2.innerHTML =
-            `<span class="req-kv"><span class="req-k">${escHtml(t('sessShortIn'))}</span><span class="req-v">${escHtml(fmtTokens(item.inputTokens))}</span></span>` +
-            `<span class="req-kv"><span class="req-k">${escHtml(t('sessShortOut'))}</span><span class="req-v">${escHtml(fmtTokens(item.outputTokens))}</span></span>` +
-            `<span class="req-kv"><span class="req-k">${escHtml(t('sessShortCache'))}</span><span class="req-v${cacheCls}">${escHtml(cachePctStr)}</span></span>` +
-            `<span class="req-kv"><span class="req-k">Ctx</span><span class="req-v${ctxCls}">${escHtml(ctxStr)}</span></span>` +
-            `<span class="req-kv"><span class="req-k">${escHtml(t('sessShortDur'))}</span><span class="req-v${durCls}">${escHtml(fmtDuration(item.wallMs))}</span></span>`
-
-          card.append(l1)
-          if (item.title) {
-            const titleEl = document.createElement('div')
-            titleEl.className = 'sess-title'
-            titleEl.title = item.title
-            titleEl.textContent = item.title
-            card.append(titleEl)
-          }
-          card.append(l2)
+          l2.className = 'session-line session-meta num'
+          l2.innerHTML = `<span class="truncate">${escHtml(providerLabel(item.provider))} · ${escHtml(item.primaryModel || '—')}</span>
+            ${contextMeter(item.peakContextPct)}`
+          card.append(l1, l2)
           const hBadges = []
           if (item.agentRole) hBadges.push(`<span class="role-tag">${escHtml(roleLabel(item.agentRole))}</span>`)
           if ((item.reworkCount || 0) + (item.retryCount || 0) > 0) {
@@ -17817,7 +16389,7 @@
           if ((item.abortedCount || 0) > 0) {
             hBadges.push(`<span class="sess-health-pill err">${escHtml(t('sessBadgeAbort', { count: item.abortedCount }))}</span>`)
           }
-          if (hBadges.length > 0) {
+          if (isStandalone() && hBadges.length > 0) {
             const hRow = document.createElement('div')
             hRow.className = 'sess-health-row num'
             hRow.innerHTML = hBadges.join('')
@@ -18041,6 +16613,7 @@
       }
 
       function syncRequestsDrillPill() {
+        if (!isStandalone()) return
         const drillWrap = $('req-drill-wrap')
         const drillBtn = $('req-drill-clear')
         if (state.reqSessionIds.length > 0) {
@@ -18184,7 +16757,8 @@
         state.reqLastSyncAt = Date.now()
         syncRequestsDrillPill()
 
-        const scrollY = window.scrollY || document.documentElement.scrollTop || 0
+        const scrollHost = isStandalone() ? document.querySelector('.content') : window
+        const scrollY = scrollHost.scrollTop || window.scrollY || 0
         const anchorScroll = scrollY > 80
         const prevListH = list.offsetHeight
         let insertedCount = 0
@@ -18223,7 +16797,7 @@
 
         if (insertedCount > 0 && anchorScroll) {
           const deltaH = list.offsetHeight - prevListH
-          if (deltaH > 0) window.scrollBy(0, deltaH)
+          if (deltaH > 0) scrollHost.scrollBy(0, deltaH)
         }
         if (state.reqSort === 'time_desc' && insertedAtTopCount > 0 && anchorScroll) {
           state.reqUnreadNew += insertedAtTopCount
@@ -18487,17 +17061,32 @@
         }
       }
 
+      function openDock(tab) {
+        const dock = $('drawer')
+        dock.dataset.active = tab
+        dock.inert = false
+        dock.setAttribute('aria-hidden', 'false')
+        dock.classList.add('open')
+        document.documentElement.classList.add('dock-open')
+        document.querySelectorAll('[data-dock]').forEach(button => {
+          button.setAttribute('aria-pressed', String(button.dataset.dock === tab))
+        })
+        for (const key of ['details', 'feed', 'diagnostics']) {
+          $('dock-' + key).classList.toggle('hidden', key !== tab)
+        }
+      }
+
       function closeDrawer() {
         state.evgDrawerNodeId = null
         state.rbDrawerRoleId = null
         state.rbDrawerEdgeId = null
-        const drawerEl = $('drawer')
-        const backdropEl = $('drawer-backdrop')
-        backdropEl.classList.remove('open')
-        drawerEl.classList.remove('open')
-        backdropEl.setAttribute('aria-hidden', 'true')
-        drawerEl.setAttribute('aria-hidden', 'true')
-        drawerEl.setAttribute('inert', '')
+        const dock = $('drawer')
+        dock.inert = true
+        dock.dataset.active = ''
+        dock.setAttribute('aria-hidden', 'true')
+        dock.classList.remove('open')
+        document.documentElement.classList.remove('dock-open')
+        document.querySelectorAll('[data-dock]').forEach(button => button.setAttribute('aria-pressed', 'false'))
       }
 
       function syncLangButtons() {
@@ -18962,6 +17551,10 @@
       }
 
       function switchTab(nextTab) {
+        if (!isStandalone() && ['requests', 'settings'].includes(nextTab)) {
+          void openStandalonePage(nextTab)
+          return
+        }
         if (nextTab === 'tree') {
           state.flowMode = 'tree'
           nextTab = 'flow'
@@ -18977,12 +17570,16 @@
         const isOrch = nextTab === 'flow'
         const isReq = nextTab === 'requests'
         const isSet = nextTab === 'settings'
-        $('filter-strip').classList.toggle('hidden', isSet)
-        $('filter-bar').classList.toggle('hidden', !isOv && !isReq)
-        $('sess-filter-bar').classList.toggle('hidden', !isSess)
+        document.documentElement.dataset.tab = nextTab
+        document.querySelectorAll('header details').forEach(menu => { menu.open = false })
+        if (isStandalone()) {
+          $('page-filters').classList.toggle('hidden', isSet || isOrch)
+          $('filter-bar').classList.toggle('hidden', !isOv && !isReq)
+          $('sess-filter-bar').classList.toggle('hidden', !isSess)
+          $('req-filter-bar').classList.toggle('hidden', !isReq)
+        }
         $('orch-filter-bar').classList.toggle('hidden', !isOrch)
-        $('orch-shared-head').classList.toggle('hidden', !isOrch)
-        $('req-filter-bar').classList.toggle('hidden', !isReq)
+        if (!isOrch) closeDrawer()
         for (const tKey of ['overview', 'sessions', 'flow', 'requests', 'settings']) {
           $('view-' + tKey).classList.toggle('hidden', tKey !== nextTab)
         }
@@ -19046,122 +17643,53 @@
         }
       }
 
-      // ---------- Open Standalone Widescreen Page (Sidebar Entry) ----------
-      function showStandaloneUrlBanner(url, errorReason) {
-        const banner = $('standalone-url-banner')
-        if (!banner || !url) return
-        const headingText = errorReason
-          ? t('openStandaloneOrcaFailed', { reason: errorReason })
-          : t('openStandaloneHint')
-        banner.innerHTML =
-          `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">` +
-          `<span>${escHtml(headingText)}</span>` +
-          `<button id="btn-standalone-banner-close" class="btn-xs" type="button" aria-label="Close">×</button>` +
-          `</div>` +
-          `<div class="standalone-url-row">` +
-          `<a class="standalone-url-link" href="${escHtml(url)}" target="_blank" rel="noopener noreferrer">${escHtml(url)}</a>` +
-          `<button id="btn-standalone-copy-url" class="btn-xs" type="button">${escHtml(t('openStandaloneCopyBtn'))}</button>` +
-          `<button id="btn-standalone-open-external" class="btn-xs primary" type="button">${escHtml(t('openStandaloneOpenExternalBtn'))}</button>` +
-          `</div>`
-        banner.classList.remove('hidden')
-        const closeBtn = $('btn-standalone-banner-close')
-        if (closeBtn) closeBtn.addEventListener('click', () => banner.classList.add('hidden'))
-        const copyBtn = $('btn-standalone-copy-url')
-        if (copyBtn) {
-          copyBtn.addEventListener('click', () => {
-            void copyTextToClipboard(url).then((ok) => {
-              showToast(ok ? t('openStandaloneCopied') : t('toastCopyFailed'))
-            })
-          })
-        }
-        const extBtn = $('btn-standalone-open-external')
-        if (extBtn) {
-          extBtn.addEventListener('click', () => {
-            void openStandaloneExternalUrl(url)
-          })
-        }
+      function isStandalone() {
+        return document.documentElement.dataset.surface === 'standalone'
       }
 
-      async function openStandaloneExternalUrl(url) {
-        let openedExternally = false
-        if (window.orca && orca.shell && typeof orca.shell.openExternal === 'function') {
-          try {
-            const openRes = await orca.shell.openExternal(url)
-            if (!openRes || openRes.status !== 'cancelled') {
-              openedExternally = true
-            }
-          } catch {
-            openedExternally = false
-          }
-        }
-        if (openedExternally) {
-          const banner = $('standalone-url-banner')
-          if (banner) banner.classList.add('hidden')
-          showToast(t('openStandaloneOpened'))
-        } else {
-          showStandaloneUrlBanner(url, '')
-          void copyTextToClipboard(url).then((ok) => {
-            showToast(ok ? t('openStandaloneCopied') : t('openStandaloneHint'))
-          })
-        }
-      }
-
-      async function openStandalonePage(event) {
+      async function openStandalonePage(tab = state.tab) {
         const btn = $('btn-open-standalone')
-        if (btn) btn.disabled = true
-        const wantExternal = Boolean(event && (event.shiftKey || event.altKey))
+        if (btn.disabled) return
+        btn.disabled = true
         try {
-          if (!wantExternal && window.orca && orca.plugin && typeof orca.plugin.request === 'function') {
-            try {
-              const pageRes = await orca.plugin.request('insight.openPage', { panelId: 'insight-page' })
-              if (pageRes && pageRes.opened) {
-                const banner = $('standalone-url-banner')
-                if (banner) banner.classList.add('hidden')
-                showToast(t('openNativePageOpened'))
-                return
-              }
-            } catch {
-              // Fall through to legacy local web server flow
-            }
-          }
-          const res = await orca.plugin.request('insight.openWeb', {
-            open: true,
-            target: wantExternal ? 'external' : 'orca',
+          const result = await orca.plugin.request('insight.openPage', {
+            panelId: 'insight-page',
+            sync: {
+              tab,
+              workspacePath: state.activeWorkspacePath,
+              projectId: state.activeProjectId,
+              rangeKey: state.dateRange,
+            },
           })
-          const url = res && typeof res.url === 'string' ? res.url : ''
-          if (!url) {
-            showToast(t('openStandaloneFailed', { msg: 'No URL returned' }))
-            return
-          }
-          if (wantExternal) {
-            await openStandaloneExternalUrl(url)
-            return
-          }
-          if (res && res.openedIn === 'orca') {
-            const banner = $('standalone-url-banner')
-            if (banner) banner.classList.add('hidden')
-            showToast(t('openStandaloneOpenedOrca'))
-            return
-          }
-          // Do NOT silently pop open the external system browser on normal click:
-          // surface the reason, copyable URL, and an explicit Open External button instead.
-          const reason = res && typeof res.openError === 'string' && res.openError.trim() ? res.openError.trim() : ''
-          showStandaloneUrlBanner(url, reason)
-          void copyTextToClipboard(url).then((ok) => {
-            if (ok) showToast(t('openStandaloneCopied'))
-          })
+          if (!result?.opened) throw new Error(result?.error || t('openStandalone'))
+          showToast(t('openNativePageOpened'))
         } catch (err) {
-          showToast(t('openStandaloneFailed', { msg: err && err.message ? err.message : String(err) }))
+          showToast(t('openStandaloneFailed', { msg: err.message || String(err) }))
         } finally {
-          if (btn) btn.disabled = false
+          btn.disabled = false
         }
       }
 
-      // ---------- Wire Events ----------
-      const openStandaloneBtn = $('btn-open-standalone')
-      if (openStandaloneBtn) {
-        openStandaloneBtn.addEventListener('click', (e) => void openStandalonePage(e))
+      let latestPageSync = null
+      let pageReady = false
+      function applyPageSync(sync) {
+        if (!sync || document.documentElement.dataset.hostSurface !== 'orca-page') return
+        if ('workspacePath' in sync) state.selectedWorkspacePath = sync.workspacePath || ''
+        if ('projectId' in sync) state.selectedProjectId = sync.projectId || ''
+        if ('workspacePath' in sync || 'projectId' in sync) {
+          state.scopeFollow = Boolean(state.selectedWorkspacePath && state.selectedWorkspacePath === state.activeWorkspacePath)
+        }
+        if (['today', '24h', 'yesterday', '7d', '30d', 'all'].includes(sync.rangeKey)) {
+          state.dateRange = sync.rangeKey
+        }
+        resetViewCachesForScope()
+        syncScopeSelects()
+        switchTab(sync.tab || state.tab)
+        void loadOverview(true)
       }
+
+      $('btn-open-standalone').addEventListener('click', () => void openStandalonePage())
+      $('overview-page').addEventListener('click', () => void openStandalonePage('overview'))
       $('btn-export').addEventListener('click', () => void exportSnapshot())
       $('btn-refresh').addEventListener('click', () => void manualRefresh())
       $('btn-wt-sample').addEventListener('click', () => {
@@ -19207,13 +17735,10 @@
         $('flow-retro-chev').classList.toggle('open', !state.flowRetroCollapsed)
         setCollapsibleOpen($('flow-retro-collapse'), !state.flowRetroCollapsed)
       })
-      // Merged Flow card tabs (图表 | 维度拆解)
-      document.querySelectorAll('.flow-card-tab[data-flowtab]').forEach((btn) => {
-        btn.addEventListener('click', () => setFlowCardTab(btn.dataset.flowtab))
-      })
       // Merged Flow view toggles (协作板 | 目录树 | 分支图 | 事件图 | 甘特图)
       document.querySelectorAll('.dim-btn[data-orchview]').forEach((btn) => {
         btn.addEventListener('click', () => {
+          $('flow-more').open = false
           const v = btn.dataset.orchview
           if (v === 'board') {
             state.flowMode = 'board'
@@ -19231,26 +17756,6 @@
           }
         })
       })
-      $('btn-rb-out').addEventListener('click', () => {
-        state.rbCameraMode = 'manual'
-        applyRoleBoardZoom(state.rbZoom - 0.15)
-      })
-      $('btn-rb-in').addEventListener('click', () => {
-        state.rbCameraMode = 'manual'
-        applyRoleBoardZoom(state.rbZoom + 0.15)
-      })
-      $('btn-rb-fit').addEventListener('click', () => {
-        state.rbCameraMode = 'fit'
-        fitRoleBoardView()
-      })
-      const rbFeedHead = $('rb-feed-head')
-      if (rbFeedHead) {
-        rbFeedHead.addEventListener('click', () => {
-          state.rbFeedCollapsed = !state.rbFeedCollapsed
-          renderRoleBoardFeed(state.lastGraph && state.lastGraph.roleBoard)
-          if (state.rbCameraMode === 'fit') requestAnimationFrame(() => fitRoleBoardView())
-        })
-      }
       $('btn-tree-expand').addEventListener('click', () => {
         if (!state.topoRoot) return
         const walk = (n) => {
@@ -19355,7 +17860,7 @@
       $('btn-req-jump-top').addEventListener('click', () => {
         state.reqUnreadNew = 0
         renderRequestsNewBanner()
-        window.scrollTo({ top: 0, behavior: 'smooth' })
+        document.querySelector('.content').scrollTo({ top: 0, behavior: 'smooth' })
       })
       $('btn-clear-filters').addEventListener('click', () => {
         if (state.tab === 'flow') {
@@ -19430,7 +17935,33 @@
       })
       // Drawer actions
       $('drawer-close').addEventListener('click', closeDrawer)
-      $('drawer-backdrop').addEventListener('click', closeDrawer)
+      document.querySelectorAll('[data-dock]').forEach(button => {
+        button.addEventListener('click', () => {
+          const tab = button.dataset.dock
+          if (button.classList.contains('dock-toggle') && $('drawer').dataset.active === tab) closeDrawer()
+          else if (tab === 'details' && !state.rbDrawerRoleId && !state.rbDrawerEdgeId && !state.evgDrawerNodeId && !state.selectedNodeId) {
+            const hub = state.lastGraph?.roleBoard?.nodes.find(n => n.isHub)
+            if (hub) openRoleBoardNodeDrawer(hub)
+            else closeDrawer()
+          } else openDock(tab)
+        })
+      })
+      document.addEventListener('pointerdown', event => {
+        document.querySelectorAll('header details[open]').forEach(menu => {
+          if (!menu.contains(event.target)) menu.open = false
+        })
+      })
+      const dockResize = $('dock-resize')
+      dockResize.addEventListener('pointerdown', event => {
+        dockResize.setPointerCapture(event.pointerId)
+        document.documentElement.classList.add('dock-resizing')
+      })
+      dockResize.addEventListener('pointermove', event => {
+        if (!dockResize.hasPointerCapture(event.pointerId)) return
+        const width = Math.max(280, Math.min(window.innerWidth * 0.55, window.innerWidth - event.clientX))
+        document.documentElement.style.setProperty('--dock-width', width + 'px')
+      })
+      dockResize.addEventListener('lostpointercapture', () => document.documentElement.classList.remove('dock-resizing'))
       $('drawer-jump-peer').addEventListener('click', () => {
         if (state.rbDrawerRoleId && state.lastGraph && state.lastGraph.roleBoard) {
           const rn = (state.lastGraph.roleBoard.nodes || []).find((n) => n.roleId === state.rbDrawerRoleId)
@@ -19463,7 +17994,6 @@
             state.selectedNodeId = targetId
             expandAncestorsForNodes([targetId])
           }
-          setFlowCardTab('chart')
           closeDrawer()
           switchTab('flow')
           if (targetId) {
@@ -19491,7 +18021,6 @@
           }
           state.flowMode = 'timeline'
           state.tlView = hasEvg ? 'eventgraph' : 'gantt'
-          setFlowCardTab('chart')
           closeDrawer()
           switchTab('flow')
           if (hasEvg && focusEvgId) {
@@ -19578,6 +18107,13 @@
         })
       }
       if (window.orca && orca.plugin && orca.plugin.on) {
+        if (!window.__INSIGHTER_WEB__) {
+          orca.plugin.on('insight.pageSync', sync => {
+            if (pageReady && !isStandalone()) return
+            latestPageSync = sync
+            if (pageReady) applyPageSync(sync)
+          })
+        }
         orca.plugin.on('insight.updated', (payload) => {
           const reason = payload && payload.reason
           if (document.hidden) {
@@ -19694,7 +18230,7 @@
           .get('ui:dateRange')
           .then((v) => {
             if (v === 'today' || v === '24h' || v === 'yesterday' || v === '7d' || v === '30d' || v === 'all') {
-              if (state.dateRange !== v) {
+              if (!latestPageSync?.rangeKey && state.dateRange !== v) {
                 state.dateRange = v
                 syncScopeSelects()
                 void loadOverview(false)
@@ -19756,7 +18292,7 @@
         }
       }
 
-      let guideCollapsed = false
+      let guideCollapsed = true
       let copySkillTimer = null
       let copyMcpTimer = null
       let currentPluginDir = '<path-to-orca-insighter>'
@@ -20118,8 +18654,6 @@
             renderSessions()
           } else if (state.tab === 'overview') {
             if (state.ovInsightsTab === 'activity' && state.lastActivity) renderTokenActivity(state.lastActivity)
-          } else if (state.tab === 'flow' && state.flowMode === 'board' && rbViewCtx) {
-            applyRoleBoardCameraOrTransform()
           } else if (state.tab === 'flow' && state.flowMode === 'timeline' && state.tlView === 'eventgraph' && evgViewCtx) {
             applyEvgCameraOrTransform()
           } else if (state.tab === 'flow' && state.flowMode === 'timeline' && state.tlView === 'gantt' && ganttViewCtx) {
@@ -20139,6 +18673,7 @@
         document.documentElement.dataset.surface = 'standalone'
         document.documentElement.dataset.hostSurface = 'orca-page'
         cancelOverviewCardDrag()
+        syncOvInsightsTabUI()
         if (window.location && window.location.protocol === 'orca-plugin-frame:') {
           if (!document.getElementById('insighter-standalone-css')) {
             const link = document.createElement('link')
@@ -20184,13 +18719,23 @@
       syncScopeSelects()
       renderOverviewSkeleton()
       initOverviewCardReorder()
-      void panelInfoPromise.then((info) => {
-        if (info && info.placement === 'page') {
-          activateOrcaNativePageSurface()
-        }
-      })
       void initLanguagePreference()
-      void loadCatalog(false).then(() => loadOverview(true))
+      void panelInfoPromise.then(async info => {
+        state.capabilities = info?.capabilities || null
+        if (info?.placement === 'page') {
+          activateOrcaNativePageSurface()
+          latestPageSync = latestPageSync || info.initialSync
+        } else if (!isStandalone()) {
+          $('sel-project-mount').remove()
+          $('sel-workspace-mount').remove()
+          $('page-filters').remove()
+          document.querySelectorAll('.wt-summary-btn').forEach(button => { button.disabled = true })
+        }
+        await loadCatalog(false)
+        pageReady = true
+        if (latestPageSync && info?.placement === 'page') applyPageSync(latestPageSync)
+        else void loadOverview(true)
+      })
     </script>
   </body>
 </html>

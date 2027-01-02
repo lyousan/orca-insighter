@@ -51,6 +51,11 @@ Always report what the data covers and where gaps exist:
 - **Link coverage & states**:
   - Inspect `linkCoverage.orcaSourceStatus` (`available | partial | unavailable`), `checkedScope`, `liveBindingsIncluded`, and per-session `linkState` (`linked_exact | linked_inferred | checked_unmatched | standalone_session | unresolved_source_unavailable | not_resolved`).
   - When `orcaSourceStatus` is `unavailable` or `partial`, state clearly that coverage is incomplete.
+- **Dashboard navigation**
+  - The Orca sidebar follows the focused workspace across Overview, Sessions and Flow. **Page ↗** syncs the current view, project, workspace and range to the native page. Both the native page and `orca-insighter web` use keys `1`–`5` for Overview, Sessions, Flow, Requests and Settings.
+  - Flow opens Mission Control Grid. Use the Coordinator bar to filter status or locate a human gate. Inspect a role for all instances, then use Events or Gantt for sequence and timing. The dock groups details, live transfers, diagnostics and breakdowns.
+  - Role labels are English in both locales. Keep Scout, Researcher, Explorer, Planner, Tester and Verifier distinct. The board groups numbered shards such as `scout-1` and `scout_2` under Scout. The context bar shows the highest known instance percentage. Missing context is unknown.
+  - Native role instances may carry a nullable `terminalId`. The Orca-only focus control uses `workspace:write` to focus an available terminal or open its workspace. The MCP server stays read-only.
 - **Identity linkage vs semantic role**:
   - Exact identity comes from live worker hook bindings (`hook_prompt`), cold-start worker `endpointIncarnation`, Agy session hashing (`agy_sha256`), or recorded `orcaSessionId` (`env_or_meta`).
   - Cross-provider Codex/Pi coordinators are recovered via transcript `coordinatedRunIds` (from coordinator-only `orchestration` commands) and `orca agent show` metadata enrichment.
