@@ -1,10 +1,15 @@
 (function () {
   'use strict';
 
-  if (document.documentElement.dataset.surface !== 'standalone') {
+  if (
+    document.documentElement.dataset.surface !== 'standalone' ||
+    document.documentElement.dataset.standaloneMounted === 'true'
+  ) {
     return;
   }
+  document.documentElement.dataset.standaloneMounted = 'true';
 
+  var isOrcaPage = document.documentElement.dataset.hostSurface === 'orca-page';
   var webMeta = window.__INSIGHTER_WEB__ || {};
 
   var LABELS = {
@@ -97,36 +102,9 @@
     triggerReflow();
   }
 
-  // ---------- Build Slim Top Branding Header + Merged Scope/Tabs Row ----------
-  var headerWrap = document.createElement('div');
-  headerWrap.id = 'standalone-header';
-  headerWrap.className = 'st-header-wrap';
-
-  headerWrap.innerHTML =
-    '<div class="st-header">' +
-    '<div class="st-brand">' +
-    '<img class="st-brand-logo" src="/assets/icon.png" alt="Insighter" onerror="this.style.display=\'none\'" />' +
-    '<h1 class="st-brand-title">Insighter</h1>' +
-    '<span class="st-sse-dot" id="st-sse-dot" aria-label="Connection status"></span>' +
-    '</div>' +
-    '<div class="st-header-right" id="st-header-right">' +
-    '<div class="st-utils" id="st-utils">' +
-    '<button type="button" class="st-util-btn" id="st-btn-theme"></button>' +
-    '<button type="button" class="st-util-btn" id="st-btn-lang"></button>' +
-    '<button type="button" class="st-util-btn" id="st-btn-export">' +
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' +
-    '</button>' +
-    '<button type="button" class="st-util-btn" id="st-btn-refresh">' +
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>' +
-    '</button>' +
-    '</div>' +
-    '</div>' +
-    '</div>';
-
-  document.body.insertBefore(headerWrap, document.body.firstChild);
-
-  // Build segmented Tab bar: docks on right side of #ws-context-bar when wide,
-  // and moves cleanly into .st-header-right (right before .st-utils) when #ws-context-bar lacks room.
+  var headerWrap = null;
+  var headerRight = null;
+  var utilsEl = null;
   var tabsNav = document.createElement('nav');
   tabsNav.id = 'standalone-tabs';
   tabsNav.className = 'st-tabs';
@@ -142,42 +120,154 @@
     );
   }).join('');
 
-  var headerRight = document.getElementById('st-header-right');
-  var utilsEl = document.getElementById('st-utils');
+  var stickyTop = document.getElementById('sticky-top');
   var wsBar = document.getElementById('ws-context-bar');
   var clearBtn = document.getElementById('btn-clear-filters');
   var warnBtn = document.getElementById('warn-toggle');
   var rightSlot = null;
   var tabsInHeader = false;
+  var tabsWrapped = false;
 
-  if (wsBar) {
-    var leftSlot = document.createElement('div');
-    leftSlot.className = 'st-scope-left';
-    while (wsBar.firstChild) {
-      leftSlot.appendChild(wsBar.firstChild);
+  if (isOrcaPage) {
+    // Native Orca full page: Orca's RailPageHeader owns the top header and theme switch,
+    // and native IPC replaces SSE. Mount only tabs + compact utility controls in the scope bar.
+    utilsEl = document.createElement('div');
+    utilsEl.id = 'st-utils';
+    utilsEl.className = 'st-utils';
+    utilsEl.innerHTML =
+      '<button type="button" class="st-util-btn" id="st-btn-lang"></button>' +
+      '<button type="button" class="st-util-btn" id="st-btn-export">' +
+      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' +
+      '</button>' +
+      '<button type="button" class="st-util-btn" id="st-btn-refresh">' +
+      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>' +
+      '</button>';
+
+    document.documentElement.style.setProperty('--st-header-h', '0px');
+
+    if (wsBar) {
+      var leftSlot = document.createElement('div');
+      leftSlot.className = 'st-scope-left';
+      while (wsBar.firstChild) {
+        leftSlot.appendChild(wsBar.firstChild);
+      }
+      if (clearBtn) leftSlot.appendChild(clearBtn);
+      if (warnBtn) leftSlot.appendChild(warnBtn);
+      wsBar.appendChild(leftSlot);
+
+      rightSlot = document.createElement('div');
+      rightSlot.className = 'st-scope-right';
+      rightSlot.appendChild(tabsNav);
+      rightSlot.appendChild(utilsEl);
+      wsBar.appendChild(rightSlot);
+      document.documentElement.dataset.tabsPos = 'scope';
+    } else if (stickyTop) {
+      rightSlot = document.createElement('div');
+      rightSlot.className = 'st-scope-right';
+      rightSlot.appendChild(tabsNav);
+      rightSlot.appendChild(utilsEl);
+      stickyTop.appendChild(rightSlot);
+      document.documentElement.dataset.tabsPos = 'scope';
+    } else {
+      var fallbackWrap = document.createElement('div');
+      fallbackWrap.className = 'st-scope-right';
+      fallbackWrap.appendChild(tabsNav);
+      fallbackWrap.appendChild(utilsEl);
+      document.body.insertBefore(fallbackWrap, document.body.firstChild);
+      document.documentElement.dataset.tabsPos = 'scope';
     }
-    if (clearBtn) leftSlot.appendChild(clearBtn);
-    if (warnBtn) leftSlot.appendChild(warnBtn);
-    wsBar.appendChild(leftSlot);
+  } else {
+    // ---------- Build Slim Top Branding Header + Merged Scope/Tabs Row (HTTP Web Mode) ----------
+    headerWrap = document.createElement('div');
+    headerWrap.id = 'standalone-header';
+    headerWrap.className = 'st-header-wrap';
 
-    rightSlot = document.createElement('div');
-    rightSlot.className = 'st-scope-right';
-    rightSlot.appendChild(tabsNav);
-    wsBar.appendChild(rightSlot);
-    document.documentElement.dataset.tabsPos = 'scope';
-  } else if (headerRight && utilsEl) {
-    headerRight.insertBefore(tabsNav, utilsEl);
-    tabsInHeader = true;
-    document.documentElement.dataset.tabsPos = 'header';
+    headerWrap.innerHTML =
+      '<div class="st-header">' +
+      '<div class="st-brand">' +
+      '<img class="st-brand-logo" src="/assets/icon.png" alt="Insighter" onerror="this.style.display=\'none\'" />' +
+      '<h1 class="st-brand-title">Insighter</h1>' +
+      '<span class="st-sse-dot" id="st-sse-dot" aria-label="Connection status"></span>' +
+      '</div>' +
+      '<div class="st-header-right" id="st-header-right">' +
+      '<div class="st-utils" id="st-utils">' +
+      '<button type="button" class="st-util-btn" id="st-btn-theme"></button>' +
+      '<button type="button" class="st-util-btn" id="st-btn-lang"></button>' +
+      '<button type="button" class="st-util-btn" id="st-btn-export">' +
+      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' +
+      '</button>' +
+      '<button type="button" class="st-util-btn" id="st-btn-refresh">' +
+      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>' +
+      '</button>' +
+      '</div>' +
+      '</div>' +
+      '</div>';
+
+    document.body.insertBefore(headerWrap, document.body.firstChild);
+
+    headerRight = document.getElementById('st-header-right');
+    utilsEl = document.getElementById('st-utils');
+
+    if (wsBar) {
+      var webLeftSlot = document.createElement('div');
+      webLeftSlot.className = 'st-scope-left';
+      while (wsBar.firstChild) {
+        webLeftSlot.appendChild(wsBar.firstChild);
+      }
+      if (clearBtn) webLeftSlot.appendChild(clearBtn);
+      if (warnBtn) webLeftSlot.appendChild(warnBtn);
+      wsBar.appendChild(webLeftSlot);
+
+      rightSlot = document.createElement('div');
+      rightSlot.className = 'st-scope-right';
+      rightSlot.appendChild(tabsNav);
+      wsBar.appendChild(rightSlot);
+      document.documentElement.dataset.tabsPos = 'scope';
+    } else if (headerRight && utilsEl) {
+      headerRight.insertBefore(tabsNav, utilsEl);
+      tabsInHeader = true;
+      document.documentElement.dataset.tabsPos = 'header';
+    }
   }
 
   function syncHeaderHeight() {
-    var h = headerWrap.offsetHeight || 50;
+    if (isOrcaPage) {
+      document.documentElement.style.setProperty('--st-header-h', '0px');
+      var sh = stickyTop ? stickyTop.offsetHeight || 52 : 0;
+      document.documentElement.style.setProperty('--st-sticky-h', sh + 'px');
+      return;
+    }
+    var h = headerWrap ? headerWrap.offsetHeight || 50 : 0;
     document.documentElement.style.setProperty('--st-header-h', h + 'px');
   }
 
   var placementRaf = 0;
   function syncTabsPlacement() {
+    if (isOrcaPage) {
+      if (!wsBar || !rightSlot) return;
+      var pageBarW = wsBar.clientWidth || window.innerWidth || 0;
+      var pageTabsW = tabsNav.scrollWidth || tabsNav.offsetWidth || 320;
+      var pageUtilsW = utilsEl ? utilsEl.offsetWidth || 108 : 0;
+      var pageLeftNeeded = 528;
+      if (clearBtn && !clearBtn.classList.contains('hidden')) {
+        pageLeftNeeded += (clearBtn.offsetWidth || 56) + 8;
+      }
+      if (warnBtn && !warnBtn.classList.contains('hidden')) {
+        pageLeftNeeded += (warnBtn.offsetWidth || 64) + 8;
+      }
+      var enterWrapThreshold = pageLeftNeeded + pageTabsW + pageUtilsW + 24;
+      var returnUnwrapThreshold = pageLeftNeeded + pageTabsW + pageUtilsW + 48;
+      var wantWrap = tabsWrapped
+        ? pageBarW < returnUnwrapThreshold
+        : pageBarW < enterWrapThreshold;
+      if (wantWrap !== tabsWrapped) {
+        tabsWrapped = wantWrap;
+        document.documentElement.dataset.tabsPos = tabsWrapped ? 'wrap' : 'scope';
+      }
+      syncHeaderHeight();
+      return;
+    }
+
     if (!wsBar || !rightSlot || !headerRight || !utilsEl) return;
     var barW = wsBar.clientWidth || window.innerWidth || 0;
     var tabsW = tabsNav.scrollWidth || tabsNav.offsetWidth || 320;
@@ -220,7 +310,11 @@
   syncHeaderHeight();
   if (typeof ResizeObserver === 'function') {
     var layoutRo = new ResizeObserver(scheduleTabsPlacement);
-    layoutRo.observe(headerWrap);
+    if (isOrcaPage) {
+      if (stickyTop) layoutRo.observe(stickyTop);
+    } else if (headerWrap) {
+      layoutRo.observe(headerWrap);
+    }
     if (wsBar) layoutRo.observe(wsBar);
   } else {
     window.addEventListener('resize', scheduleTabsPlacement);
@@ -447,4 +541,5 @@
   }
 
   syncAll();
+  triggerReflow();
 })();

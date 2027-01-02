@@ -12,6 +12,7 @@ import { sanitizeSingleLine } from '../../domain/retro-signals'
 const execFileAsync = promisify(execFile)
 
 const CACHE_TTL_MS = 15_000
+const ACTIVE_CACHE_TTL_MS = 5_000
 const WORKTREE_CACHE_TTL_MS = 30_000
 const CLI_TIMEOUT_MS = 12_000
 const MAX_BUFFER_BYTES = 15 * 1024 * 1024
@@ -289,6 +290,13 @@ export interface OpenBrowserTabResult {
   error?: string
 }
 
+export interface OpenPluginPanelResult {
+  ok: boolean
+  pluginKey: string | null
+  panelId: string
+  error?: string
+}
+
 function formatWorktreeSelector(worktree: string | null | undefined): string {
   const trimmed = typeof worktree === 'string' ? worktree.trim() : ''
   if (!trimmed) return 'active'
@@ -418,6 +426,7 @@ export class OrcaCliCollector {
   private readonly inFlightSnapshots = new Map<string, Promise<RunSnapshot>>()
   private readonly agentInfoCache = new Map<string, { at: number; data: RawCreatorAgentInfo | null }>()
   private readonly inFlightAgentInfo = new Map<string, Promise<RawCreatorAgentInfo | null>>()
+  private cachedPluginKey: string | null = null
   public snapshotCacheVersion = 0
 
   constructor(runner: OrcaCliRunner = defaultOrcaCliRunner()) {
@@ -557,7 +566,7 @@ export class OrcaCliCollector {
         return st.includes('ready') || st.includes('active') || st.includes('working') || st.includes('wait') || st.includes('block') || st.includes('dispatched')
       })
       const data = { workers, warnings }
-      this.runWorkersCache.set(runId, { at: Date.now(), ttlMs: hasActive ? CACHE_TTL_MS : 120_000, data })
+      this.runWorkersCache.set(runId, { at: Date.now(), ttlMs: hasActive ? ACTIVE_CACHE_TTL_MS : 120_000, data })
       return data
     })()
     this.inFlightRunWorkers.set(runId, promise)
@@ -639,7 +648,7 @@ export class OrcaCliCollector {
       const updatedAt = snap.run.updated_at ?? opts?.expectedUpdatedAt ?? null
       this.snapshotCache.set(runId, {
         at: Date.now(),
-        ttlMs: hasActive ? CACHE_TTL_MS : 120_000,
+        ttlMs: hasActive ? ACTIVE_CACHE_TTL_MS : 120_000,
         hasActive,
         updatedAt,
         data: snap,
@@ -1052,6 +1061,113 @@ export class OrcaCliCollector {
     } catch (err) {
       return {
         ok: false,
+        error: err instanceof Error ? err.message.slice(0, 240) : String(err).slice(0, 240),
+      }
+    }
+  }
+
+  private async resolveOwnPluginKey(panelId: string, forceRefresh = false): Promise<string | null> {
+    if (!forceRefresh && this.cachedPluginKey) {
+      return this.cachedPluginKey
+    }
+    const listRes = await this.runner(['plugin', 'list'])
+    if (!listRes.ok || !listRes.result || typeof listRes.result !== 'object') {
+      return null
+    }
+    const rawPlugins = (listRes.result as { plugins?: unknown }).plugins
+    if (!Array.isArray(rawPlugins)) {
+      return null
+    }
+
+    type PluginCandidate = {
+      pluginKey: string
+      score: number
+    }
+    const liveStatuses = new Set(['running', 'idle', 'restarting'])
+    const candidates: PluginCandidate[] = []
+
+    for (const item of rawPlugins) {
+      if (!item || typeof item !== 'object') continue
+      const rec = item as {
+        pluginKey?: unknown
+        name?: unknown
+        status?: unknown
+        isDev?: unknown
+        panels?: unknown
+      }
+      if (typeof rec.pluginKey !== 'string' || !rec.pluginKey.trim()) continue
+      const pluginKey = rec.pluginKey.trim()
+      const status = typeof rec.status === 'string' ? rec.status : ''
+      if (!liveStatuses.has(status)) continue
+      const panels = Array.isArray(rec.panels) ? rec.panels : []
+      const hasPanel = panels.some(
+        (p) => p && typeof p === 'object' && (p as { id?: unknown }).id === panelId
+      )
+      const isSelfIdentity = pluginKey.endsWith('.insighter') || rec.name === 'Insighter for Orca'
+      if (!hasPanel && !isSelfIdentity) continue
+
+      let score = 0
+      if (hasPanel && isSelfIdentity) score += 100
+      else if (hasPanel) score += 40
+      else if (isSelfIdentity) score += 20
+      if (status === 'running') score += 10
+      if (rec.isDev === true) score += 2
+      candidates.push({ pluginKey, score })
+    }
+
+    if (candidates.length === 0) return null
+    candidates.sort((a, b) => b.score - a.score || a.pluginKey.localeCompare(b.pluginKey))
+    this.cachedPluginKey = candidates[0].pluginKey
+    return this.cachedPluginKey
+  }
+
+  async openPluginPanel(panelId = 'insight-page'): Promise<OpenPluginPanelResult> {
+    const cleanPanelId = panelId.trim() || 'insight-page'
+    try {
+      const usedCache = this.cachedPluginKey !== null
+      const pluginKey = await this.resolveOwnPluginKey(cleanPanelId, false)
+      if (!pluginKey) {
+        return {
+          ok: false,
+          pluginKey: null,
+          panelId: cleanPanelId,
+          error: 'Could not resolve Insighter pluginKey from orca plugin list',
+        }
+      }
+
+      const firstRes = await this.runner(['plugin', 'open', pluginKey, '--panel', cleanPanelId])
+      if (firstRes.ok) {
+        return { ok: true, pluginKey, panelId: cleanPanelId }
+      }
+
+      if (usedCache) {
+        this.cachedPluginKey = null
+        const retryKey = await this.resolveOwnPluginKey(cleanPanelId, true)
+        if (retryKey && retryKey !== pluginKey) {
+          const retryRes = await this.runner(['plugin', 'open', retryKey, '--panel', cleanPanelId])
+          if (retryRes.ok) {
+            return { ok: true, pluginKey: retryKey, panelId: cleanPanelId }
+          }
+          return {
+            ok: false,
+            pluginKey: retryKey,
+            panelId: cleanPanelId,
+            error: retryRes.error ?? 'orca plugin open failed',
+          }
+        }
+      }
+
+      return {
+        ok: false,
+        pluginKey,
+        panelId: cleanPanelId,
+        error: firstRes.error ?? 'orca plugin open failed',
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        pluginKey: this.cachedPluginKey,
+        panelId: cleanPanelId,
         error: err instanceof Error ? err.message.slice(0, 240) : String(err).slice(0, 240),
       }
     }

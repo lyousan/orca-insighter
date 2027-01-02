@@ -7,7 +7,7 @@
 [English](README.md) · [简体中文](README.zh-CN.md)
 
 ![Version](https://img.shields.io/badge/version-0.9.0-3b82f6?style=flat-square)
-![Orca](https://img.shields.io/badge/Orca-%3E%3D1.4.300-14b8a6?style=flat-square)
+![Orca](https://img.shields.io/badge/Orca-%3E%3D1.4.330-14b8a6?style=flat-square)
 ![Agents](https://img.shields.io/badge/agents-Codex%20%7C%20Antigravity%20%7C%20Pi-8b5cf6?style=flat-square)
 ![Privacy](https://img.shields.io/badge/privacy-local--only-10b981?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)
@@ -36,9 +36,10 @@ Insighter for Orca turns raw local agent logs from **Codex**, **Antigravity (`ag
 - **Deterministic Linkage, Cross-Run Allocation & Compact Summaries** — Adds order-invariant session-to-run link resolution, cross-run request allocation, compact `insight_run` / CLI `run` parity, and open-gate / multi-worktree commit SHA deduplication telemetry.
 - **Skill & MCP Telemetry, Live Flow Ticker & Codex Fork Baseline Fix** — Tracks Skill/MCP invocations (including error counts), adds a live branch flow ticker, ships standalone `skills/orca-insighter/SKILL.md`, and fixes Codex forked/continuation `token_count` baseline inflation (`PARSER_SCHEMA_VERSION = 4`).
 
-### Standalone Widescreen Dashboard (`v0.6.0`)
+### Native Full-Page Plugin & Standalone Widescreen Dashboard (`v0.6.0+`, Orca `>=1.4.330`)
 
-- **Orca Embedded Browser Tab & Local Web Server (`127.0.0.1` only)** — Click the **Open Standalone** button in the sidebar header to open the full widescreen dashboard directly inside an Orca browser tab (reusing the existing tab automatically; `Shift+Click` opens in your external browser), or launch standalone via `node bin/orca-insighter.mjs web [--orca]`. Protected by per-instance random token, `HttpOnly; SameSite=Strict` cookies, strict `Host`/`Origin` validation, and live SSE updates.
+- **Orca Native Full Page (`placement: "page"`)** — On Orca `>=1.4.330`, Insighter registers a native full-width **Insight** page in Orca's navigation rail with Back/Forward history, reusing Orca's live theme tokens and native IPC with zero local port required. Clicking the **Open Full Page** button in the right sidebar opens the native page directly (`Shift+Click` opens the local `127.0.0.1` dashboard in an external browser).
+- **CLI Standalone Web Server (`127.0.0.1` only)** — Launch standalone outside the plugin panel via `node bin/orca-insighter.mjs web [--orca]`. Protected by per-instance random token, `HttpOnly; SameSite=Strict` cookies, strict `Host`/`Origin` validation, and live SSE updates.
 - **Powertools-Style Centered Top-Bar Layout** — Flat Orca-native Dark & Light neutral styling, responsive tab relocation into the top header on narrower widths, 2-column Sessions master-detail split, and side-by-side Flow Dynamic Breakdowns + Charts.
 - **Idle-Excluded Flow Timing & Calm Notice Diagnostics** — Excludes completely idle inter-turn gaps (human breaks and parked `swarm_wait`/`schedule` sleeps) from Flow `waitMs`, `wallMs`, Gantt tracks, and Retro diagnostics; unifies all diagnostic badges as calm `Notice` (`提醒`); renders Branch Graph zoom in razor-sharp native SVG vectors; and adds opt-in Run continuation guidance to the copyable Agent Best-Practice Prompt.
 
@@ -100,7 +101,7 @@ Insighter for Orca turns raw local agent logs from **Codex**, **Antigravity (`ag
 
 ## Requirements
 
-- Orca `>= 1.4.300`
+- Orca `>= 1.4.330`
 
 ## Installation
 
@@ -126,7 +127,7 @@ Status page: <https://onorca.dev/plugins/lyousan/orca-insighter>
 | **Capabilities** | `workspace:read`, `agent:read`, `storage:own`, `settings:own` |
 | **Read-only hooks** | `agent.launch.before`, `agent.prompt.before` (both `onError: "pass"`) |
 | **Events** | `workspace.created`, `workspace.removed`, `workspace.changed`, `agent.status.changed` |
-| **Panel** | `Insight` (`whenHidden: "keep"`) |
+| **Panels** | `Insight` sidebar (`whenHidden: "keep"`) + `Insight` full page (`placement: "page"`) |
 | **Command** | `Open Insighter for Orca` |
 | **Status bar item** | `Insight` (right-aligned live token & cache summary) |
 | **MCP server** | `orca-insighter` (`node bin/orca-insighter-mcp.mjs`) |

@@ -7,7 +7,7 @@
 [English](README.md) · [简体中文](README.zh-CN.md)
 
 ![Version](https://img.shields.io/badge/version-0.9.0-3b82f6?style=flat-square)
-![Orca](https://img.shields.io/badge/Orca-%3E%3D1.4.300-14b8a6?style=flat-square)
+![Orca](https://img.shields.io/badge/Orca-%3E%3D1.4.330-14b8a6?style=flat-square)
 ![Agents](https://img.shields.io/badge/agents-Codex%20%7C%20Antigravity%20%7C%20Pi-8b5cf6?style=flat-square)
 ![Privacy](https://img.shields.io/badge/privacy-local--only-10b981?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)
@@ -36,9 +36,10 @@
 - **确定性关联、跨 Run 归因与紧凑摘要**：实现与查询顺序无关的 session-to-run 链接解析、跨 Run 请求级归因分摊、`insight_run` / CLI `run` 紧凑视图对齐，以及开放决策门与多工作树 Commit SHA 去重统计。
 - **Skill / MCP 调用追踪、实时流式动态与 Codex 分叉基线修复**：追踪 Skill/MCP 调用与错误次数，新增分支图实时动态条与独立 `skills/orca-insighter/SKILL.md`，并修复 Codex fork/续跑会话首次 `token_count` 继承父会话累计值导致的虚高问题（`PARSER_SCHEMA_VERSION = 4`）。
 
-### 独立宽屏页面（`v0.6.0`）
+### 原生独立页与宽屏看板（`v0.6.0+`，Orca `>=1.4.330`）
 
-- **Orca 内嵌浏览器标签页 & 本地 Web 服务（仅 `127.0.0.1`）**：点击侧边栏顶部的「打开独立宽屏页」按钮即可直接在 Orca 浏览器标签页中打开并复用已有标签页（`Shift+点击` 可在外部系统浏览器打开），也可通过 `node bin/orca-insighter.mjs web [--orca]` 独立启动；内置每实例随机 Token、`HttpOnly; SameSite=Strict` Cookie、严格 `Host`/`Origin` 校验与 SSE 实时推送。
+- **Orca 原生独立页（`placement: "page"`）**：在 Orca `>=1.4.330` 上注册主窗口全宽 **Insight** 独立页与导航栏图标，支持前进/后退历史，直接复用 Orca 实时主题变量与原生 IPC，无需监听本地端口。点击右侧边栏顶部「打开独立页」按钮即可直开原生独立页（`Shift+点击` 仍可在外部系统浏览器打开本地 `127.0.0.1` 看板）。
+- **CLI 本地宽屏 Web 服务（仅 `127.0.0.1`）**：仍可通过 `node bin/orca-insighter.mjs web [--orca]` 独立启动；内置每实例随机 Token、`HttpOnly; SameSite=Strict` Cookie、严格 `Host`/`Origin` 校验与 SSE 实时推送。
 - **居中顶栏宽屏布局**：跟随 Orca 原生中性色深/浅主题，窄屏下 Tab 栏自动迁移至右上角按钮组前；支持会话左右分栏（列表 + 上下文 SpaceSniffer）与编排页动态维度拆解 / 图表左右响应式布局。
 - **剔除完全空置耗时、统一冷静「提醒」与矢量分支图缩放**：Flow / Gantt / Retro 自动剔除无人与无脚本运行的完全空置间隔（含人机休息、`swarm_wait` 与 `schedule` 休眠）；诊断徽章统一为冷静「提醒」；分支图采用原生 SVG 矢量缩放不模糊；最佳实践 Prompt 新增「仅在 Owner 显式要求时续跑中断编排」规范。
 
@@ -100,7 +101,7 @@
 
 ## 环境要求
 
-- Orca `>= 1.4.300`
+- Orca `>= 1.4.330`
 
 ## 安装方式
 
@@ -126,7 +127,7 @@ orca plugin install https://github.com/lyousan/orca-insighter.git
 | **权限声明** | `workspace:read`、`agent:read`、`storage:own`、`settings:own` |
 | **只读 Hooks** | `agent.launch.before`、`agent.prompt.before`（均配置 `onError: "pass"`） |
 | **监听事件** | `workspace.created`、`workspace.removed`、`workspace.changed`、`agent.status.changed` |
-| **侧边栏面板** | `Insight`（`whenHidden: "keep"`） |
+| **面板与独立页** | `Insight` 侧边栏（`whenHidden: "keep"`）+ `Insight` 原生独立页（`placement: "page"`） |
 | **命令** | `Open Insighter for Orca` |
 | **状态栏** | `Insight`（右侧实时 Token 与缓存命中率摘要） |
 | **MCP 服务** | `orca-insighter`（`node bin/orca-insighter-mcp.mjs`） |

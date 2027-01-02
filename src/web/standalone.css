@@ -5,9 +5,9 @@
  * 100% untouched and future native Orca contributes.pages works seamlessly.
  * ============================================================================ */
 
-/* ---------- Orca-Native Neutral Zinc Tokens (Dark & Light) ---------- */
-html[data-surface="standalone"],
-html[data-surface="standalone"].dark {
+/* ---------- Orca-Native Neutral Zinc Tokens (Dark & Light, HTTP Web Only) ---------- */
+html[data-surface="standalone"]:not([data-host-surface="orca-page"]),
+html[data-surface="standalone"]:not([data-host-surface="orca-page"]).dark {
   --orca-background: #09090b;
   --orca-foreground: #fafafa;
   --orca-surface: #111113;
@@ -38,7 +38,7 @@ html[data-surface="standalone"].dark {
   --st-gutter: 24px;
 }
 
-html[data-surface="standalone"].light {
+html[data-surface="standalone"]:not([data-host-surface="orca-page"]).light {
   --orca-background: #ffffff;
   --orca-foreground: #18181b;
   --orca-surface: #fafafa;
@@ -62,6 +62,41 @@ html[data-surface="standalone"].light {
   --subtle: var(--orca-subtle);
   --accent: var(--orca-accent);
   --accent-soft: var(--orca-accent-soft);
+}
+
+/* ---------- Native Orca Full-Page Tokens (Respects Live --orca-* Theme) ---------- */
+html[data-surface="standalone"][data-host-surface="orca-page"],
+html[data-surface="standalone"][data-host-surface="orca-page"].dark {
+  --bg: var(--orca-background, #09090b);
+  --fg: var(--orca-foreground, #fafafa);
+  --surface: var(--orca-card, color-mix(in srgb, var(--fg) 4%, var(--bg)));
+  --surface-elev: color-mix(in srgb, var(--fg) 7.5%, var(--bg));
+  --surface-hover: color-mix(in srgb, var(--fg) 9%, var(--bg));
+  --border: var(--orca-border, color-mix(in srgb, var(--fg) 10%, transparent));
+  --border-strong: color-mix(in srgb, var(--fg) 18%, transparent);
+  --muted: var(--orca-muted-foreground, color-mix(in srgb, var(--fg) 62%, transparent));
+  --subtle: color-mix(in srgb, var(--fg) 42%, transparent);
+  --accent: #3b82f6;
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --radius: 10px;
+  --radius-sm: 7px;
+
+  --st-page-w: 1040px;
+  --st-gutter: 24px;
+}
+
+html[data-surface="standalone"][data-host-surface="orca-page"].light {
+  --bg: var(--orca-background, #ffffff);
+  --fg: var(--orca-foreground, #18181b);
+  --surface: var(--orca-card, color-mix(in srgb, #ffffff 82%, var(--bg)));
+  --surface-elev: #ffffff;
+  --surface-hover: color-mix(in srgb, var(--fg) 5%, var(--surface));
+  --border: var(--orca-border, color-mix(in srgb, var(--fg) 10%, transparent));
+  --border-strong: color-mix(in srgb, var(--fg) 18%, transparent);
+  --muted: var(--orca-muted-foreground, color-mix(in srgb, var(--fg) 60%, transparent));
+  --subtle: color-mix(in srgb, var(--fg) 42%, transparent);
+  --accent: #2563eb;
+  --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
 /* Per-tab centered page widths (matching Antigravity Powertools proportions) */
@@ -90,6 +125,43 @@ html[data-surface="standalone"] body {
 html[data-surface="standalone"] body {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
+}
+
+html[data-surface="standalone"][data-host-surface="orca-page"] body {
+  display: flex;
+  flex-direction: column;
+}
+
+html[data-surface="standalone"][data-host-surface="orca-page"] .sticky-top {
+  top: 0;
+  padding: 10px var(--st-gutter);
+}
+
+html[data-surface="standalone"][data-host-surface="orca-page"] .st-utils {
+  padding-left: 6px;
+  border-left: 1px solid var(--border);
+}
+
+html[data-surface="standalone"][data-host-surface="orca-page"][data-tabs-pos="wrap"] .sticky-top .ws-context-bar {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+html[data-surface="standalone"][data-host-surface="orca-page"][data-tabs-pos="wrap"] .st-scope-right {
+  width: 100%;
+  justify-content: space-between;
+  margin-left: 0;
+}
+
+@media (min-width: 980px) {
+  html[data-surface="standalone"][data-host-surface="orca-page"] .sess-split #sess-list {
+    max-height: calc(100vh - var(--st-sticky-h, 52px) - 165px);
+  }
+
+  html[data-surface="standalone"][data-host-surface="orca-page"] .sess-detail-pane:not(.hidden) {
+    top: calc(var(--st-sticky-h, 52px) + 12px);
+    max-height: calc(100vh - var(--st-sticky-h, 52px) - 32px);
+  }
 }
 
 html[data-surface="standalone"] ::-webkit-scrollbar {
@@ -893,6 +965,34 @@ html[data-surface="standalone"] .branch-ticker-row {
 html[data-surface="standalone"] .branch-viewport {
   height: clamp(480px, 64vh, 720px);
   border-radius: var(--radius-sm);
+}
+
+html[data-surface="standalone"] .branch-viewport.rb-viewport {
+  height: clamp(480px, 64vh, 720px);
+}
+
+html[data-surface="standalone"] #flow-board-pane {
+  min-height: 440px;
+}
+
+@media (min-width: 960px) {
+  html[data-surface="standalone"] .rb-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 296px;
+    gap: 12px;
+    align-items: start;
+  }
+  html[data-surface="standalone"] .rb-layout.is-feed-collapsed,
+  html[data-surface="standalone"] .rb-layout.is-feed-hidden {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  html[data-surface="standalone"] .rb-feed-card {
+    max-height: clamp(480px, 64vh, 720px);
+  }
+  html[data-surface="standalone"] .rb-feed-list {
+    max-height: none;
+    flex: 1;
+  }
 }
 
 html[data-surface="standalone"] #flow-tree-pane,

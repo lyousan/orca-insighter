@@ -47,6 +47,8 @@ import type {
   OverviewQuery,
   OverviewResponse,
   OverviewScope,
+  OpenPageResponse,
+  PanelInfoResponse,
   PricingStatusResponse,
   ProjectOptionDto,
   RunsListResponse,
@@ -88,6 +90,8 @@ const PRICING_CACHE_STORAGE_KEY = 'pricingCatalog:v1'
 const PERSIST_DEBOUNCE_MS = 1_500
 const DEFAULT_SPACE_POLL_SEC = 60
 const CONTEXT_CHECK_THROTTLE_MS = 500
+const SIDEBAR_PANEL_ID = 'insight'
+const PAGE_PANEL_ID = 'insight-page'
 
 let activeDisposables: Array<{ dispose(): void | Promise<void> }> = []
 
@@ -1468,6 +1472,11 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
 
   disposables.push(
     orca.commands.register('open-panel', async () => {
+      try {
+        await cli.openPluginPanel(PAGE_PANEL_ID)
+      } catch {
+        // Best-effort in headless / test environments
+      }
       await updateStatusBar()
       return lastStatusText
     })
@@ -1538,6 +1547,31 @@ export function createWorkerRuntime(orca: OrcaWorkerApi, options?: WorkerRuntime
   }
 
   disposables.push(
+    handlePanel('insight.panelInfo', (_input, context): PanelInfoResponse => {
+      const panelId = context.panel.contributionId || SIDEBAR_PANEL_ID
+      return {
+        panelId,
+        placement: panelId === PAGE_PANEL_ID ? 'page' : 'sidebar',
+      }
+    }),
+    handlePanel('insight.openPage', async (input): Promise<OpenPageResponse> => {
+      const panelId =
+        typeof input?.panelId === 'string' && input.panelId.trim()
+          ? input.panelId.trim()
+          : PAGE_PANEL_ID
+      const res = await cli.openPluginPanel(panelId)
+      if (res.ok) {
+        orca.log(`Insighter native panel opened (${res.pluginKey ?? 'unknown'}#${res.panelId})`)
+      } else {
+        orca.log(`Insighter native openPluginPanel failed: ${res.error ?? 'unknown error'}`)
+      }
+      return {
+        opened: res.ok,
+        pluginKey: res.pluginKey,
+        panelId: res.panelId,
+        error: res.ok ? null : (res.error ?? 'failed'),
+      }
+    }),
     handlePanel('insight.openWeb', async (input): Promise<WebServerInfoResponse> => {
       if (!webServer) {
         webServer = new InsighterWebServer({

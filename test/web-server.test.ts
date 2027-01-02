@@ -1121,3 +1121,184 @@ test('CLI web-prefs concurrent initial load, atomic writes, globalStorageEnabled
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('OrcaCliCollector.openPluginPanel resolves pluginKey, caches, retries stale key, and worker handles insight.panelInfo / insight.openPage / open-panel', async () => {
+  const calls: string[][] = []
+  let listPlugins: Array<Record<string, unknown>> = [
+    {
+      pluginKey: 'other.plugin',
+      name: 'Other',
+      status: 'running',
+      isDev: false,
+      panels: [{ id: 'insight-page' }],
+    },
+    {
+      pluginKey: 'lyousan.insighter',
+      name: 'Insighter for Orca',
+      status: 'idle',
+      isDev: false,
+      panels: [{ id: 'insight' }, { id: 'insight-page' }],
+    },
+    {
+      pluginKey: 'local.insighter',
+      name: 'Insighter for Orca',
+      status: 'running',
+      isDev: true,
+      panels: [{ id: 'insight' }, { id: 'insight-page' }],
+    },
+  ]
+  let failKeys = new Set<string>()
+  const cli = new OrcaCliCollector(async (args) => {
+    calls.push(args)
+    if (args[0] === 'plugin' && args[1] === 'list') {
+      return { ok: true, result: { plugins: listPlugins } }
+    }
+    if (args[0] === 'plugin' && args[1] === 'open') {
+      if (failKeys.has(args[2])) return { ok: false, error: 'plugin_not_found' }
+      return { ok: true, result: { ok: true } }
+    }
+    return { ok: true, result: { worktrees: [], runs: [], workers: [] } }
+  })
+
+  // 1. Picks running dev match with exact panelId & caches pluginKey
+  const r1 = await cli.openPluginPanel('insight-page')
+  assert.equal(r1.ok, true)
+  assert.equal(r1.pluginKey, 'local.insighter')
+  assert.equal(r1.panelId, 'insight-page')
+  assert.equal(calls.filter((c) => c[1] === 'list').length, 1)
+  assert.deepEqual(calls[1], ['plugin', 'open', 'local.insighter', '--panel', 'insight-page'])
+
+  // 2. Second call uses cached pluginKey without calling plugin list again
+  const r2 = await cli.openPluginPanel('insight-page')
+  assert.equal(r2.ok, true)
+  assert.equal(r2.pluginKey, 'local.insighter')
+  assert.equal(calls.filter((c) => c[1] === 'list').length, 1)
+
+  // 3. Stale cached pluginKey triggers one re-resolution and succeeds on replacement key
+  failKeys = new Set(['local.insighter'])
+  listPlugins = [
+    {
+      pluginKey: 'lyousan.insighter',
+      name: 'Insighter for Orca',
+      status: 'running',
+      isDev: false,
+      panels: [{ id: 'insight' }, { id: 'insight-page' }],
+    },
+  ]
+  const r3 = await cli.openPluginPanel('insight-page')
+  assert.equal(r3.ok, true)
+  assert.equal(r3.pluginKey, 'lyousan.insighter')
+  assert.equal(calls.filter((c) => c[1] === 'list').length, 2)
+
+  // 4. Clean error return when CLI list is empty or throws
+  const emptyCli = new OrcaCliCollector(async () => ({ ok: true, result: { plugins: [] } }))
+  const rEmpty = await emptyCli.openPluginPanel('insight-page')
+  assert.equal(rEmpty.ok, false)
+  assert.equal(rEmpty.pluginKey, null)
+  assert.ok(rEmpty.error && rEmpty.error.length > 0)
+
+  const throwCli = new OrcaCliCollector(async () => {
+    throw new Error('ENOENT orca')
+  })
+  const rThrow = await throwCli.openPluginPanel('insight-page')
+  assert.equal(rThrow.ok, false)
+  assert.ok(rThrow.error?.includes('ENOENT'))
+
+  // 5. Worker insight.panelInfo, insight.openPage, and open-panel command
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'insighter-native-page-'))
+  try {
+    const { codexDir, piDir, agyDir } = createTempFixtureDirs(tmp)
+    const workerCalls: string[][] = []
+    let failWorkerOpen = false
+    const mockWorkerCli = new OrcaCliCollector(async (args) => {
+      workerCalls.push(args)
+      if (args[0] === 'plugin' && args[1] === 'list') {
+        return {
+          ok: true,
+          result: {
+            plugins: [
+              {
+                pluginKey: 'local.insighter',
+                name: 'Insighter for Orca',
+                status: 'running',
+                isDev: true,
+                panels: [{ id: 'insight' }, { id: 'insight-page' }],
+              },
+            ],
+          },
+        }
+      }
+      if (args[0] === 'plugin' && args[1] === 'open') {
+        if (failWorkerOpen) return { ok: false, error: 'desktop_unavailable' }
+        return { ok: true, result: { ok: true } }
+      }
+      return { ok: true, result: { worktrees: [], runs: [], workers: [] } }
+    })
+
+    const host = mockHost({
+      settings: { historyDays: 14, language: 'en', pricingAutoSync: false, pricingOverridesJson: '{}' },
+      results: {
+        'workspace.list': () => ({ workspaces: [], truncated: false }),
+        'workspace.readContext': () => null,
+        'statusBar.update': () => ({ ok: true }),
+      },
+    })
+
+    let disposeRuntime: (() => Promise<void>) | null = null
+    const worker = await mountWorker(
+      {
+        default(orca) {
+          const runtime = createWorkerRuntime(orca, {
+            roots: { codexDir, piDir, agyOrcaDir: agyDir, agyGeminiDir: path.join(tmp, 'missing-gem') },
+            cli: mockWorkerCli,
+            worktreeSpace: new WorktreeSpaceCollector(async () => ({ ok: false, stdout: '' })),
+            pricingCatalog: new PricingCatalogManager({
+              fetchImpl: (async () => {
+                throw new Error('offline')
+              }) as unknown as typeof fetch,
+              diskCachePath: null,
+            }),
+            disableTimer: true,
+          })
+          disposeRuntime = () => runtime.dispose()
+        },
+        async deactivate() {
+          await disposeRuntime?.()
+        },
+      },
+      { host }
+    )
+
+    try {
+      const sidebarInfo = await worker.request('insight.panelInfo', undefined, { panel: 'insight' })
+      assert.deepEqual(sidebarInfo, { panelId: 'insight', placement: 'sidebar' })
+
+      const pageInfo = await worker.request('insight.panelInfo', undefined, { panel: 'insight-page' })
+      assert.deepEqual(pageInfo, { panelId: 'insight-page', placement: 'page' })
+
+      const openRes = await worker.request('insight.openPage', { panelId: 'insight-page' })
+      assert.deepEqual(openRes, {
+        opened: true,
+        pluginKey: 'local.insighter',
+        panelId: 'insight-page',
+        error: null,
+      })
+      assert.ok(workerCalls.some((c) => c[0] === 'plugin' && c[1] === 'open' && c[2] === 'local.insighter' && c[4] === 'insight-page'))
+
+      failWorkerOpen = true
+      const openFail = await worker.request('insight.openPage', { panelId: 'insight-page' })
+      assert.equal(openFail.opened, false)
+      assert.equal(openFail.error, 'desktop_unavailable')
+
+      // open-panel command attempts native open and still resolves cleanly on failure
+      const prevOpenCount = workerCalls.filter((c) => c[1] === 'open').length
+      const cmdRes = await worker.command('open-panel')
+      assert.equal(typeof cmdRes, 'string')
+      assert.equal(workerCalls.filter((c) => c[1] === 'open').length, prevOpenCount + 1)
+    } finally {
+      await worker.deactivate()
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})

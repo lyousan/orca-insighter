@@ -12,6 +12,7 @@
  */
 import crypto from 'node:crypto'
 import { buildEventGraph } from './event-graph'
+import { buildRoleBoard } from './role-board'
 import { sanitizeSingleLine } from './retro-signals'
 import { deriveTurnsFromRequests, normalizeWorktreePath, resolveSessionStatus, STEP_DELTA_CAP_MS, type PricingEvalContext } from './metrics'
 import { getBuiltinPricingIndex, matchModelPricing, type PricingMatchResult } from './pricing'
@@ -1313,6 +1314,19 @@ export function buildRunSummaries(
         if (graph.run.meta) meta = graph.run.meta
       }
 
+      const hasActiveWorker = rWorkers.some((w) => {
+        const st = `${w.workerState ?? ''} ${w.dispatchStatus ?? ''} ${w.projection?.stage?.activity ?? ''}`.toLowerCase()
+        return (
+          st.includes('ready') ||
+          st.includes('active') ||
+          st.includes('working') ||
+          st.includes('wait') ||
+          st.includes('block') ||
+          st.includes('dispatched')
+        )
+      })
+      const isRunActive = Boolean(graph?.run.isActive) || hasActiveWorker || (maxEndedAt === null && startedAt !== null)
+
       const summary: RunSummary = {
         runId: r.id,
         source: 'orca',
@@ -1325,6 +1339,7 @@ export function buildRunSummaries(
         unlinkedCount,
         workspacePaths: [...wsSet],
       }
+      if (isRunActive) summary.isActive = true
       if (coordProvider) summary.provider = coordProvider
       if (subagentCount !== undefined) summary.subagentCount = subagentCount
       if (failedPreflightCount > 0) summary.failedPreflightCount = failedPreflightCount
@@ -1443,7 +1458,12 @@ export function buildSessionRunSummaries(
     if (cutoffMs !== undefined && (endedAt ?? rootFile.mtimeMs) < cutoffMs) continue
 
     const total = 1 + descendants.length
-    summaries.push({
+    const statusNow = Date.now()
+    const isSessionActive = [rootFile, ...descendants].some((f) => {
+      const st = resolveSessionStatus(f, undefined, statusNow)
+      return st === 'active' || st === 'waiting'
+    })
+    const summary: RunSummary = {
       runId: `${SESSION_RUN_PREFIX}${sid}`,
       source: 'session',
       provider: rootFile.provider,
@@ -1456,7 +1476,9 @@ export function buildSessionRunSummaries(
       inferredCount: 0,
       unlinkedCount: 0,
       workspacePaths: [...wsSet],
-    })
+    }
+    if (isSessionActive) summary.isActive = true
+    summaries.push(summary)
   }
 
   summaries.sort((a, b) => (b.endedAt ?? b.startedAt ?? 0) - (a.endedAt ?? a.startedAt ?? 0))
@@ -3586,6 +3608,7 @@ export function buildRunGraph(
   }
   if (!opts?.skipEventGraph) {
     runGraphOut.eventGraph = buildEventGraph({ graph: runGraphOut, files, snapshot, nowMs, pricing: opts?.pricing })
+    runGraphOut.roleBoard = buildRoleBoard({ graph: runGraphOut, snapshot, nowMs })
   }
   return runGraphOut
 }
@@ -3835,6 +3858,7 @@ export function buildSessionSubagentGraph(
     nowMs,
     pricing: opts?.pricing,
   })
+  sessionGraphOut.roleBoard = buildRoleBoard({ graph: sessionGraphOut, snapshot: null, nowMs })
   return sessionGraphOut
 }
 

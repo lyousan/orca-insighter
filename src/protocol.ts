@@ -327,6 +327,7 @@ export interface RunSummary {
   inferredCount: number
   unlinkedCount: number
   failedPreflightCount?: number
+  isActive?: boolean
   workspacePaths: string[]
   meta?: SemanticMeta
 }
@@ -870,6 +871,7 @@ export interface RunGraphResponse {
     error: number
   }
   eventGraph?: EventGraphDto
+  roleBoard?: RoleBoardDto
 }
 
 // ---------- Event Flow Graph DTOs (Single Source of Truth) ----------
@@ -993,6 +995,129 @@ export interface EventGraphSummaryDto {
   coverage: EventGraphDto['coverage']
 }
 
+// ---------- Role-Centric Live Swarm Board DTOs ----------
+
+export type RoleBoardEdgeKind = 'dispatch' | 'handoff' | 'message' | 'rework' | 'retry' | 'subagent'
+
+export interface RoleBoardInstanceDto {
+  nodeId: string
+  kind: TreeNodeKind
+  title: string
+  status: string
+  liveState: NodeLiveState
+  currentAction: string | null
+  waitingOnHuman: string | null
+  provider: AgentProvider | null
+  model: string | null
+  sessionId: string | null
+  workspacePath: string | null
+  round: number | null
+  workItem: string | null
+  group: string | null
+  reworkCount: number
+  isRetry: boolean
+  isFollowUp: boolean
+  failedPreflight: boolean
+  confidence: LinkConfidence
+  startedAt: number | null
+  endedAt: number | null
+  lastActiveAt: number | null
+  wallMs: number
+  activeMs: number
+  waitMs: number
+  tokens: number
+  requestCount: number
+  usedPct: number | null
+}
+
+export interface RoleBoardNodeDto {
+  roleId: string
+  label: string
+  isHub: boolean
+  isFallbackWorker: boolean
+  liveState: NodeLiveState
+  stateCounts: {
+    working: number
+    waiting: number
+    parked: number
+    done: number
+    error: number
+  }
+  instanceCount: number
+  activeCount: number
+  failedCount: number
+  openGateCount: number
+  humanWaitText: string | null
+  currentAction: string | null
+  primaryProvider: AgentProvider | null
+  primaryModel: string | null
+  models: string[]
+  startedAt: number | null
+  endedAt: number | null
+  lastActiveAt: number | null
+  activeSinceMs: number | null
+  totalWallMs: number
+  totalActiveMs: number
+  totalWaitMs: number
+  totalTokens: number
+  totalRequests: number
+  maxUsedPct: number | null
+  reworkTotal: number
+  sessionIds: string[]
+  instances: RoleBoardInstanceDto[]
+}
+
+export interface RoleBoardFeedItemDto {
+  id: string
+  ts: number
+  fromRoleId: string
+  toRoleId: string
+  fromLabel: string
+  toLabel: string
+  kind: RoleBoardEdgeKind
+  strength: 'exact' | 'inferred'
+  isDone: boolean
+  isActive: boolean
+  summary: string
+  fromNodeId: string | null
+  toNodeId: string | null
+}
+
+export interface RoleBoardEdgeDto {
+  id: string
+  fromRoleId: string
+  toRoleId: string
+  kind: RoleBoardEdgeKind
+  strength: 'exact' | 'inferred'
+  count: number
+  reworkCount: number
+  isActive: boolean
+  hasDone: boolean
+  latestAt: number
+  latestSummary: string | null
+  events: RoleBoardFeedItemDto[]
+}
+
+export interface RoleBoardDto {
+  subjectId: string
+  isLive: boolean
+  generatedAt: number
+  hubRoleId: string
+  nodes: RoleBoardNodeDto[]
+  edges: RoleBoardEdgeDto[]
+  feed: RoleBoardFeedItemDto[]
+  summary: {
+    roleCount: number
+    instanceCount: number
+    working: number
+    waiting: number
+    parked: number
+    done: number
+    error: number
+    openGates: number
+  }
+}
+
 export interface RunDetailCompactDispatchDto {
   nodeId: string
   dispatchId: string
@@ -1049,6 +1174,7 @@ export interface RunDetailResponse {
   edges?: RelationEdge[]
   eventGraphSummary?: EventGraphSummaryDto
   eventGraph?: EventGraphDto
+  roleBoard?: RoleBoardDto
 }
 
 // ---------- Phase 3: Per-Request Detail & On-Demand Worktree Space DTOs ----------
@@ -1425,6 +1551,18 @@ export interface WebServerInfoResponse {
   openError?: string | null
 }
 
+export interface PanelInfoResponse {
+  panelId: string
+  placement: 'sidebar' | 'page'
+}
+
+export interface OpenPageResponse {
+  opened: boolean
+  pluginKey: string | null
+  panelId: string
+  error?: string | null
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'insight.overview': { input: OverviewQuery | undefined; output: OverviewResponse }
@@ -1436,6 +1574,8 @@ declare module 'orca' {
     'insight.status': { output: StatusResponse }
     'insight.pricing': { output: PricingStatusResponse }
     'insight.refreshPricing': { input: { force?: boolean } | undefined; output: PricingStatusResponse }
+    'insight.panelInfo': { output: PanelInfoResponse }
+    'insight.openPage': { input: { panelId?: string } | undefined; output: OpenPageResponse }
     'insight.openWeb': {
       input: { open?: boolean; target?: 'orca' | 'external' | 'none'; worktree?: string | null } | undefined
       output: WebServerInfoResponse

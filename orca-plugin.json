@@ -40,7 +40,7 @@
   ],
   "execution": "trusted-worker",
   "engines": {
-    "orca": ">=1.4.300"
+    "orca": ">=1.4.330"
   },
   "main": "src/worker/index.ts",
   "capabilities": [
@@ -58,6 +58,14 @@
         "ui": "html",
         "entry": "src/panel/index.html",
         "whenHidden": "keep"
+      },
+      {
+        "id": "insight-page",
+        "title": "Insight",
+        "icon": "activity",
+        "ui": "html",
+        "entry": "src/panel/index.html",
+        "placement": "page"
       }
     ],
     "events": [

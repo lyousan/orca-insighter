@@ -958,3 +958,86 @@ test('diagnostics unify severity labels into calm 提醒/Notice and standalone b
     }
   }
 })
+
+test('Swarm Board is wired as default first Flow view with crisp vector zoom and lifecycle cleanup', () => {
+  const html = fs.readFileSync(PANEL_PATH, 'utf8')
+  const { zh, en } = loadPanelDicts(html)
+
+  assert.ok('viewSwarmBoard' in zh && 'viewSwarmBoard' in en, 'Expected viewSwarmBoard in zh and en')
+  assert.ok(
+    /class="dim-btn active"[^>]*data-orchview="board"/.test(html),
+    'Expected data-orchview="board" to be active by default'
+  )
+  assert.ok(html.includes("flowMode: 'board'"), "Expected default flowMode: 'board'")
+  assert.ok(html.includes('id="flow-board-pane"'), 'Expected #flow-board-pane container')
+  assert.ok(html.includes('id="rb-viewport"'), 'Expected #rb-viewport canvas')
+  assert.ok(html.includes('id="rb-feed-card"'), 'Expected #rb-feed-card live feed')
+
+  const switchTabMatch = html.match(/function switchTab\(nextTab\)\s*\{[\s\S]*?\n      \}/)
+  assert.ok(switchTabMatch && switchTabMatch[0].includes('destroyRoleBoardCtx()'), 'Expected switchTab to call destroyRoleBoardCtx() when leaving Flow')
+
+  const rbTransformMatch = html.match(/function applyRoleBoardTransform\(\)\s*\{[\s\S]*?\n      \}/)
+  assert.ok(rbTransformMatch, 'Expected applyRoleBoardTransform function')
+  assert.ok(rbTransformMatch![0].includes("svg.setAttribute('width'"), 'Expected applyRoleBoardTransform to scale native SVG dimensions')
+  assert.ok(!/stage\.style\.transform\s*=[^\n]*scale\(/.test(rbTransformMatch![0]), 'Expected applyRoleBoardTransform not to use CSS scale()')
+})
+
+test('native Orca full-page plugin manifest, dual-surface styling, and panel/shell guards are wired', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'orca-plugin.json'), 'utf8'))
+  assert.equal(manifest.engines?.orca, '>=1.4.330')
+  assert.ok(Array.isArray(manifest.contributes?.panels))
+  const sidebarPanel = manifest.contributes.panels.find((p: { id: string }) => p.id === 'insight')
+  const pagePanel = manifest.contributes.panels.find((p: { id: string }) => p.id === 'insight-page')
+  assert.ok(sidebarPanel, 'Expected sidebar panel id "insight"')
+  assert.equal(sidebarPanel.entry, 'src/panel/index.html')
+  assert.equal(sidebarPanel.whenHidden, 'keep')
+  assert.notEqual(sidebarPanel.placement, 'page')
+  assert.ok(pagePanel, 'Expected full-page panel id "insight-page"')
+  assert.equal(pagePanel.entry, 'src/panel/index.html')
+  assert.equal(pagePanel.placement, 'page')
+  assert.equal(pagePanel.whenHidden, undefined, 'Expected full-page panel to omit whenHidden')
+
+  const html = fs.readFileSync(PANEL_PATH, 'utf8')
+  const { zh, en } = loadPanelDicts(html)
+  assert.ok('openNativePageOpened' in zh && 'openNativePageOpened' in en, 'Expected openNativePageOpened in zh and en')
+  assert.ok(html.includes("orca.plugin.request('insight.panelInfo')"), 'Expected insight.panelInfo probe in panel HTML')
+  assert.ok(html.includes("orca.plugin.request('insight.openPage'"), 'Expected insight.openPage call in panel HTML')
+  assert.ok(html.includes('function activateOrcaNativePageSurface()'), 'Expected activateOrcaNativePageSurface helper')
+  assert.ok(html.includes("window.location.protocol === 'orca-plugin-frame:'"), 'Expected isolated guest protocol guard')
+
+  const reorderStart = html.indexOf('function initOverviewCardReorder()')
+  const reorderEnd = html.indexOf('function renderRankings(', reorderStart)
+  const reorderBody = html.slice(reorderStart, reorderEnd)
+  const dragStartMatch = reorderBody.match(/const startDrag = \(e\) => \{[\s\S]*?if \(e\.button !== 0/)
+  assert.ok(
+    dragStartMatch && dragStartMatch[0].includes("dataset.surface === 'standalone'"),
+    'Expected startDrag to bail out when dataset.surface === standalone'
+  )
+
+  const standaloneCss = fs.readFileSync(path.join(ROOT, 'src/web/standalone.css'), 'utf8')
+  assert.ok(
+    standaloneCss.includes('html[data-surface="standalone"]:not([data-host-surface="orca-page"])'),
+    'Expected hardcoded --orca-* overrides scoped away from orca-page'
+  )
+  assert.ok(
+    standaloneCss.includes('html[data-surface="standalone"][data-host-surface="orca-page"]'),
+    'Expected dedicated orca-page styles in standalone.css'
+  )
+  const orcaPageBlock = standaloneCss.match(
+    /html\[data-surface="standalone"\]\[data-host-surface="orca-page"\],\s*html\[data-surface="standalone"\]\[data-host-surface="orca-page"\]\.dark\s*\{[\s\S]*?\n\}/
+  )
+  assert.ok(orcaPageBlock, 'Expected orca-page dark token block')
+  assert.ok(!orcaPageBlock![0].includes('--orca-accent'), 'Expected orca-page not to bind --accent to --orca-accent')
+
+  const standaloneJs = fs.readFileSync(path.join(ROOT, 'src/web/standalone.js'), 'utf8')
+  assert.ok(standaloneJs.includes('standaloneMounted'), 'Expected idempotent standaloneMounted guard')
+  assert.ok(
+    standaloneJs.includes("document.documentElement.dataset.hostSurface === 'orca-page'"),
+    'Expected isOrcaPage check in standalone.js'
+  )
+  const orcaPageBranch = standaloneJs.match(/if \(isOrcaPage\) \{[\s\S]*?\} else \{/)
+  assert.ok(orcaPageBranch, 'Expected explicit orca-page branch in standalone.js')
+  assert.ok(!orcaPageBranch![0].includes('standalone-header'), 'Expected orca-page branch not to create #standalone-header')
+  assert.ok(!orcaPageBranch![0].includes('st-sse-dot'), 'Expected orca-page branch not to create #st-sse-dot')
+  assert.ok(!orcaPageBranch![0].includes('st-btn-theme'), 'Expected orca-page branch not to create #st-btn-theme')
+})
